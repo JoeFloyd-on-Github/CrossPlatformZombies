@@ -1,6 +1,9 @@
 build/
 build-*/
-data/
+data/*
+!data/fairfax-8km-pack/
+data/*/cache/
+data/*/osm/
 *.zsim
 .vscode/
 .qtcreator/
