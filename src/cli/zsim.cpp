@@ -16,7 +16,7 @@
 static void Usage() {
     std::fprintf(stderr,
         "usage: zsim fetch --out PACKDIR [--lat L --lon L --radius M] [--name N] [--only osm,dem,landcover,census]\n"
-        "                  [--osm-file FILE.osm|.pbf] [--overpass URL] [--refresh]\n"
+        "                  [--osm-file FILE.pbf[,FILE2.pbf...]] [--overpass URL] [--refresh]\n"
         "         Download open GIS data into a region pack (the only command that uses the network).\n"
         "       zsim import-csv --data DIR --out PACKDIR --lat L --lon L --radius M [--name N]\n"
         "         Turn the MFC app's roads.csv/env.csv/buildings.csv into a pack (then e.g. fetch --only dem,census).\n"
@@ -45,7 +45,14 @@ static int FetchMain(int argc, char** argv, bool importCsv) {
         else if (a == "--lon") o.lon = std::atof(next("--lon"));
         else if (a == "--radius") o.radiusMeters = std::atof(next("--radius"));
         else if (a == "--name") o.name = next("--name");
-        else if (a == "--osm-file") o.osmFile = next("--osm-file");
+        else if (a == "--osm-file") {   // Repeatable, or comma-separated
+            std::string list = next("--osm-file");
+            for (size_t p = 0; p <= list.size();) {
+                size_t c = list.find(',', p); if (c == std::string::npos) c = list.size();
+                if (c > p) o.osmFiles.push_back(list.substr(p, c - p));
+                p = c + 1;
+            }
+        }
         else if (a == "--overpass") o.overpassUrl = next("--overpass");
         else if (a == "--refresh") o.refresh = true;
         else if (a == "--data" && importCsv) csvDir = next("--data");

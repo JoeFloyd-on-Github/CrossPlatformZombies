@@ -204,15 +204,15 @@ bool FetchOsm(const FetchOptions& opt, const BBox& box, Manifest& man, const Fet
     info.name = "OpenStreetMap";
     info.license = "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)";
     std::vector<std::string> files;
-    if (opt.osmFile.empty()) {
+    if (opt.osmFiles.empty()) {
         if (!DownloadOverpassTiles(opt, box, files, log)) return false;
         info.url = opt.overpassUrl.empty() ? "Overpass API" : opt.overpassUrl;
         info.file = "osm/";
         std::error_code ec;
         fs::remove(fs::path(opt.packDir) / "osm.osm", ec);   // Single-file layout from earlier versions
     } else {
-        files.push_back(opt.osmFile);
-        info.url = fs::absolute(opt.osmFile).string();
+        files = opt.osmFiles;
+        for (const auto& f : opt.osmFiles) info.url += (info.url.empty() ? "" : " ") + fs::path(f).filename().string();
     }
     long long n = 0;
     if (!ImportOsm(files, (fs::path(opt.packDir) / "vector.gpkg").string(), box, &n, log)) return false;

@@ -25,7 +25,8 @@ struct FetchOptions {
     std::string name;
     double lat = 0, lon = 0, radiusMeters = 0;
     std::set<std::string> sources = { "osm", "dem", "landcover", "census", "jobs", "weather" };
-    std::string osmFile;                       // Use this .osm/.pbf instead of querying Overpass
+    std::vector<std::string> osmFiles;         // Use these .osm/.pbf extracts instead of querying Overpass (merged;
+                                               // regions crossing state lines need several)
     std::string overpassUrl;                   // Preferred Overpass server (public servers are tried after it)
     bool refresh = false;                      // Re-download sources the pack already has
 };
