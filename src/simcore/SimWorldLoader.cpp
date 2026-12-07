@@ -208,7 +208,10 @@ void SimWorldLoader::LoadRoads(SimFeatureSource& source, const SimParams& params
             else if (c == 's') {
                 if (highway == "secondary") rType = SECONDARY;
                 else if (highway == "service") rType = SERVICE;
+                else if (highway == "steps") rType = PATH;
             }
+            if (highway == "footway" || highway == "path" || highway == "track" || highway == "cycleway" ||
+                highway == "bridleway" || highway == "pedestrian") rType = PATH;
         }
 
         auto polys = ParseWKT_MultiPolygon(wkt, params);
@@ -264,6 +267,8 @@ void SimWorldLoader::LoadBuildings(SimFeatureSource& source, const SimParams& pa
             b.HeightM = std::clamp(height, 0.0, 400.0);
             if (levels >= 1) b.Floors = (int)std::lround(std::min(levels, 120.0));
             b.Poi = PoiKindFor(amenity, shop, tags["healthcare"]);
+            b.HouseNumber = tags["addr:housenumber"];
+            b.Street = tags["addr:street"];
 
             if (b.type == SINGLE_FAMILY) { b.MaxOccupants = 5; b.HouseholdCapacity = 1; }
             else if (b.type == APARTMENT) {

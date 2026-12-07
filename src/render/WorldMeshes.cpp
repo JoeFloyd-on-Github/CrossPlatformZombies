@@ -72,6 +72,7 @@ RoadStyle RoadStyleFor(RoadType t) {
     case SECONDARY: return { 5.0f, { 150, 150, 158 }, 0.45f };
     case TERTIARY: return { 4.5f, { 165, 165, 172 }, 0.40f };
     case SERVICE: return { 2.5f, { 195, 195, 200 }, 0.30f };
+    case PATH: return { 1.2f, { 196, 178, 140 }, 0.25f };   // Footways and trails
     case LOCAL: default: return { 3.5f, { 180, 180, 186 }, 0.35f };   // Grey asphalt: visible on pale residential land
     }
 }
@@ -305,7 +306,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
             p[0] = c.r; p[1] = c.g; p[2] = c.b;
         };
         for (const SimRoad& r : engine.GetRoads()) {
-            if (r.type == SERVICE) continue;
+            if (r.type == SERVICE || r.type == PATH) continue;
             const RoadStyle st = RoadStyleFor(r.type);
             const int halfPx = std::max(0, (int)std::lround(st.halfWidth / texel) - 1);
             const auto& g = r.geometry;

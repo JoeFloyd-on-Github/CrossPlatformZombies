@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V6";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI
+        std::string magic = "ZOMBIESIM_V7";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -75,13 +75,19 @@ void SimulationEngine::Serialize(SimArchive& ar)
         for (auto& z : Zombies) ar << z.LastSeenX << z.LastSeenY;
         // V6: region-pack building data (height drives the 3D view; POI kind marks real stores etc.).
         for (auto& b : m_Buildings) ar << b.HeightM << b.Poi;
+        // V7: households' homes (point + address), each person's home, buildings' OSM address and household count.
+        for (auto& b : m_Buildings) ar << b.HouseNumber << b.Street << b.Households;
+        ar << (std::uint64_t)m_Homes.size();
+        for (auto& hm : m_Homes) ar << hm.Building << hm.X << hm.Y << hm.Address << hm.GeneratedAddress;
+        for (auto& h : Humans) ar << h.HomeID;
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV6 = (magic == "ZOMBIESIM_V6");
+        const bool isV7 = (magic == "ZOMBIESIM_V7");
+        const bool isV6 = (magic == "ZOMBIESIM_V6") || isV7;
         const bool isV5 = (magic == "ZOMBIESIM_V5") || isV6;
         const bool isV4 = (magic == "ZOMBIESIM_V4") || isV5;
         const bool isV3 = (magic == "ZOMBIESIM_V3") || isV4;   // Each version is a superset of the one before
@@ -190,8 +196,22 @@ void SimulationEngine::Serialize(SimArchive& ar)
             }
         }
         if (isV6) for (auto& b : m_Buildings) ar >> b.HeightM >> b.Poi;
+        m_Homes.clear();
+        if (isV7) {
+            for (auto& b : m_Buildings) ar >> b.HouseNumber >> b.Street >> b.Households;
+            std::uint64_t nh = 0; ar >> nh;
+            if (nh > (1ull << 26)) throw std::runtime_error("Corrupt save (homes)");
+            m_Homes.resize((size_t)nh);
+            for (auto& hm : m_Homes) ar >> hm.Building >> hm.X >> hm.Y >> hm.Address >> hm.GeneratedAddress;
+            for (auto& h : Humans) { ar >> h.HomeID; if (h.HomeID >= (int)m_Homes.size()) h.HomeID = -1; }
+        } else {
+            for (auto& h : Humans) h.HomeID = -1;   // Older saves: home is the building centre, no address
+        }
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)
+        ComputeBuildingDoors();
+        BuildCostGrid();
+        UpdateHomePointStats();
         BuildIntersectionCache();   // Encounter locations ("X & Y") were empty after loading a save
         BuildRoadGraph();
         RebuildFamilies();

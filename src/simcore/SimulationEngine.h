@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <unordered_map>
 #include <string>
 #include <thread>
 #include <mutex>
@@ -106,6 +107,9 @@ public:
     bool HasElevation() const { return m_HasElevation; }
     const std::vector<SimCensusBlock>& GetCensusBlocks() const { return m_CensusBlocks; }
     const std::vector<SimPoi>& GetPois() const { return m_Pois; }
+    // Households' homes (fixed once the population exists; safe to read from the UI after loading).
+    const std::vector<SimHome>& GetHomes() const { return m_Homes; }
+    int StandingBuildingAt(double x, double y) const { return IntactBuildingAt(x, y); }   // -1 if none / destroyed
     // One line per data source in use, e.g. "Census: 30,512 of 31,020 housing units placed" (for the UI / zsim).
     const std::vector<std::string>& GetDataNotes() const { return m_DataNotes; }
 
@@ -273,6 +277,35 @@ private:
     void PrepareCensusHomes();                         // Housing-unit slots; may set HumanCount
     int PickWorkplace(double x, double y);             // Jobs-weighted when available
     void BuildRoadGraph();
+
+    // Routing on the cost grid (SimulationEngine_Routing.cpp)
+    std::vector<unsigned char> m_CostGrid;        // Walking cost x 20 per cell; 255 = blocked
+    int m_CostGridSize = 0;
+    double m_CostGridCell = 10.0;
+    std::atomic<long long> m_PlanBudget{ 0 };     // Search expansions left this step
+    std::atomic<long> m_PlansThisStep{ 0 }, m_ReplansThisStep{ 0 };
+    std::atomic<long long> m_RoadCm{ 0 }, m_TravelCm{ 0 };       // Goal travel on roads / in total
+    std::atomic<long long> m_DetourSumMilli{ 0 }, m_DetourCount{ 0 };
+    void BuildCostGrid();
+    double CellCost(int idx, int startBuilding, int goalBuilding) const;
+    bool GridPath(double sx, double sy, double tx, double ty, int maxExpansions, std::vector<SimPoint>& out,
+                  double& costOut, int& expansionsOut, const std::function<double(int)>* extraCost = nullptr) const;
+    bool PlanTrip(Human& h, double gx, double gy, bool& deferred);
+    bool ReplanLocally(Human& h, double gx, double gy);
+
+    // Homes and addresses (SimulationEngine_Homes.cpp)
+    std::vector<SimHome> m_Homes;
+    long m_HomeOverflowUnits = 0;          // Census housing units with no home in range
+    std::unordered_map<long long, std::vector<std::pair<int, int>>> m_RoadSegIndex;   // 50 m cell -> (road, segment)
+    void BuildRoadSegmentIndex();
+    bool NearestRoadPoint(double x, double y, double maxMeters, bool namedOnly, double& px, double& py, int& road, int& seg, double& t) const;
+    void ComputeBuildingDoors();                 // DoorX/DoorY/DoorPerimeter for every building
+    bool ClaimBuildingCell(int bi, double x, double y);
+    int HomeCapacity(const SimBuilding& b) const;
+    int CreateHome(int buildingIdx);             // Next household's home in this building -> index into m_Homes
+    std::string StreetAddress(const SimBuilding& b, double x, double y, bool& generated) const;
+    void UpdateHomePointStats();
+    void BasePoint(const Human& h, double& x, double& y) const;   // Where "home" is now: own home point or shelter door
     std::shared_ptr<const std::vector<unsigned char>> m_pBuildingStatus;   // Last published (see RenderSnapshot)
     int m_NextEncounterID = 1;
 

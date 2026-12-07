@@ -289,7 +289,8 @@ void SimController::UpdateStatus() {
         QVariantMap{ { "title", "Infrastructure" }, { "rows", QVariantList{
             Row("Total Buildings", Count(s.TotalBuildings)),
             Row("Destroyed", QString("%1 (%2%)").arg(Count(s.BuildingsDestroyed)).arg(Num(100.0 * s.BuildingsDestroyed / total, 1)), "Collapsed structures"),
-            Row("Fortified", Count(s.FortifiedBuildings), "Buildings reinforced beyond their normal strength") } } },
+            Row("Fortified", Count(s.FortifiedBuildings), "Buildings reinforced beyond their normal strength"),
+            Row("Max per Home Point", Count(s.MaxPeoplePerHomePoint), "Most people sharing one home point (a household, plus relatives when census homes run out)") } } },
         QVariantMap{ { "title", "Weather" }, { "rows", QVariantList{
             Row("Date", QDate(w.Year, w.Month, w.Day).toString("ddd d MMM yyyy"), "Current simulation date"),
             Row("Temperature", Num(w.TempC, 1) + " °C", "Air temperature now"),

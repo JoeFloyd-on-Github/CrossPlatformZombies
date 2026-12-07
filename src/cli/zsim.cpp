@@ -159,6 +159,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& note : engine.GetDataNotes()) std::fprintf(stderr, "  %s\n", note.c_str());
     if (auto s0 = engine.GetSnapshot()) std::fprintf(stderr, "  Weather station: %s\n", s0->Weather.Station.c_str());
+    if (auto s1 = engine.GetSnapshot()) std::fprintf(stderr, "  Most people sharing one home point: %ld\n", s1->Stats.MaxPeoplePerHomePoint);
     std::fprintf(stderr, "World ready in %.1f s: %zu buildings, %zu roads, %zu humans, %zu zombies\n", loadSec,
                  engine.GetBuildings().size(), engine.GetRoads().size(), engine.GetHumans().size(), engine.GetZombies().size());
 
@@ -174,17 +175,18 @@ int main(int argc, char** argv) {
     const double startDays = elapsedDays();
 
     std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
-                "groups,thefts,temp_c,step_ms,steps,wall_s\n");
+                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans\n");
     auto report = [&] {
         auto s = engine.GetSnapshot();
         if (!s) return;
         const SimStats& st = s->Stats;
         const SimParams& cur = engine.GetParams();
         double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
-        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f\n",
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld\n",
                     elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
                     st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
-                    st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall);
+                    st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall,
+                    st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep);
         std::fflush(stdout);
     };
 

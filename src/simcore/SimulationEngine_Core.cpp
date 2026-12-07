@@ -307,6 +307,8 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     }
 
     BuildSpawnRoadList();
+    ComputeBuildingDoors();   // Entrances facing the street; homes and routes use them
+    BuildCostGrid();          // Walking cost per 10 m cell for route planning
 
     ReportProgress(80, "Spawning Humans...");
     InitializeWeather();      // Spawn locations depend on the calendar (weekday) and time of day
@@ -376,6 +378,8 @@ void SimulationEngine::Step(double dtSeconds) {
     // AWARE_STEP_SECONDS; within reach of contact, FINE_STEP_SECONDS. Accuracy no longer depends on dt.
     m_AbandonsThisStep = 0;
     m_ZombiesDecayedThisStep = 0;
+    m_PlanBudget = ROUTE_PLAN_BUDGET_PER_STEP;
+    m_PlansThisStep = 0; m_ReplansThisStep = 0;
     if (dtSeconds <= FINE_STEP_SECONDS + 1e-9) {
         RunPhases(dtSeconds, nullptr, nullptr, nullptr, nullptr);
         m_Stats.HotEntities = 0; m_Stats.FineEntities = 0;
@@ -384,6 +388,10 @@ void SimulationEngine::Step(double dtSeconds) {
         RunAdaptive(dtSeconds);
     }
     m_Stats.Abandonments = m_AbandonsThisStep.load();   // People abandoning someone right now (not cumulative)
+    m_Stats.PlansLastStep = m_PlansThisStep.load();
+    m_Stats.ReplansLastStep = m_ReplansThisStep.load();
+    if (m_TravelCm.load() > 0) m_Stats.RoadShare = (double)m_RoadCm.load() / m_TravelCm.load();
+    if (m_DetourCount.load() > 0) m_Stats.DetourRatio = m_DetourSumMilli.load() / 1000.0 / m_DetourCount.load();
     m_Stats.ZombiesDecayed += m_ZombiesDecayedThisStep.load();
 
     auto tPost = std::chrono::steady_clock::now();

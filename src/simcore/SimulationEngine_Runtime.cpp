@@ -199,7 +199,7 @@ void SimulationEngine::PublishSnapshot() {
                 out.push_back({ h.ID, (float)h.X, (float)h.Y, (float)h.FoodDays, (float)h.WaterDays, (unsigned char)h.State,
                                 (float)h.MoveDirX, (float)h.MoveDirY, (float)h.Energy,
                                 (unsigned char)(std::min)(h.Age, 255), (unsigned char)h.Sex, (unsigned char)h.Goal,
-                                (unsigned char)(h.IsLeader ? 1 : 0) });
+                                (unsigned char)(h.IsLeader ? 1 : 0) , h.HomeID});
             }
         });
         size_t total = 0;

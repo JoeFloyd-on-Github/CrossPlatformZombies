@@ -178,9 +178,11 @@ void OverlayItem::paint(QPainter* p) {
         QPointF s;
         if (!toScreen(x, y, s) || !boundingRect().contains(s)) continue;
         const char* goal = h.Goal < sizeof(kGoals) / sizeof(kGoals[0]) ? kGoals[h.Goal] : "";
+        const auto& homes = m_Map->controller()->engine()->GetHomes();
+        const QString addr = h.HomeID >= 0 && h.HomeID < (int)homes.size() ? "\n" + QString::fromStdString(homes[h.HomeID].Address) : QString();
         items.push_back({ s, QString("%1 %2%3 %4%5\nEnergy %6%  Food %7  Water %8").arg(HumanStateName(h.State)).arg(h.Sex == GENDER_FEMALE ? 'F' : 'M')
                                  .arg(int(h.Age)).arg(goal).arg(h.IsLeader ? " (leader)" : "").arg(h.Energy * 100, 0, 'f', 0)
-                                 .arg(h.FoodDays, 0, 'f', 1).arg(h.WaterDays, 0, 'f', 1), QColor(20, 20, 20) });
+                                 .arg(h.FoodDays, 0, 'f', 1).arg(h.WaterDays, 0, 'f', 1) + addr, QColor(20, 20, 20) });
         if ((int)items.size() > kMaxLabels) return;
     }
     QFont f = p->font(); f.setPixelSize(11); p->setFont(f);

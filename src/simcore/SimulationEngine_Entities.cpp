@@ -298,8 +298,8 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     };
     // Base: group shelter if assigned, otherwise home.
     const int baseIdx = (h.ShelterBuildingID >= 0) ? h.ShelterBuildingID : h.HomeBuildingID;
-    double baseX = h.HomeX, baseY = h.HomeY;
-    if (baseIdx >= 0 && baseIdx < (int)m_Buildings.size()) { baseX = m_Buildings[baseIdx].CenterX; baseY = m_Buildings[baseIdx].CenterY; }
+    double baseX, baseY;
+    BasePoint(h, baseX, baseY);   // Own home point, or the group shelter's door
     const double toBase = std::hypot(baseX - h.X, baseY - h.Y);
     auto stayInside = [&]() {
         h.State = STATE_HOME_STAY;
@@ -427,7 +427,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                     if (gi < 0) continue;
                     int bi = WorldGrid[gi].BuildingRefID;
                     if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
-                    h.GoalX = m_Buildings[bi].CenterX; h.GoalY = m_Buildings[bi].CenterY;
+                    h.GoalX = m_Buildings[bi].DoorX; h.GoalY = m_Buildings[bi].DoorY;   // In through the front door
                     setGoal(GOAL_SCAVENGE, -1);
                     return 0.0;
                 }
@@ -456,68 +456,54 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
 double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double distance, double dtSeconds, std::mt19937& rng) {
     const double d = std::hypot(gx - h.X, gy - h.Y);
     if (d < 1e-6 || distance <= 0.0) return 0.0;
-
     (void)rng;
     auto dropRoute = [&h]() { h.Route.clear(); h.Route.shrink_to_fit(); h.RouteIndex = 0; };
 
-    // Progress check: if we haven't got closer for a long time (e.g. a route that doesn't really lead
-    // there), cut across country for a while.
+    // Progress check: no progress for ROUTE_STUCK_SECONDS means something is in the way.
+    bool stuck = false;
     if (d < h.GoalBestDist - 5.0) { h.GoalBestDist = d; h.GoalStuckSeconds = 0.0; }
-    else {
-        h.GoalStuckSeconds += dtSeconds;
-        if (h.GoalStuckSeconds > GOAL_STUCK_SECONDS) {
-            h.CrossCountrySeconds = GOAL_STUCK_SECONDS; h.GoalStuckSeconds = 0.0; h.GoalBestDist = d;
-            dropRoute();
-        }
-    }
-    if (h.CrossCountrySeconds > 0.0) h.CrossCountrySeconds -= dtSeconds;
+    else if ((h.GoalStuckSeconds += dtSeconds) > ROUTE_STUCK_SECONDS) { stuck = true; h.GoalStuckSeconds = 0.0; h.GoalBestDist = d; }
     if (h.RouteReplanCooldown > 0.0) h.RouteReplanCooldown -= dtSeconds;
 
-    // Straight-line movement (off the roads when necessary).
+    // Straight-line movement between route points (the planner has already avoided obstacles).
+    long long roadCm = 0, totalCm = 0;
     auto straight = [&](double tx, double ty, double maxLen) {
         const double dd = std::hypot(tx - h.X, ty - h.Y);
         if (dd < 1e-6) return 0.0;
         const double stepLen = (std::min)(maxLen, dd);
-        const double effortStart = GetTerrainEffort(GetGridIdx(h.X, h.Y));
+        const int startIdx = GetGridIdx(h.X, h.Y);
+        const double effortStart = GetTerrainEffort(startIdx);
         h.MoveDirX = (tx - h.X) / dd; h.MoveDirY = (ty - h.Y) / dd;
         h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
         ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
-        return stepLen * 0.5 * (effortStart + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+        const int endIdx = GetGridIdx(h.X, h.Y);
+        totalCm += (long long)(stepLen * 100);
+        if (startIdx >= 0 && WorldGrid[startIdx].IsRoad) roadCm += (long long)(stepLen * 100);
+        return stepLen * 0.5 * (effortStart + GetTerrainEffort(endIdx));
+    };
+    auto finish = [&](double effort) {
+        if (totalCm) { m_TravelCm.fetch_add(totalCm, std::memory_order_relaxed); m_RoadCm.fetch_add(roadCm, std::memory_order_relaxed); }
+        return effort;
     };
 
-    if (d <= DIRECT_APPROACH_METERS || d <= distance || h.CrossCountrySeconds > 0.0 || m_RoadGraph.Empty()) {
-        if (d <= distance) dropRoute();
-        return straight(gx, gy, distance);
-    }
+    if (d <= distance) { dropRoute(); return finish(straight(gx, gy, distance)); }
 
-    // Plan (or re-plan, if the goal has moved) a road route with A* over the road graph. If the network
-    // can't get us there - no road nearby, not connected, or an absurd detour to a nearby goal - leave
-    // the roads and head straight for the goal.
+    // (Re-)plan when there's no route or the goal has moved; around the obstacle when stuck.
     const bool haveRoute = !h.Route.empty() && h.RouteIndex < (int)h.Route.size();
     const double goalShift = std::hypot(gx - h.RouteGoalX, gy - h.RouteGoalY);
     const bool goalMoved = goalShift > (std::max)(ROUTE_REPLAN_METERS, 0.2 * d);
-    if ((!haveRoute || goalMoved) && h.RouteReplanCooldown <= 0.0) {
-        h.RouteReplanCooldown = ROUTE_REPLAN_COOLDOWN_SECONDS;
-        const int from = m_RoadGraph.NearestNode(h.X, h.Y, ROUTE_SNAP_METERS);
-        const int to = m_RoadGraph.NearestNode(gx, gy, ROUTE_SNAP_METERS);
-        double roadLength = 0.0;
-        bool ok = from >= 0 && to >= 0 && m_RoadGraph.FindPath(from, to, h.Route, roadLength, ROUTE_MAX_EXPANSIONS);
-        if (ok && !h.Route.empty()) {
-            const double total = roadLength + std::hypot(h.Route.front().x - h.X, h.Route.front().y - h.Y) +
-                std::hypot(gx - h.Route.back().x, gy - h.Route.back().y);
-            if (d <= ROUTE_DETOUR_MAX_STRAIGHT_METERS && total > ROUTE_DETOUR_FACTOR * d) ok = false;
-        }
-        if (!ok) {
-            dropRoute();
-            h.CrossCountrySeconds = ROUTE_FAIL_CROSSCOUNTRY_SECONDS;
-            return straight(gx, gy, distance);
-        }
-        h.Route.push_back({ gx, gy });   // Last leg: from the final road node to the goal itself
-        h.RouteIndex = 0;
-        h.RouteGoalX = gx; h.RouteGoalY = gy;
+    if (stuck && haveRoute && !goalMoved) {
+        if (!ReplanLocally(h, gx, gy)) { dropRoute(); h.RouteReplanCooldown = 0.0; }
     }
-    else if (!haveRoute) {
-        return straight(gx, gy, distance);   // Waiting to re-plan
+    if ((!haveRoute || goalMoved || h.Route.empty()) && h.RouteReplanCooldown <= 0.0) {
+        bool deferred = false;
+        if (PlanTrip(h, gx, gy, deferred)) h.RouteReplanCooldown = ROUTE_REPLAN_COOLDOWN_SECONDS;
+        else if (deferred) h.RouteReplanCooldown = 1.0;                       // Planning budget used up: next step
+        else { dropRoute(); h.RouteReplanCooldown = ROUTE_REPLAN_COOLDOWN_SECONDS; }   // Unreachable for now
+    }
+    if (h.Route.empty() || h.RouteIndex >= (int)h.Route.size()) {
+        // No plan yet (waiting for the planner, or nothing connects): head straight for the goal.
+        return finish(straight(gx, gy, distance));
     }
 
     // Follow the route's waypoints.
@@ -532,7 +518,7 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
         if (stepLen >= seg - 1e-6) h.RouteIndex++;
     }
     if (h.RouteIndex >= (int)h.Route.size()) dropRoute();
-    return effort;
+    return finish(effort);
 }
 
 // Calm humans follow the road raster (10 m cells). On a road: step cell to cell, keeping roughly the same

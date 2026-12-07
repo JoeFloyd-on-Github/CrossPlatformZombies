@@ -119,6 +119,7 @@ void SimulationEngine::GeneratePopulation() {
     BuildBuildingIndex();
     PrepareCensusHomes();   // Census housing units as homes (and the census head count) when available
     Humans.clear();
+    m_Homes.clear();
     m_Families.clear();
     m_Groups.clear();
     if (m_HomeBuildings.empty()) return;
@@ -180,16 +181,30 @@ void SimulationEngine::GeneratePopulation() {
 
         // --- Home ---
         const bool preferHouse = people.size() >= 3 || (people.size() == 2 && unit(rng) < 0.6) || unit(rng) < 0.4;
-        const int homeIdx = PickHome(preferHouse);
+        // Census mode with every housing unit taken: these people move in with an existing household
+        // (relatives / lodgers) instead of overfilling buildings, so caps hold and the head count matches.
+        int joinFamily = -1;
+        if (!m_HomeSlots.empty() && m_NextHomeSlot >= m_HomeSlots.size() && !m_Families.empty())
+            joinFamily = std::uniform_int_distribution<int>(0, (int)m_Families.size() - 1)(rng);
+        const int homeIdx = joinFamily >= 0 ? m_Families[joinFamily].HomeBuildingID : PickHome(preferHouse);
         SimBuilding& home = m_Buildings[homeIdx];
-        home.Households++;
+        int homeId;
+        if (joinFamily >= 0) {
+            homeId = Humans[m_Families[joinFamily].Members.front()].HomeID;
+            for (Person& p : people) if (p.Role == ROLE_CHILD && p.Age >= 18) p.Role = ROLE_UNEMPLOYED;
+        } else {
+            home.Households++;
+            homeId = CreateHome(homeIdx);   // This household's own home point and address
+        }
+        const SimHome& myHome = m_Homes[homeId];
 
         bool homemakerPresent = false;
         for (const Person& p : people) if (p.Role == ROLE_HOMEMAKER || p.Role == ROLE_RETIRED || p.Role == ROLE_UNEMPLOYED) homemakerPresent = true;
 
-        SimFamily family;
-        family.ID = (int)m_Families.size();
-        family.HomeBuildingID = homeIdx;
+        SimFamily newFamily;
+        newFamily.ID = (int)m_Families.size();
+        newFamily.HomeBuildingID = homeIdx;
+        SimFamily& family = joinFamily >= 0 ? m_Families[joinFamily] : newFamily;
 
         for (const Person& p : people) {
             // --- Where is this person right now? ---
@@ -227,11 +242,17 @@ void SimulationEngine::GeneratePopulation() {
             h.Age = p.Age; h.Sex = p.Sex;
             h.FamilyID = family.ID;
             h.HomeBuildingID = homeIdx;
-            h.HomeX = home.CenterX; h.HomeY = home.CenterY; h.HasHome = true;
+            h.HomeID = homeId;
+            h.HomeX = myHome.X; h.HomeY = myHome.Y; h.HasHome = true;
             h.Loyalty = (std::min)(1.0, (std::max)(0.0, std::normal_distribution<double>(0.75, 0.15)(rng)));
             const SimBuilding& place = m_Buildings[at];
-            h.X = place.CenterX + std::uniform_real_distribution<double>(-4.0, 4.0)(rng);
-            h.Y = place.CenterY + std::uniform_real_distribution<double>(-4.0, 4.0)(rng);
+            if (at == homeIdx) {   // At home: at the home point, just inside the walls
+                h.X = myHome.X + std::uniform_real_distribution<double>(-0.5, 0.5)(rng);
+                h.Y = myHome.Y + std::uniform_real_distribution<double>(-0.5, 0.5)(rng);
+            } else {
+                h.X = place.CenterX + std::uniform_real_distribution<double>(-4.0, 4.0)(rng);
+                h.Y = place.CenterY + std::uniform_real_distribution<double>(-4.0, 4.0)(rng);
+            }
             double ang = unit(rng) * 2.0 * PI;
             h.MoveDirX = std::cos(ang); h.MoveDirY = std::sin(ang);
             h.State = (at == homeIdx) ? STATE_HOME_STAY : STATE_ROAMING;
@@ -244,9 +265,10 @@ void SimulationEngine::GeneratePopulation() {
             family.Members.push_back(h.ID);
             Humans.push_back(h);
         }
-        m_Families.push_back(std::move(family));
+        if (joinFamily < 0) m_Families.push_back(std::move(newFamily));
     }
     AssignInitialGoals();
+    UpdateHomePointStats();
 }
 
 // Everyone's first aim is home. Mothers first fetch children who aren't with them; men first go to the

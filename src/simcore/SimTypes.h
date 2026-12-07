@@ -30,7 +30,7 @@ enum SchoolLevel { SCHOOL_NONE = 0, SCHOOL_PRESCHOOL, SCHOOL_ELEMENTARY, SCHOOL_
 enum Gender { GENDER_MALE = 0, GENDER_FEMALE = 1 };
 // What a calm human is trying to do (fleeing / fighting override this temporarily).
 enum HumanGoal { GOAL_NONE = 0, GOAL_GO_HOME, GOAL_AT_HOME, GOAL_FIND_FAMILY, GOAL_FOLLOW, GOAL_WAIT, GOAL_SCAVENGE, GOAL_GO_SHELTER };
-enum RoadType { LOCAL = 0, SERVICE, TERTIARY, SECONDARY, PRIMARY, TRUNK, INTERSTATE };
+enum RoadType { LOCAL = 0, SERVICE, TERTIARY, SECONDARY, PRIMARY, TRUNK, INTERSTATE, PATH };   // PATH: footway, path, track, cycleway, steps
 enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEING, STATE_COMMUTING, STATE_RETURNING, STATE_COMBAT, STATE_DEAD, STATE_ROAMING, STATE_RESTING };
 enum ZombieState { Z_WANDERING, Z_HUNTING, Z_FOLLOWING, Z_DORMANT, Z_WAITING };
 enum ResourceType { RES_GUN = 0, RES_WATER = 1, RES_FOOD = 2 };
@@ -71,6 +71,10 @@ struct SimStats {
     long HotEntities = 0;       // Entities on the "aware" (5 s) step level in the last step (peak over its sync intervals)
     long FineEntities = 0;      // Entities on the "fine" (0.5 s) step level in the last step (peak)
     long FortifiedBuildings = 0;
+    long MaxPeoplePerHomePoint = 0;
+    double RoadShare = 0;            // Share of goal-directed walking on roads/paths (since the start)
+    double DetourRatio = 0;          // Planned route length / straight distance (mean since the start)
+    long PlansLastStep = 0, ReplansLastStep = 0;   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -98,7 +102,7 @@ struct CombatLink {
 };
 
 struct RenderHuman { int ID; float X, Y; float FoodDays, WaterDays; unsigned char State; float DirX, DirY; float Energy;
-                     unsigned char Age, Sex, Goal, IsLeader; };
+                     unsigned char Age, Sex, Goal, IsLeader; int HomeID; };
 struct RenderZombie { int ID; float X, Y; float Health; unsigned char State; float TargetX, TargetY; float Decay; };  // Target valid when hunting/following
 struct RenderResource { float X, Y; unsigned char Type; };
 
@@ -177,6 +181,18 @@ struct SimBuilding {
     int CensusBlock = -1;            // Index into the engine's census blocks
     int Poi = 0;                     // PoiKind of the main amenity/shop inside
     double JobWeight = 0;            // Share of its census block's jobs (LODES) located here
+    std::string HouseNumber, Street; // OSM addr:housenumber / addr:street (often empty)
+    // Main entrance: inside the footprint, on the edge facing the nearest road (centroid if no road nearby)
+    double DoorX = 0, DoorY = 0;
+    double DoorPerimeter = 0;        // Position of the door along the outline (metres from the first vertex)
+};
+
+// One household's home: a point in its building (apartment units spread around the outline) and an address.
+struct SimHome {
+    int Building = -1;
+    double X = 0, Y = 0;             // Home point: door of the unit, just inside the walls
+    std::string Address;             // e.g. "4012 Chain Bridge Road, Apt 204"
+    bool GeneratedAddress = false;   // Number (and maybe street) made up from the nearest named road
 };
 
 // Points of interest that matter for survival (from OSM amenity/shop/healthcare tags).
@@ -252,7 +268,8 @@ struct Human {
     int Age = 30;
     int Sex = GENDER_MALE;          // Gender
     int FamilyID = -1;              // Everyone sharing a home address; the bond only ends at death
-    int HomeBuildingID = -1;        // Home building (HomeX/HomeY is its centre)
+    int HomeBuildingID = -1;        // Home building
+    int HomeID = -1;                // Index into the engine's homes (HomeX/HomeY is that home's point); -1 = none
     double Loyalty = 0.7;           // Personality: 0 = treacherous, 1 = never betrays
     double HealthHP = 100.0;        // Injuries (betrayal violence) slow and can kill
 

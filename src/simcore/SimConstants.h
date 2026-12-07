@@ -22,7 +22,7 @@ constexpr int GetBValue(COLORREF c) { return (c >> 16) & 0xFF; }
 // --- WORLD CACHE ---
 // Bump whenever SimWorldLoader's output changes (classification, rasterising, splines, elevation sampling)
 // or the cache layout changes, so stale caches are rebuilt instead of loaded.
-const int WORLD_CACHE_VERSION = 2;   // 2: building height, levels, shop tag, POI kind
+const int WORLD_CACHE_VERSION = 4;   // 2: building height, levels, shop tag, POI kind; 3: OSM address; 4: PATH roads
 
 // --- DEFAULTS ---
 const double DEFAULT_CENTER_LAT = 38.8418;
@@ -195,7 +195,7 @@ const double GOAL_ARRIVE_METERS = 25.0;           // Close enough to a building/
 const double REUNITE_METERS = 20.0;               // Family members this close have found each other
 const double FOLLOW_GAP_METERS = 6.0;             // Followers keep about this far behind their leader
 const double DIRECT_APPROACH_METERS = 150.0;      // Leave the roads and go straight when this close
-const double GOAL_STUCK_SECONDS = 1800.0;         // No progress for this long: go cross-country for a while
+const double GOAL_STUCK_SECONDS = 1800.0;         // Legacy (MFC) movement only: no progress for this long, go cross-country
 const double FAMILY_HOME_RADIUS_METERS = 60.0;    // A family member this close to home counts as home
 const double SCAVENGE_FOOD_DAYS = 1.0;            // Leave shelter to scavenge below this much food or water
 const double SCAVENGE_SEARCH_METERS = 800.0;
@@ -290,3 +290,28 @@ const double METERS_PER_FLOOR = 3.2;
 const double FLOOR_AREA_PER_HOUSEHOLD = 90.0;       // m^2 of apartment floor per household
 const double STRENGTH_PER_EXTRA_FLOOR = 0.25;       // Building HP x (1 + this x (floors - 1)), capped
 const double STRENGTH_MAX_FACTOR = 4.0;
+
+// --- HOMES AND ADDRESSES (SimulationEngine_Homes.cpp) ---
+const double HOUSE_DUPLEX_MIN_AREA = 250.0;         // A house this big (m^2 footprint) holds 2 households, else 1
+const int APARTMENT_DEFAULT_FLOORS = 3;             // When OSM has no levels/height
+const double HOME_OVERFLOW_MAX_METERS = 3000.0;     // Census units with no room in their block go to homes this close
+const double DOOR_INSET_METERS = 1.5;               // Door / home points sit this far inside the footprint (walls protect)
+const double DOOR_ROAD_SEARCH_METERS = 300.0;       // A building's door faces the nearest road within this distance
+const double ADDRESS_ROAD_SEARCH_METERS = 400.0;    // Generated addresses use the nearest named road within this distance
+const double ADDRESS_METERS_PER_NUMBER_PAIR = 2.5;  // Generated house numbers: +2 per this many metres along the road
+const int ADDRESS_FIRST_NUMBER = 100;
+
+// --- ROUTING ON THE COST GRID (SimulationEngine_Routing.cpp) ---
+// Walking cost per metre relative to a street; the grid also folds in slope (TERRAIN_EFFORT_PER_GRADE).
+// Off-road cells use GetTerrainEffort (open ground ~1.4, forest up to ~3.2, wetland/sand/rock more).
+const double ROUTE_COST_PATH = 1.15;               // Footways, paths, tracks
+const double ROUTE_COST_RUBBLE = 3.0;              // A destroyed building can be crossed, slowly
+const double ROUTE_COST_OWN_BUILDING = 2.0;        // Leaving/entering the start or goal building
+const double ROUTE_GRID_DIRECT_MAX_METERS = 1500.0;  // Also try a direct off-road plan for trips up to this long
+const double ROUTE_GRID_WINDOW_MARGIN_METERS = 300.0; // Grid searches stay inside the start/goal box plus this margin
+const int ROUTE_GRID_MAX_WINDOW_CELLS = 400;       // ...and at most this many cells a side
+const int ROUTE_GRID_MAX_EXPANSIONS = 120000;      // Per grid search
+const int ROUTE_ACCESS_CANDIDATES = 4;             // Road nodes considered for joining / leaving the network
+const double ROUTE_STUCK_SECONDS = 300.0;          // No progress for this long: re-plan around the obstacle
+const double ROUTE_LOCAL_REPLAN_METERS = 200.0;    // A local re-plan aims this far along the route
+const long long ROUTE_PLAN_BUDGET_PER_STEP = 3000000;   // Search expansions per step, all people together (spreads the start-up burst)

@@ -14,6 +14,8 @@ public:
     void ForEach(SimLayer l, const SimFeatureVisitor& v) override { m_S->ForEach(l, v); }
     bool FillElevation(const SimParams& p, std::vector<GridNode>& g) override { return m_S->FillElevation(p, g); }
     std::string Describe() const override { return "no-cache " + m_S->Describe(); }
+    bool HasLayer(SimLayer l) const override { return m_S->HasLayer(l); }
+    bool GetClimateNormals(SimClimateNormals& n) const override { return m_S->GetClimateNormals(n); }
 private:
     std::shared_ptr<SimFeatureSource> m_S;
 };
@@ -64,6 +66,9 @@ int main(int argc, char** argv) {
             const auto &a = fresh->GetBuildings()[i], &b = e->GetBuildings()[i];
             if (a.type != b.type || a.SchoolLevel != b.SchoolLevel || a.IsShop != b.IsShop || a.Area != b.Area ||
                 a.MaxOccupants != b.MaxOccupants || a.HouseholdCapacity != b.HouseholdCapacity || !SamePts(a.geometry, b.geometry)) {
+                std::fprintf(stderr, "building %zu: type %d/%d school %d/%d shop %d/%d area %f/%f maxocc %d/%d cap %d/%d geom %zu/%zu\n", i,
+                    a.type, b.type, a.SchoolLevel, b.SchoolLevel, a.IsShop, b.IsShop, a.Area, b.Area, a.MaxOccupants, b.MaxOccupants,
+                    a.HouseholdCapacity, b.HouseholdCapacity, a.geometry.size(), b.geometry.size());
                 CHECK(!"building differs"); break;
             }
         }

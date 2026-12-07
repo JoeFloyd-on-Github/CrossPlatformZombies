@@ -493,8 +493,8 @@ void SimulationEngine::BuildHumanBriefs(const std::vector<int>* subset) {
         if (h.Sex == GENDER_FEMALE) b.Flags |= HB_FEMALE;
         if (h.Age < CHILD_AGE) b.Flags |= HB_CHILD;
         if (IsVulnerable(h)) b.Flags |= HB_VULNERABLE;
-        const int baseIdx = (h.ShelterBuildingID >= 0) ? h.ShelterBuildingID : h.HomeBuildingID;
-        if (baseIdx >= 0 && baseIdx < (int)m_Buildings.size() &&
-            std::hypot(m_Buildings[baseIdx].CenterX - h.X, m_Buildings[baseIdx].CenterY - h.Y) <= FAMILY_HOME_RADIUS_METERS) b.Flags |= HB_HOME;
+        double bx, by;
+        BasePoint(h, bx, by);
+        if (h.HasHome && std::hypot(bx - h.X, by - h.Y) <= FAMILY_HOME_RADIUS_METERS) b.Flags |= HB_HOME;
     } });
 }

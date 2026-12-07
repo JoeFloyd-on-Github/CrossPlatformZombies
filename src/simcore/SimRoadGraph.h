@@ -24,7 +24,11 @@ public:
     // Shortest walking route between two nodes (weighted A*). On success fills `points` with the
     // route's polyline from `from` to `to` and `lengthMeters` with its length. Gives up (returns false)
     // if the nodes aren't connected or the search exceeds maxExpansions.
-    bool FindPath(int from, int to, std::vector<SimPoint>& points, double& lengthMeters, int maxExpansions) const;
+    bool FindPath(int from, int to, std::vector<SimPoint>& points, double& lengthMeters, int maxExpansions,
+                  double* costOut = nullptr, int* expansionsOut = nullptr) const;
+    // Up to k nodes within maxMeters of (x, y), nearest first.
+    std::vector<int> NearestNodes(double x, double y, double maxMeters, int k) const;
+    SimPoint NodePos(int n) const { return { m_NodeX[n], m_NodeY[n] }; }
 
     static void Simplify(std::vector<SimPoint>& pts, double toleranceMeters);
 

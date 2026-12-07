@@ -316,7 +316,10 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             sel.Attributes["Guns Carried"] = std::to_string(h.NumGuns);
             sel.Attributes["Ammo"] = std::to_string(h.AmmoCount);
 
-            sel.Attributes["Home"] = h.HasHome ? (to_s(h.HomeX) + ", " + to_s(h.HomeY)) : "Homeless";
+            if (h.HomeID >= 0 && h.HomeID < (int)m_Homes.size())
+                sel.Attributes["Home"] = m_Homes[h.HomeID].Address + (m_Homes[h.HomeID].GeneratedAddress ? " (number estimated)" : "");
+            else sel.Attributes["Home"] = h.HasHome ? (to_s(h.HomeX) + ", " + to_s(h.HomeY)) : "Homeless";
+            sel.Attributes["Age / Sex"] = std::to_string(h.Age) + (h.Sex == GENDER_FEMALE ? " F" : " M");
             if (h.TargetBuildingID != -1) sel.Attributes["Target Bld"] = std::to_string(h.TargetBuildingID);
             if (h.GroupID != -1) sel.Attributes["Group ID"] = std::to_string(h.GroupID);
 
@@ -371,6 +374,12 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             sel.X = (bxMin + bxMax) / 2.0; sel.Y = (byMin + byMax) / 2.0;
             sel.Name = "Building " + std::to_string(b.ID);
             sel.Attributes["Occupants"] = std::to_string(b.CurrentOccupants);
+            {
+                bool gen = false;
+                const std::string addr = StreetAddress(b, b.DoorX, b.DoorY, gen);
+                sel.Attributes["Address"] = addr + (gen ? " (number estimated)" : "");
+            }
+            if (b.Households > 0) sel.Attributes["Households"] = std::to_string(b.Households) + " of " + std::to_string(b.HouseholdCapacity);
             sel.Attributes["Health"] = to_s(b.Health);
             sel.Attributes["Destroyed"] = b.IsDestroyed ? "Yes" : "No";
             // Show Stored Resources

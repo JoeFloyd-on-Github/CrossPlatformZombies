@@ -11,7 +11,7 @@ namespace {
         long long x = (long long)std::llround(p.x), y = (long long)std::llround(p.y);
         return ((x & 0xFFFFFFFLL) << 28) | (y & 0xFFFFFFFLL);
     }
-    float RoadPenalty(RoadType t) { return t == INTERSTATE ? 1.5f : 1.0f; }   // Walking along interstates is slower going
+    float RoadPenalty(RoadType t) { return t == INTERSTATE ? 1.5f : t == PATH ? (float)ROUTE_COST_PATH : 1.0f; }   // Interstates are slow going; paths a little rougher than streets
 }
 
 long long SimRoadGraph::CellKey(double x, double y) {
@@ -107,9 +107,32 @@ int SimRoadGraph::NearestNode(double x, double y, double maxMeters) const {
     return best;
 }
 
-bool SimRoadGraph::FindPath(int from, int to, std::vector<SimPoint>& points, double& lengthMeters, int maxExpansions) const {
+std::vector<int> SimRoadGraph::NearestNodes(double x, double y, double maxMeters, int k) const {
+    std::vector<std::pair<double, int>> found;
+    if (m_NodeX.empty()) return {};
+    const int reach = (int)std::ceil(maxMeters / kNodeCellMeters);
+    const long long cx = (long long)std::floor(x / kNodeCellMeters), cy = (long long)std::floor(y / kNodeCellMeters);
+    for (long long dx = -reach; dx <= reach; ++dx)
+        for (long long dy = -reach; dy <= reach; ++dy) {
+            auto it = m_NodeCells.find((((cx + dx) & 0x1FFFFF) << 21) | ((cy + dy) & 0x1FFFFF));
+            if (it == m_NodeCells.end()) continue;
+            for (int node : it->second) {
+                const double d = std::hypot(m_NodeX[node] - x, m_NodeY[node] - y);
+                if (d <= maxMeters) found.push_back({ d, node });
+            }
+        }
+    std::sort(found.begin(), found.end());
+    std::vector<int> out;
+    for (int i = 0; i < (int)found.size() && i < k; ++i) out.push_back(found[i].second);
+    return out;
+}
+
+bool SimRoadGraph::FindPath(int from, int to, std::vector<SimPoint>& points, double& lengthMeters, int maxExpansions,
+                            double* costOut, int* expansionsOut) const {
     points.clear();
     lengthMeters = 0.0;
+    if (costOut) *costOut = 0.0;
+    if (expansionsOut) *expansionsOut = 0;
     const int n = (int)m_NodeX.size();
     if (from < 0 || to < 0 || from >= n || to >= n) return false;
     if (from == to) { points.push_back({ m_NodeX[to], m_NodeY[to] }); return true; }
@@ -147,7 +170,9 @@ bool SimRoadGraph::FindPath(int from, int to, std::vector<SimPoint>& points, dou
             }
         }
     }
+    if (expansionsOut) *expansionsOut = expansions;
     if (!found) return false;
+    if (costOut) *costOut = g[to];
 
     // Walk back from the goal, emitting each edge's points in travel order (reversed at the end).
     std::vector<SimPoint>& out = points;
