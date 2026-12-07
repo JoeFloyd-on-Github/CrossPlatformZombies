@@ -265,7 +265,8 @@ void SimWorldLoader::LoadBuildings(SimFeatureSource& source, const SimParams& pa
             ClassifyBuilding(building, amenity, name, b);
             // Untyped buildings in residential land use are homes: houses when small, apartments when large
             // (e.g. Las Vegas maps most apartment blocks as building=yes inside landuse=residential).
-            if ((building.empty() || building == "yes") && amenity.empty() && tags["shop"].empty() && !grid.empty()) {
+            b.Untyped = (building.empty() || building == "yes") && amenity.empty() && tags["shop"].empty();
+            if (b.Untyped && !grid.empty()) {
                 const int gs = (int)std::sqrt((double)grid.size());
                 const double cell = params.RadiusMeters * 2.0 / gs;
                 const int gx = (int)((b.CenterX + params.RadiusMeters) / cell), gy = (int)((b.CenterY + params.RadiusMeters) / cell);

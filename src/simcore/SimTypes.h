@@ -189,6 +189,7 @@ struct SimBuilding {
     int Poi = 0;                     // PoiKind of the main amenity/shop inside
     double JobWeight = 0;            // Share of its census block's jobs (LODES) located here
     std::string HouseNumber, Street; // OSM addr:housenumber / addr:street (often empty)
+    bool Untyped = false;            // OSM building=yes with no amenity/shop: use guessed from size/land use
     // Main entrance: inside the footprint, on the edge facing the nearest road (centroid if no road nearby)
     double DoorX = 0, DoorY = 0;
     double DoorPerimeter = 0;        // Position of the door along the outline (metres from the first vertex)

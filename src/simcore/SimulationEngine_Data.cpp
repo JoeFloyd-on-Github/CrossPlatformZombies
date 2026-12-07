@@ -171,6 +171,40 @@ void SimulationEngine::PrepareCensusHomes() {
     for (int idx : m_HomeBuildings) if (m_Buildings[idx].CensusBlock >= 0) homesIn[m_Buildings[idx].CensusBlock].push_back(idx);
     std::vector<int> used(m_Buildings.size(), 0);   // Units placed per building
 
+    // 0. Where the census counts more housing units than a block's mapped homes can hold, its untyped OSM
+    //    buildings (building=yes: their use was only guessed) are homes too: mixed-use or unlabelled apartment
+    //    blocks, largest floor area first, until the units fit. Common in cities that map buildings without
+    //    use tags (New York: 983k of 1.26M buildings are building=yes).
+    long promoted = 0;
+    {
+        std::vector<std::vector<int>> untypedIn(m_CensusBlocks.size());
+        for (int i = 0; i < (int)m_Buildings.size(); ++i) {
+            const SimBuilding& b = m_Buildings[i];
+            if (b.CensusBlock >= 0 && b.Untyped && !b.IsDestroyed && b.type != APARTMENT && b.type != SINGLE_FAMILY && b.type != OUTBUILDING)
+                untypedIn[b.CensusBlock].push_back(i);
+        }
+        for (size_t bi = 0; bi < m_CensusBlocks.size(); ++bi) {
+            const int units = (int)std::llround(m_CensusBlocks[bi].HousingUnits);
+            int cap = 0;
+            for (int h : homesIn[bi]) cap += m_Buildings[h].HouseholdCapacity;
+            if (cap >= units || untypedIn[bi].empty()) continue;
+            auto& cands = untypedIn[bi];
+            std::sort(cands.begin(), cands.end(), [&](int a, int c) {
+                return m_Buildings[a].Area * std::max(1, m_Buildings[a].Floors) > m_Buildings[c].Area * std::max(1, m_Buildings[c].Floors);
+            });
+            for (int idx : cands) {
+                if (cap >= units) break;
+                SimBuilding& b = m_Buildings[idx];
+                b.type = APARTMENT;   // Stays a workplace too (mixed use): it remains in m_WorkBuildings
+                b.HouseholdCapacity = HomeCapacity(b);
+                cap += b.HouseholdCapacity;
+                homesIn[bi].push_back(idx);
+                m_HomeBuildings.push_back(idx);
+                ++promoted;
+            }
+        }
+    }
+
     // 1. Each block fills its own homes, spread by capacity and never beyond it.
     double totalHU = 0, totalPop = 0, ownBlock = 0, moved = 0, unplaced = 0, placedPop = 0;
     std::vector<std::pair<int, int>> overflow;   // (block, units without room there)
@@ -244,6 +278,7 @@ void SimulationEngine::PrepareCensusHomes() {
     for (int idx : m_HomeBuildings) m_Buildings[idx].HouseholdCapacity = used[idx];   // One household per placed unit
 
     if (m_Params.HumanCount <= 0) m_Params.HumanCount = (int)std::llround(placedPop);
+    if (promoted) m_DataNotes.push_back("Untyped buildings used as homes where the census counts more homes than OSM maps: " + Thousands((double)promoted));
     m_DataNotes.push_back("Homes from census: " + Thousands(ownBlock) + " housing units in their own block, " + Thousands(moved) +
                           " in nearby blocks (no room in OSM homes there), " + Thousands(unplaced) + " not placed (no home with room within " +
                           Thousands(HOME_OVERFLOW_MAX_METERS) + " m); census population placed " + Thousands(placedPop) + " of " +

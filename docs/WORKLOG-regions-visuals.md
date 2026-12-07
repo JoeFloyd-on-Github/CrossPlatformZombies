@@ -98,3 +98,27 @@ over water near the region edge (worth checking); the grid stores it as-is.
 
 **Size limit:** the full census populations (2–11 million) don't fit: each simulated person carries a movement
 history and route, so runs on these packs should pass `--humans N` (tested up to 50,000) rather than `--humans census`.
+
+### Manhattan, and census homes in cities that don't tag building use
+
+Manhattan imports New York + New Jersey (919 border duplicates dropped) in 87 s: 1,259,198 buildings, 522,706 roads,
+102,551 POIs; 10.8 M people and 5.8 M jobs in 56,974 census blocks; cold load 79 s, 2.8 GB.
+
+**Problem:** 1.9 M of 4.4 M housing units found no home: 983k of New York's 1.26 M buildings are `building=yes`,
+and the city maps little `landuse=residential`, so the residential-land-use rule above rarely applies.
+**Workaround (census-guided):** where a census block counts more housing units than its mapped homes can hold,
+its untyped buildings become apartment blocks (largest floor area x floors first) until the units fit; they stay
+workplaces too (mixed use). This only uses buildings whose use OSM didn't state. World cache v6 (`Untyped` flag).
+
+Units not placed, before → after both fixes:
+
+| Pack | Before | After | Untyped buildings used as homes |
+|---|---|---|---|
+| Fairfax 20 km | 89,454 | 8,625 | 1,190 |
+| Las Vegas 20 km | 440,726 | 21,431 | 1,451 |
+| Hollywood 20 km | 1,000 | 844 | 978 |
+| Newport News 20 km | 8,023 | 3,194 | 375 |
+| Manhattan 20 km | 1,913,683 | 515,490 | 31,004 |
+
+Manhattan's remaining gap is capacity: apartments are sized at 90 m² of floor per household and New York's are
+smaller; tuning `FLOOR_AREA_PER_HOUSEHOLD` per region is a possible follow-up.
