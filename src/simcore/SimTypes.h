@@ -122,7 +122,11 @@ struct RenderSnapshot {
     std::vector<RenderResource> Resources;
     std::vector<CombatLink> Links;        // Current combat pairings
     std::vector<CombatEvent> Events;      // Recent combat events (several steps' worth, tagged by step)
+    // One BUILDING_* status per building (index = building index). Shared between snapshots and replaced
+    // only when a status changes, so the renderer can re-upload just when the pointer changes.
+    std::shared_ptr<const std::vector<unsigned char>> BuildingStatus;
 };
+enum BuildingStatusCode : unsigned char { BUILDING_INTACT = 0, BUILDING_DAMAGED = 1, BUILDING_DESTROYED = 2, BUILDING_FORTIFIED = 3 };
 
 struct SimConfig {
     double GunSpawnRate = 0.05;

@@ -2,6 +2,8 @@
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec4 color;
+layout(location = 3) in float bid;     // Building index, or -1 (roads)
+layout(binding = 2) uniform sampler2D buildingStatus;   // 1024 wide, red = BUILDING_* code
 layout(location = 0) out vec3 v_color;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec3 v_world;
@@ -25,6 +27,13 @@ vec3 Shade(vec3 albedo, vec3 n, vec3 worldPos) {
 // ----
 void main() {
     v_color = color.rgb;
+    if (bid >= 0.0) {
+        int i = int(bid + 0.5);
+        int status = int(texelFetch(buildingStatus, ivec2(i % 1024, i / 1024), 0).r * 255.0 + 0.5);
+        if (status == 1) v_color = mix(v_color, vec3(0.85, 0.25, 0.15), 0.45);        // Damaged by a siege
+        else if (status == 2) v_color = vec3(0.22, 0.20, 0.19);                         // Destroyed
+        else if (status == 3) v_color = mix(v_color, vec3(0.20, 0.70, 0.30), 0.70);    // Fortified
+    }
     v_normal = normal;
     v_world = position;
     gl_Position = viewProj * vec4(position, 1.0);

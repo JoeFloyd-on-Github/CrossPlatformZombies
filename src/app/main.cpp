@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <cstdio>
 
+#include "MapItem.h"
 #include "SimController.h"
 
 int main(int argc, char* argv[]) {
@@ -24,7 +25,13 @@ int main(int argc, char* argv[]) {
     QCommandLineOption shotOpt("screenshot", "Save the window to FILE after the world loads, then quit.", "file");
     QCommandLineOption shotDelayOpt("screenshot-delay", "Milliseconds to wait after loading before the screenshot (default 3000).", "ms", "3000");
     QCommandLineOption msaaOpt("msaa", "Multisample anti-aliasing samples (1 = off, default 4).", "n", "4");
-    cli.addOptions({ msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    QCommandLineOption focusZombieOpt("focus-zombie", "Testing: before the screenshot, centre the view on the first zombie.");
+    QCommandLineOption selectOpt("select", "Testing: before the screenshot, select what is at the view centre.");
+    QCommandLineOption openOpt("open", "Open a saved simulation (.zsim).", "file");
+    QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
+    QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
+    QCommandLineOption noSlowMoOpt("no-slowmo", "Don't slow down for combat in view.");
+    cli.addOptions({ noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -49,11 +56,31 @@ int main(int argc, char* argv[]) {
                 QMetaObject::invokeMethod(map, "setCamera", Q_ARG(double, c.value(0, "-1").toDouble()),
                                           Q_ARG(double, c.value(1, "-1").toDouble()), Q_ARG(double, c.value(2, "-1").toDouble()));
         }
+        if (cli.isSet(noSlowMoOpt)) controller.setSlowMo(false);
         if (cli.isSet(runOpt)) controller.run();
         // --screenshot FILE: wait for the world (and a few frames of motion), save the window and quit.
         if (cli.isSet(shotOpt)) {
             const QString path = cli.value(shotOpt);
-            QTimer::singleShot(cli.value(shotDelayOpt).toInt(), &app, [window, path] {
+            const int delay = cli.value(shotDelayOpt).toInt();
+            auto* map = qobject_cast<MapItem*>(window->findChild<QObject*>("map"));
+            if (map && (cli.isSet(focusZombieOpt) || cli.isSet(selectOpt))) {
+                const bool focus = cli.isSet(focusZombieOpt), select = cli.isSet(selectOpt);
+                QTimer::singleShot(std::max(0, delay - 1500), &app, [map, &controller, focus, select] {
+                    auto snap = controller.engine() ? controller.engine()->GetSnapshot() : nullptr;
+                    if (focus && snap && !snap->Zombies.empty()) map->flyTo(snap->Zombies[0].X, snap->Zombies[0].Y);
+                    if (select) {
+                        const auto& c = map->camera();
+                        if (focus && snap && !snap->Zombies.empty()) controller.selectAt(snap->Zombies[0].X, snap->Zombies[0].Y, 5);
+                        else controller.selectAt(c.targetX, c.targetY, 30);
+                    }
+                });
+            }
+            QTimer::singleShot(std::max(0, delay - 500), &app, [&, window] {
+                if (cli.isSet(panelOpt))
+                    if (QObject* panel = window->findChild<QObject*>("sidePanel")) panel->setProperty("currentIndex", cli.value(panelOpt).toInt());
+                if (cli.isSet(saveToOpt)) controller.saveTo(cli.value(saveToOpt));
+            });
+            QTimer::singleShot(delay, &app, [window, path] {
                 const bool ok = window->grabWindow().save(path);
                 std::fprintf(stderr, ok ? "Saved %s\n" : "Could not save %s\n", qPrintable(path));
                 QCoreApplication::exit(ok ? 0 : 1);
@@ -61,7 +88,8 @@ int main(int argc, char* argv[]) {
         }
     });
 
-    if (cli.isSet(packOpt))
+    if (cli.isSet(openOpt)) controller.loadSave(cli.value(openOpt));
+    else if (cli.isSet(packOpt))
         controller.loadPack(cli.value(packOpt), cli.value(humansOpt).toInt(), cli.value(zombiesOpt).toInt());
     return app.exec();
 }

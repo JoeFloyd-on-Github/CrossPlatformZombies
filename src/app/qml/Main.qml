@@ -1,62 +1,164 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
+import QtCore
 import Zombies
 
 ApplicationWindow {
     id: win
     required property SimController sim
-    width: 1400; height: 900
+    width: 1500; height: 950
     visible: true
-    title: "CrossPlatformZombies"
+    title: "CrossPlatformZombies" + (sim.loaded ? " — " + sim.worldInfo.split("  |  ")[0] : "")
+
+    function stepLabel(s) { return s < 60 ? s + " s" : (s / 60) + " min" }
+    function speedLabel(x) { return x > 0 ? x + "x" : "Unlimited" }
+
+    // ------------------------------------------------------------------ Actions
+    Action { id: runAction; text: sim.running ? "&Pause" : "&Run"; shortcut: "F5"; enabled: sim.loaded; onTriggered: sim.toggleRun() }
+    Action { id: stepAction; text: "Single &Step"; shortcut: "F10"; enabled: sim.loaded; onTriggered: sim.stepOnce() }
+    Action { id: newAction; text: "&New World..."; shortcut: StandardKey.New; onTriggered: newWorldDialog.open() }
+    Action { id: openAction; text: "&Open Save..."; shortcut: StandardKey.Open; onTriggered: openDialog.open() }
+    Action { id: saveAction; text: "&Save As..."; shortcut: StandardKey.Save; enabled: sim.loaded; onTriggered: saveDialog.open() }
+
+    menuBar: MenuBar {
+        Menu {
+            title: "&File"
+            MenuItem { action: newAction }
+            MenuItem { action: openAction }
+            MenuItem { action: saveAction }
+            MenuSeparator {}
+            MenuItem { text: "&Quit"; onTriggered: Qt.quit() }
+        }
+        Menu {
+            title: "&Simulation"
+            MenuItem { action: runAction }
+            MenuItem { action: stepAction }
+            MenuSeparator {}
+            Menu {
+                title: "Time Step"
+                Repeater {
+                    model: sim.stepPresets()
+                    MenuItem { text: stepLabel(modelData); checkable: true; checked: Math.abs(sim.stepSeconds - modelData) < 1e-6; onTriggered: sim.stepSeconds = modelData }
+                }
+            }
+            Menu {
+                title: "Speed"
+                Repeater {
+                    model: sim.speedPresets()
+                    MenuItem { text: speedLabel(modelData); checkable: true; checked: sim.speed === modelData; onTriggered: sim.setSpeed(modelData) }
+                }
+            }
+            MenuSeparator {}
+            MenuItem { text: "Slow Down for Combat in View"; checkable: true; checked: sim.slowMo; onTriggered: sim.slowMo = checked }
+            MenuItem { text: "Highlight Combat"; checkable: true; checked: overlay.highlightCombat; onTriggered: overlay.highlightCombat = checked }
+            MenuItem { text: "Show Labels"; checkable: true; checked: overlay.showLabels; onTriggered: overlay.showLabels = checked }
+        }
+        Menu {
+            title: "&View"
+            MenuItem { text: "Top-down (T)"; onTriggered: map.setCamera(-1, 89.5, -1) }
+            MenuItem { text: "Perspective"; onTriggered: map.setCamera(-1, 50, -1) }
+            MenuItem { text: "Reset View (Home)"; onTriggered: map.resetCamera() }
+            MenuSeparator {}
+            MenuItem { text: "Side Panel"; checkable: true; checked: sidePanel.visible; onTriggered: sidePanel.visible = checked }
+        }
+    }
 
     header: ToolBar {
         RowLayout {
             anchors.fill: parent
-            ToolButton { text: sim.running ? "Pause" : "Run"; enabled: sim.loaded; onClicked: sim.toggleRun() }
-            ToolButton { text: "Step"; enabled: sim.loaded; onClicked: sim.stepOnce() }
+            spacing: 4
+            ToolButton { action: runAction; text: sim.running ? "⏸ Pause" : "▶ Run" }
+            ToolButton { action: stepAction; text: "⏭ Step" }
             ToolSeparator {}
+            Label { text: "Step" }
+            ComboBox {
+                id: stepBox
+                enabled: sim.loaded
+                model: sim.stepPresets().map(stepLabel)
+                currentIndex: sim.stepPresets().findIndex(s => Math.abs(s - sim.stepSeconds) < 1e-6)
+                onActivated: (i) => sim.stepSeconds = sim.stepPresets()[i]
+                implicitWidth: 95
+            }
             Label { text: "Speed" }
             ComboBox {
                 enabled: sim.loaded
-                model: ["1x", "10x", "60x", "600x", "Unlimited"]
-                currentIndex: 2
-                onActivated: (i) => sim.setSpeed([1, 10, 60, 600, 0][i])
+                model: sim.speedPresets().map(speedLabel)
+                currentIndex: sim.speedPresets().indexOf(sim.speed)
+                onActivated: (i) => sim.setSpeed(sim.speedPresets()[i])
+                implicitWidth: 115
             }
             ToolSeparator {}
             ToolButton { text: "Top-down"; onClicked: map.setCamera(-1, 89.5, -1) }
-            ToolButton { text: "Perspective"; onClicked: map.setCamera(-1, 50, -1) }
+            ToolButton { text: "3D"; onClicked: map.setCamera(-1, 50, -1) }
             ToolButton { text: "Reset view"; onClicked: map.resetCamera() }
             Item { Layout.fillWidth: true }
-            Label { text: map.backendName + "  |  " + map.renderStats; rightPadding: 12; opacity: 0.8 }
+            Label { text: map.backendName + "  |  " + map.renderStats; rightPadding: 12; opacity: 0.75 }
         }
     }
 
-    MapItem {
-        id: map
-        objectName: "map"
+    // ------------------------------------------------------------------ Main area
+    SplitView {
         anchors.fill: parent
-        controller: win.sim
-        focus: true
 
-        Rectangle {   // Loading overlay
-            visible: !win.sim.loaded
-            anchors.centerIn: parent
-            width: loadLabel.implicitWidth + 40; height: loadLabel.implicitHeight + 24
-            radius: 6; color: "#cc202428"
-            Label {
-                id: loadLabel
+        Item {
+            SplitView.fillWidth: true
+            MapItem {
+                id: map
+                objectName: "map"
+                anchors.fill: parent
+                controller: win.sim
+                focus: true
+                onClicked: (x, y, r) => { win.sim.selectAt(x, y, r); if (win.sim.selection.length > 0) sidePanel.currentIndex = 1 }
+                onContextMenuRequested: (x, y, sx, sy) => { contextMenu.wx = x; contextMenu.wy = y; contextMenu.popup(map, sx, sy) }
+            }
+            OverlayItem { id: overlay; anchors.fill: parent; map: map }
+
+            Rectangle {   // COMBAT IN VIEW banner
+                visible: win.sim.combatInFocus && map.viewWidthMeters <= 3000
+                anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.topMargin: 8
+                width: bannerLabel.implicitWidth + 24; height: bannerLabel.implicitHeight + 10
+                color: "#b40000"; radius: 4
+                Label {
+                    id: bannerLabel; anchors.centerIn: parent; color: "white"; font.bold: true
+                    text: "COMBAT IN VIEW" + (win.sim.slowMoActive ? "  —  slow motion" : "")
+                }
+            }
+            Rectangle {   // Loading / welcome overlay
+                visible: !win.sim.loaded
                 anchors.centerIn: parent
-                color: "white"
-                text: win.sim.progress !== "" ? win.sim.progress : "Start with --pack <region pack folder>"
+                width: welcome.implicitWidth + 48; height: welcome.implicitHeight + 32
+                radius: 8; color: "#e0202428"
+                ColumnLayout {
+                    id: welcome
+                    anchors.centerIn: parent
+                    spacing: 10
+                    Label { color: "white"; font.pixelSize: 16; text: win.sim.busy ? win.sim.progress : "No world loaded" }
+                    Label { visible: !win.sim.busy && win.sim.progress !== ""; color: "#ffb0b0"; text: win.sim.progress }
+                    RowLayout {
+                        visible: !win.sim.busy
+                        Button { action: newAction }
+                        Button { action: openAction }
+                    }
+                }
+            }
+            Label {      // Attribution required by the OSM licence
+                anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 4
+                text: "© OpenStreetMap contributors · USGS 3DEP · NLCD · U.S. Census Bureau"
+                font.pixelSize: 11
+                background: Rectangle { color: "#b0ffffff" }
+                padding: 3
             }
         }
-        Label {      // Attribution required by the OSM licence
-            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 4
-            text: "© OpenStreetMap contributors · USGS 3DEP · NLCD · U.S. Census Bureau"
-            font.pixelSize: 11
-            background: Rectangle { color: "#b0ffffff" }
-            padding: 3
+
+        SidePanel {
+            id: sidePanel
+            objectName: "sidePanel"
+            SplitView.preferredWidth: 380
+            SplitView.minimumWidth: 260
+            sim: win.sim
+            onFlyTo: (x, y) => map.flyTo(x, y, 600)
         }
     }
 
@@ -66,5 +168,62 @@ ApplicationWindow {
             Label { text: win.sim.loaded ? win.sim.status : win.sim.progress; leftPadding: 8; Layout.fillWidth: true; elide: Text.ElideRight }
             Label { text: win.sim.worldInfo; rightPadding: 8; opacity: 0.7 }
         }
+    }
+
+    // ------------------------------------------------------------------ Popups and dialogs
+    Menu {
+        id: contextMenu
+        property real wx: 0
+        property real wy: 0
+        MenuItem { text: "Place Zombie Here"; onTriggered: win.sim.placeZombie(contextMenu.wx, contextMenu.wy) }
+        MenuItem { text: "Place Human Here"; onTriggered: win.sim.placeHuman(contextMenu.wx, contextMenu.wy) }
+        MenuSeparator {}
+        MenuItem { text: "Remove Nearest Zombie"; onTriggered: win.sim.removeNearest(contextMenu.wx, contextMenu.wy, 50, false) }
+        MenuItem { text: "Remove Nearest Human"; onTriggered: win.sim.removeNearest(contextMenu.wx, contextMenu.wy, 50, true) }
+        MenuSeparator {}
+        MenuItem { text: "Drop Gun"; onTriggered: win.sim.placeResource(contextMenu.wx, contextMenu.wy, 0) }
+        MenuItem { text: "Drop Water"; onTriggered: win.sim.placeResource(contextMenu.wx, contextMenu.wy, 1) }
+        MenuItem { text: "Drop Food"; onTriggered: win.sim.placeResource(contextMenu.wx, contextMenu.wy, 2) }
+    }
+
+    Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: "" }
+
+    FileDialog {
+        id: saveDialog
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Zombie saves (*.zsim)"]
+        defaultSuffix: "zsim"
+        onAccepted: win.sim.saveTo(win.sim.urlToPath(selectedFile))
+    }
+    FileDialog {
+        id: openDialog
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Zombie saves (*.zsim)", "All files (*)"]
+        onAccepted: win.sim.loadSave(win.sim.urlToPath(selectedFile))
+    }
+    NewWorldDialog {
+        id: newWorldDialog
+        sim: win.sim
+        anchors.centerIn: parent
+        lastPack: settings.lastPack
+        onCreate: (pack, humans, zombies, date, hour, gunRate) => {
+            settings.lastPack = pack
+            win.sim.loadPack(pack, humans, zombies, date, hour, gunRate)
+        }
+    }
+
+    Connections {
+        target: win.sim
+        function onMessage(text) { toast.text = text; toast.open() }
+        function onLoadedChanged() { map.forceActiveFocus() }
+    }
+    Popup {
+        id: toast
+        property alias text: toastLabel.text
+        x: (win.width - width) / 2; y: win.height - height - 80
+        padding: 10
+        background: Rectangle { color: "#e0202428"; radius: 6 }
+        Label { id: toastLabel; color: "white" }
+        Timer { running: toast.visible; interval: 3000; onTriggered: toast.close() }
     }
 }

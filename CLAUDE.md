@@ -12,6 +12,8 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
 - `src/render/` — Qt-free world geometry for the GPU (terrain, buildings, roads in 1 km chunks; land-cover texture).
 - `src/app/` — Qt 6 Quick application. `SimController` loads packs and runs the paced sim thread; `MapItem` /
   `MapRenderer` (`QQuickRhiItem`) draw with Qt RHI. Shaders share a uniform block that must match `Globals` in MapItem.cpp.
+  `OverlayItem` draws combat lines/labels with QPainter using the same `ViewMath.h` camera; `SnapshotTimeline.h`
+  interpolates between snapshots for both. Shaders target GLSL 330 / ES 300 (texelFetch), not ES 100.
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
@@ -36,7 +38,9 @@ build/src/cli/zsim import-csv --data DIR_WITH_MFC_CSVS --out data/mfc-pack --lat
 cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache test
 ```
 `build/src/app/CrossPlatformZombies --pack data/fairfax-3km-pack --run --camera 30,40,350 --screenshot out.png`
-loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks).
+loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks). Test aids:
+`--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`. Slow-motion holds the clock while
+combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
 
 ## World cache

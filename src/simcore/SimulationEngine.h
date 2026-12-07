@@ -257,6 +257,7 @@ private:
     std::mt19937 rng;
     ProgressCallback m_Callback;
     bool m_HasElevation = false;
+    std::shared_ptr<const std::vector<unsigned char>> m_pBuildingStatus;   // Last published (see RenderSnapshot)
     int m_NextEncounterID = 1;
 
     std::vector<AttackEvent> m_AttackLog;

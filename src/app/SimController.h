@@ -1,9 +1,14 @@
 #pragma once
-// Owns the simulation engine for the app: loads a region pack on a worker thread, builds the static world
-// meshes, and runs the paced simulation loop on its own thread (port of the MFC ThreadManager::SimLoop).
-// The UI only reads published snapshots (engine.GetSnapshot()) and never takes the engine lock to draw.
+// Owns the simulation engine for the app: loads a region pack (or a save) on a worker thread, builds the
+// static world meshes, runs the paced simulation loop on its own thread (port of the MFC
+// ThreadManager::SimLoop), and exposes everything the panels show as QML properties.
+// The UI only reads published snapshots (GetSnapshot / GetCombatData) and never takes the engine lock
+// to draw; actions that change the world (place/remove entities, select, save) use the engine's
+// PriorityLock internally.
 #include <QObject>
 #include <QString>
+#include <QUrl>
+#include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 #include <atomic>
 #include <memory>
@@ -18,29 +23,81 @@ class SimController : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Created by main()")
     Q_PROPERTY(bool loaded READ loaded NOTIFY loadedChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY progressChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QString worldInfo READ worldInfo NOTIFY loadedChanged)
+    Q_PROPERTY(QString packDir READ packDir NOTIFY loadedChanged)
+    Q_PROPERTY(double stepSeconds READ stepSeconds WRITE setStepSeconds NOTIFY settingsChanged)
+    Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY settingsChanged)
+    Q_PROPERTY(bool slowMo READ slowMo WRITE setSlowMo NOTIFY settingsChanged)
+    Q_PROPERTY(bool slowMoActive READ slowMoActive NOTIFY statusChanged)
+    Q_PROPERTY(bool combatInFocus READ combatInFocus NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList statGroups READ statGroups NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList encounters READ encounters NOTIFY combatDataChanged)
+    Q_PROPERTY(QVariantList attackLog READ attackLog NOTIFY combatDataChanged)
+    Q_PROPERTY(QVariantList selection READ selection NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedHumanId READ selectedHumanId NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedZombieId READ selectedZombieId NOTIFY selectionChanged)
 public:
     explicit SimController(QObject* parent = nullptr);
     ~SimController() override;
 
-    // Starts loading in the background. humans/zombies <= 0 keep the engine defaults.
-    Q_INVOKABLE void loadPack(const QString& packDir, int humans = 0, int zombies = 0);
+    struct WorldOptions {
+        int humans = 0, zombies = 0;          // <= 0: engine defaults
+        int year = 0, month = 0, day = 0;     // 0: today
+        double hour = -1;                     // < 0: engine default (noon)
+        double gunRate = -1;                  // < 0: engine default
+    };
+
+    // Starts loading in the background, replacing any loaded world.
+    Q_INVOKABLE void loadPack(const QString& packDir, int humans = 0, int zombies = 0,
+                              const QString& date = QString(), double hour = -1, double gunRate = -1);
+    Q_INVOKABLE void saveTo(const QString& path);
+    Q_INVOKABLE QString urlToPath(const QUrl& url) const { return url.isLocalFile() ? url.toLocalFile() : url.toString(); }
+    Q_INVOKABLE void loadSave(const QString& path);
+
     Q_INVOKABLE void run();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void toggleRun() { running() ? pause() : run(); }
     Q_INVOKABLE void stepOnce();
-    Q_INVOKABLE void setSpeed(double multiplier);   // Simulated seconds per real second, 0 = unlimited
+    Q_INVOKABLE void stepSizeUp();
+    Q_INVOKABLE void stepSizeDown();
+    Q_INVOKABLE QVariantList stepPresets() const;
+    Q_INVOKABLE QVariantList speedPresets() const;
+
+    // Map interactions (world metres).
+    Q_INVOKABLE void selectAt(double x, double y, double radius);
+    Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE void placeHuman(double x, double y);
+    Q_INVOKABLE void placeZombie(double x, double y);
+    Q_INVOKABLE void removeNearest(double x, double y, double radius, bool human);
+    Q_INVOKABLE void placeResource(double x, double y, int type);   // RES_GUN, RES_WATER, RES_FOOD
 
     bool loaded() const { return m_Loaded; }
+    bool busy() const { return m_LoadThread.joinable(); }
     bool running() const;
     QString status() const { return m_Status; }
     QString progress() const { return m_Progress; }
     QString worldInfo() const { return m_WorldInfo; }
+    QString packDir() const { return m_PackDir; }
+    double stepSeconds() const;
+    void setStepSeconds(double s);
+    double speed() const;
+    Q_INVOKABLE void setSpeed(double multiplier);   // Simulated seconds per real second, 0 = unlimited
+    bool slowMo() const;
+    void setSlowMo(bool on);
+    bool slowMoActive() const { return m_Loaded && m_Engine->IsCombatSlowMoActive(); }
+    bool combatInFocus() const { return m_CombatInFocus; }
+    QVariantList statGroups() const { return m_StatGroups; }
+    QVariantList encounters() const { return m_Encounters; }
+    QVariantList attackLog() const { return m_AttackLog; }
+    QVariantList selection() const { return m_Selection; }
+    int selectedHumanId() const { return m_SelHuman; }
+    int selectedZombieId() const { return m_SelZombie; }
 
-    // Safe from any thread once loaded() (both are immutable after loading).
+    // Safe from the GUI thread (and the render thread during synchronize) while loaded().
     SimulationEngine* engine() const { return m_Loaded ? m_Engine.get() : nullptr; }
     std::shared_ptr<const render::WorldMeshes> meshes() const;
 
@@ -49,17 +106,28 @@ signals:
     void runningChanged();
     void statusChanged();
     void progressChanged();
+    void settingsChanged();
+    void combatDataChanged();
+    void selectionChanged();
     void loadFailed(const QString& error);
+    void message(const QString& text);
 
 private:
+    void StartLoad(std::function<std::unique_ptr<SimulationEngine>(std::string& err, QString& packDir)> build);
+    void Unload();
     void SimLoop();
     void UpdateStatus();
+    void RefreshSelection();
 
     std::unique_ptr<SimulationEngine> m_Engine;
     std::shared_ptr<const render::WorldMeshes> m_Meshes;
     mutable std::mutex m_MeshMutex;
     std::thread m_LoadThread, m_SimThread;
-    std::atomic<bool> m_Stop{ false };
-    bool m_Loaded = false;
-    QString m_Status = "No world loaded", m_Progress, m_WorldInfo;
+    std::atomic<bool> m_StopSim{ false };
+    bool m_Loaded = false, m_CombatInFocus = false;
+    QString m_Status = "No world loaded", m_Progress, m_WorldInfo, m_PackDir;
+    QVariantList m_StatGroups, m_Encounters, m_AttackLog, m_Selection;
+    unsigned long long m_CombatVersion = 0;
+    int m_SelHuman = -1, m_SelZombie = -1, m_SelType = -1, m_SelId = -1;
+    double m_SelRadius = 5;
 };

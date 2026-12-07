@@ -1,113 +1,368 @@
 #include "SimController.h"
 #include "RegionPack.h"
 
+#include <QDate>
+#include <QDir>
 #include <QMetaObject>
 #include <QTimer>
 #include <chrono>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+const char* kSaveMagic = "CPZ_SAVE_1";   // App header in front of the engine's ZOMBIESIM_V4 payload
+
+QVariantMap Row(const QString& name, const QString& value, const QString& tip = QString()) {
+    return { { "name", name }, { "value", value }, { "tip", tip } };
+}
+QString Num(double v, int decimals = 0) { return QString::number(v, 'f', decimals); }
+QString Count(long v) { return QLocale().toString((qlonglong)v); }
+
+
+} // namespace
 
 SimController::SimController(QObject* parent) : QObject(parent) {
     auto* t = new QTimer(this);
     connect(t, &QTimer::timeout, this, &SimController::UpdateStatus);
     t->start(250);
+    auto* sel = new QTimer(this);
+    connect(sel, &QTimer::timeout, this, &SimController::RefreshSelection);
+    sel->start(1000);
 }
 
 SimController::~SimController() {
-    m_Stop = true;
     if (m_LoadThread.joinable()) m_LoadThread.join();
+    m_StopSim = true;
     if (m_SimThread.joinable()) m_SimThread.join();
 }
 
 std::shared_ptr<const render::WorldMeshes> SimController::meshes() const {
     std::lock_guard<std::mutex> lk(m_MeshMutex);
-    return m_Meshes;
+    return m_Loaded ? m_Meshes : nullptr;
 }
 
 bool SimController::running() const { return m_Loaded && !m_Engine->IsPaused(); }
 
-void SimController::loadPack(const QString& packDir, int humans, int zombies) {
-    if (m_LoadThread.joinable() || m_Loaded) return;   // One world per session for now (M4 adds reloading)
-    m_Progress = "Opening " + packDir;
-    emit progressChanged();
-    const std::string dir = packDir.toStdString();
-    m_LoadThread = std::thread([this, dir, humans, zombies] {
+// ---------------------------------------------------------------- Loading
+
+void SimController::Unload() {
+    if (!m_Loaded) return;
+    m_StopSim = true;
+    if (m_SimThread.joinable()) m_SimThread.join();
+    m_StopSim = false;
+    m_Loaded = false;
+    { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes.reset(); }
+    m_Engine.reset();   // The renderer only reaches the engine through engine(), now null
+    m_Encounters.clear(); m_AttackLog.clear(); m_StatGroups.clear(); m_CombatVersion = 0;
+    m_Selection.clear(); m_SelHuman = m_SelZombie = m_SelType = m_SelId = -1;
+    emit loadedChanged(); emit runningChanged(); emit combatDataChanged(); emit selectionChanged();
+}
+
+void SimController::StartLoad(std::function<std::unique_ptr<SimulationEngine>(std::string&, QString&)> build) {
+    if (m_LoadThread.joinable()) { emit message("Still loading the previous world"); return; }
+    Unload();
+    m_LoadThread = std::thread([this, build] {
         auto post = [this](auto fn) { QMetaObject::invokeMethod(this, fn, Qt::QueuedConnection); };
         std::string err;
-        auto pack = gisdata::RegionPackSource::Open(dir, &err);
-        if (!pack) {
-            post([this, e = QString::fromStdString(err)] { m_Progress = e; emit progressChanged(); emit loadFailed(e); });
+        QString packDir;
+        std::unique_ptr<SimulationEngine> engine;
+        try { engine = build(err, packDir); } catch (const std::exception& e) { err = e.what(); }
+        if (!engine) {
+            post([this, e = QString::fromStdString(err)] {
+                m_LoadThread.join();
+                m_Progress = "Load failed: " + e;
+                emit progressChanged();
+                emit loadFailed(e);
+            });
             return;
         }
+        post([this] { m_Progress = "Building 3D world..."; emit progressChanged(); });
+        auto meshes = std::make_shared<render::WorldMeshes>(render::BuildWorldMeshes(*engine));
+        engine->SetPaused(true);
+        post([this, e = engine.release(), meshes, packDir]() mutable {
+            m_LoadThread.join();
+            m_Engine.reset(e);
+            { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes = meshes; }
+            m_PackDir = packDir;
+            auto pack = std::dynamic_pointer_cast<gisdata::RegionPackSource>(m_Engine->GetParams().Source);
+            m_WorldInfo = QString("%1  |  %2 buildings, %3 roads  |  %4k triangles")
+                .arg(pack ? QString::fromStdString(pack->GetManifest().name) : QDir(packDir).dirName())
+                .arg(m_Engine->GetBuildings().size()).arg(m_Engine->GetRoads().size()).arg(meshes->TriangleCount() / 1000);
+            m_Loaded = true;
+            m_Progress.clear();
+            m_SimThread = std::thread([this] { SimLoop(); });
+            emit progressChanged(); emit loadedChanged(); emit runningChanged(); emit settingsChanged();
+            UpdateStatus();
+        });
+    });
+    emit progressChanged();
+}
+
+void SimController::loadPack(const QString& packDirIn, int humans, int zombies, const QString& date, double hour, double gunRate) {
+    const QString dir = QDir(packDirIn).absolutePath();
+    m_Progress = "Opening " + dir;
+    const QDate d = QDate::fromString(date, Qt::ISODate);
+    StartLoad([this, dir, humans, zombies, d, hour, gunRate](std::string& err, QString& packDir) -> std::unique_ptr<SimulationEngine> {
+        auto pack = gisdata::RegionPackSource::Open(dir.toStdString(), &err);
+        if (!pack) return nullptr;
+        packDir = dir;
         SimParams p;
         const auto& m = pack->GetManifest();
         p.CenterLat = m.centerLat; p.CenterLon = m.centerLon; p.RadiusMeters = m.radiusMeters;
         if (humans > 0) p.HumanCount = humans;
         if (zombies > 0) p.ZombieCount = zombies;
+        if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
+        if (hour >= 0) p.CurrentTimeOfDay = hour;
+        if (gunRate >= 0) p.Config.GunSpawnRate = gunRate;
         p.Source = pack;
         auto engine = std::make_unique<SimulationEngine>();
-        engine->InitializeWorld(p, [&](int pct, const std::string& msg) {
-            post([this, s = QString("%1% %2").arg(pct).arg(QString::fromStdString(msg))] { m_Progress = s; emit progressChanged(); });
-            (void)m_Stop.load();
+        engine->InitializeWorld(p, [this](int pct, const std::string& msg) {
+            QMetaObject::invokeMethod(this, [this, s = QString("%1% %2").arg(pct).arg(QString::fromStdString(msg))] {
+                m_Progress = s; emit progressChanged(); }, Qt::QueuedConnection);
         });
-        post([this] { m_Progress = "Building 3D world..."; emit progressChanged(); });
-        auto meshes = std::make_shared<render::WorldMeshes>(render::BuildWorldMeshes(*engine));
-        const QString info = QString("%1  |  %2 buildings, %3 roads, %4 humans  |  %5k triangles")
-            .arg(QString::fromStdString(m.name)).arg(engine->GetBuildings().size()).arg(engine->GetRoads().size())
-            .arg(engine->GetHumans().size()).arg(meshes->TriangleCount() / 1000);
-        engine->SetPaused(true);
-        post([this, e = engine.release(), meshes, info]() mutable {
-            m_Engine.reset(e);
-            { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes = meshes; }
-            m_WorldInfo = info;
-            m_Loaded = true;
-            m_Progress.clear();
-            m_SimThread = std::thread([this] { SimLoop(); });
-            emit progressChanged();
-            emit loadedChanged();
-            emit runningChanged();
-            UpdateStatus();
-        });
+        return engine;
     });
 }
+
+void SimController::saveTo(const QString& path) {
+    if (!m_Loaded) return;
+    try {
+        SimArchive ar(path.toStdString(), SimArchive::Store);
+        ar << std::string(kSaveMagic) << m_PackDir.toStdString();
+        m_Engine->Serialize(ar);   // Takes the engine lock itself
+        emit message("Saved " + path);
+    } catch (const std::exception& e) {
+        emit message(QString("Save failed: %1").arg(e.what()));
+    }
+}
+
+void SimController::loadSave(const QString& path) {
+    m_Progress = "Loading " + path;
+    StartLoad([path](std::string& err, QString& packDir) -> std::unique_ptr<SimulationEngine> {
+        SimArchive ar(path.toStdString(), SimArchive::Load);
+        std::string magic, dir;
+        ar >> magic;
+        if (magic != kSaveMagic) { err = "Not a CrossPlatformZombies save file"; return nullptr; }
+        ar >> dir;
+        // Saves store the world itself; the pack is needed for land-cover shapes and future reloads.
+        auto pack = gisdata::RegionPackSource::Open(dir, &err);
+        if (!pack) { err = "The save's region pack is missing (" + dir + "): " + err; return nullptr; }
+        packDir = QString::fromStdString(dir);
+        auto engine = std::make_unique<SimulationEngine>();
+        engine->SetFeatureSource(pack);
+        engine->Serialize(ar);
+        return engine;
+    });
+}
+
+// ---------------------------------------------------------------- Run controls
 
 void SimController::run() { if (m_Loaded) { m_Engine->SetPaused(false); emit runningChanged(); } }
 void SimController::pause() { if (m_Loaded) { m_Engine->SetPaused(true); emit runningChanged(); } }
 void SimController::stepOnce() { if (m_Loaded) m_Engine->RequestSingleStep(); }
-void SimController::setSpeed(double x) { if (m_Loaded) m_Engine->SetSpeedMultiplier(x); }
+
+double SimController::stepSeconds() const { return m_Loaded ? m_Engine->GetStepSeconds() : 60.0; }
+void SimController::setStepSeconds(double s) { if (m_Loaded && s > 0) { m_Engine->SetStepSeconds(s); emit settingsChanged(); } }
+double SimController::speed() const { return m_Loaded ? m_Engine->GetSpeedMultiplier() : DEFAULT_SIM_RATE; }
+void SimController::setSpeed(double x) { if (m_Loaded) { m_Engine->SetSpeedMultiplier(x); emit settingsChanged(); } }
+bool SimController::slowMo() const { return m_Loaded ? m_Engine->GetAutoCombatSlowMo() : true; }
+void SimController::setSlowMo(bool on) { if (m_Loaded) { m_Engine->SetAutoCombatSlowMo(on); emit settingsChanged(); } }
+
+void SimController::stepSizeUp() {
+    for (double s : STEP_PRESETS_SECONDS) if (s > stepSeconds() + 1e-6) { setStepSeconds(s); return; }
+}
+void SimController::stepSizeDown() {
+    for (int i = STEP_PRESET_COUNT - 1; i >= 0; --i) if (STEP_PRESETS_SECONDS[i] < stepSeconds() - 1e-6) { setStepSeconds(STEP_PRESETS_SECONDS[i]); return; }
+}
+QVariantList SimController::stepPresets() const { QVariantList l; for (double s : STEP_PRESETS_SECONDS) l << s; return l; }
+QVariantList SimController::speedPresets() const { QVariantList l; for (double s : SPEED_PRESETS_MULTIPLIER) l << s; return l; }
+
+// ---------------------------------------------------------------- Map actions
+
+void SimController::placeHuman(double x, double y) { if (m_Loaded) m_Engine->SpawnHumanAt(x, y); }
+void SimController::placeZombie(double x, double y) { if (m_Loaded) m_Engine->SpawnZombieAt(x, y); }
+void SimController::removeNearest(double x, double y, double r, bool human) { if (m_Loaded) m_Engine->RemoveNearestEntity(x, y, r, human); }
+void SimController::placeResource(double x, double y, int type) { if (m_Loaded) m_Engine->PlaceResourceAt(x, y, type); }
+
+void SimController::selectAt(double x, double y, double radius) {
+    if (!m_Loaded) return;
+    auto found = m_Engine->GetSelectionInRect(x - radius, y - radius, x + radius, y + radius);
+    // Nearest entity, preferring zombies, then humans, then buildings/resources, then roads.
+    auto rank = [](SelectableType t) { return t == SEL_ZOMBIE ? 0 : t == SEL_HUMAN ? 1 : t == SEL_ROAD ? 3 : 2; };
+    const SelectedEntity* best = nullptr;
+    double bestD = 1e30;
+    for (const auto& e : found) {
+        const double d = std::hypot(e.X - x, e.Y - y) + rank(e.Type) * radius * 2;
+        if (d < bestD) { bestD = d; best = &e; }
+    }
+    m_SelType = best ? best->Type : -1;
+    m_SelId = best ? best->ID : -1;
+    m_SelRadius = radius;
+    m_Selection.clear();
+    if (best) {
+        QVariantList attrs;
+        for (const auto& [k, v] : best->Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+        static const char* kinds[] = { "Human", "Zombie", "Building", "Road", "Resource" };
+        m_Selection << QVariantMap{ { "kind", kinds[best->Type] }, { "id", best->ID }, { "name", QString::fromStdString(best->Name) },
+                                    { "x", best->X }, { "y", best->Y }, { "attributes", attrs } };
+    }
+    m_SelHuman = m_SelType == SEL_HUMAN ? m_SelId : -1;
+    m_SelZombie = m_SelType == SEL_ZOMBIE ? m_SelId : -1;
+    emit selectionChanged();
+}
+
+void SimController::clearSelection() {
+    m_Selection.clear();
+    m_SelType = m_SelId = m_SelHuman = m_SelZombie = -1;
+    emit selectionChanged();
+}
+
+// Re-reads the selected human/zombie once a second so its attributes stay current while it moves.
+void SimController::RefreshSelection() {
+    if (!m_Loaded || (m_SelHuman < 0 && m_SelZombie < 0)) return;
+    auto snap = m_Engine->GetSnapshot();
+    if (!snap) return;
+    double x = 0, y = 0;
+    bool alive = false;
+    if (m_SelHuman >= 0) for (const auto& h : snap->Humans) if (h.ID == m_SelHuman) { x = h.X; y = h.Y; alive = true; break; }
+    if (m_SelZombie >= 0) for (const auto& z : snap->Zombies) if (z.ID == m_SelZombie) { x = z.X; y = z.Y; alive = true; break; }
+    if (!alive) {   // Died, turned or decayed: keep the last attributes but mark them
+        if (!m_Selection.isEmpty()) {
+            QVariantMap m = m_Selection[0].toMap();
+            if (!m["name"].toString().endsWith(" (gone)")) { m["name"] = m["name"].toString() + " (gone)"; m_Selection[0] = m; emit selectionChanged(); }
+        }
+        m_SelHuman = m_SelZombie = -1;
+        return;
+    }
+    const int type = m_SelType, id = m_SelId;
+    auto found = m_Engine->GetSelectionInRect(x - 2, y - 2, x + 2, y + 2);
+    for (const auto& e : found) {
+        if (e.Type != type || e.ID != id) continue;
+        QVariantList attrs;
+        for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+        QVariantMap m = m_Selection.isEmpty() ? QVariantMap() : m_Selection[0].toMap();
+        m["x"] = e.X; m["y"] = e.Y; m["attributes"] = attrs; m["name"] = QString::fromStdString(e.Name);
+        m_Selection = { m };
+        emit selectionChanged();
+        return;
+    }
+}
+
+// ---------------------------------------------------------------- Status and panels
 
 void SimController::UpdateStatus() {
     if (!m_Loaded) return;
     auto snap = m_Engine->GetSnapshot();
     if (!snap) return;
     const SimStats& s = snap->Stats;
+    const WeatherState& w = snap->Weather;
     const SimParams& p = m_Engine->GetParams();
     const int hh = (int)p.CurrentTimeOfDay, mm = (int)((p.CurrentTimeOfDay - hh) * 60);
-    const double speed = m_Engine->GetSpeedMultiplier();
-    m_Status = QString("%1  Day %2 %3:%4  Step %5 s  Speed %6 (actual %7x, %8 ms/step)  |  Humans %9  Zombies %10  Infected %11  |  %12°C")
-        .arg(running() ? "Running" : "Paused").arg((int)p.TotalSimDays + 1).arg(hh, 2, 10, QChar('0')).arg(mm, 2, 10, QChar('0'))
-        .arg(m_Engine->GetStepSeconds()).arg(speed > 0 ? QString::number(speed) + "x" : QString("unlimited"))
+    const double spd = m_Engine->GetSpeedMultiplier();
+    const QString clock = QString("Day %1 %2:%3").arg((int)p.TotalSimDays + 1).arg(hh, 2, 10, QChar('0')).arg(mm, 2, 10, QChar('0'));
+    m_CombatInFocus = snap->CombatInFocus;
+    m_Status = QString("%1  Step %2 s  Speed %3 (actual %4x, %5 ms/step)%6  |  %7  %8°C")
+        .arg(running() ? "Running" : "Paused").arg(snap->StepSeconds > 0 ? snap->StepSeconds : m_Engine->GetStepSeconds())
+        .arg(spd > 0 ? QString::number(spd) + "x" : QString("unlimited"))
         .arg(s.SimSpeed, 0, 'f', 1).arg(s.StepMs, 0, 'f', 1)
-        .arg(s.TotalHumans).arg(s.TotalZombies).arg(s.HumansInfected).arg(snap->Weather.TempC, 0, 'f', 0);
+        .arg(m_Engine->IsCombatSlowMoActive() ? "  SLOW-MOTION" : "")
+        .arg(clock).arg(w.TempC, 0, 'f', 0);
+
+    const double total = std::max<long>(1, s.TotalBuildings);
+    m_StatGroups = {
+        QVariantMap{ { "title", "Simulation" }, { "rows", QVariantList{
+            Row("Time", clock), Row("Step Size", Num(snap->StepSeconds, 1) + " s", "Sim seconds in the last step") } } },
+        QVariantMap{ { "title", "Population" }, { "rows", QVariantList{
+            Row("Humans Active", Count(s.TotalHumans), "Number of surviving humans"),
+            Row("Zombies Active", Count(s.TotalZombies), "Number of active zombies"),
+            Row("Infected Total", Count(s.HumansInfected), "Cumulative humans turned"),
+            Row("Zombies Disabled", Count(s.ZombiesDisabled), "Counter-attacks successful"),
+            Row("Humans Armed", Count(s.HumansArmed), "Humans carrying a gun with ammo"),
+            Row("Humans Fleeing", Count(s.HumansFleeing), "Humans currently running from zombies"),
+            Row("Humans Resting", Count(s.HumansResting), "Humans stopped to recover energy"),
+            Row("Zombies Decayed", Count(s.ZombiesDecayed), "Zombies that collapsed from decay and wear"),
+            Row("Avg Zombie Decay", Num(s.AvgZombieDecay * 100) + "%", "Mean degradation of active zombies (slows them down)") } } },
+        QVariantMap{ { "title", "Infrastructure" }, { "rows", QVariantList{
+            Row("Total Buildings", Count(s.TotalBuildings)),
+            Row("Destroyed", QString("%1 (%2%)").arg(Count(s.BuildingsDestroyed)).arg(Num(100.0 * s.BuildingsDestroyed / total, 1)), "Collapsed structures"),
+            Row("Fortified", Count(s.FortifiedBuildings), "Buildings reinforced beyond their normal strength") } } },
+        QVariantMap{ { "title", "Weather" }, { "rows", QVariantList{
+            Row("Date", QDate(w.Year, w.Month, w.Day).toString("ddd d MMM yyyy"), "Current simulation date"),
+            Row("Temperature", Num(w.TempC, 1) + " °C", "Air temperature now"),
+            Row("High / Low", Num(w.TodayHighC) + " / " + Num(w.TodayLowC) + " °C", "Today's forecast high and low"),
+            Row("Precipitation", (w.Raining ? Num(w.RainRateMMPerHour, 1) + " mm/h now, " : QString("Dry now, ")) + Num(w.TodayRainMM, 1) + " mm today", "Rain now and today's total"),
+            Row("Ground", Num(w.Wetness * 100) + "% wet", "Wetness from recent rain (speeds zombie decay)"),
+            Row("Climate Station", QString::fromStdString(w.Station), "Station whose normals drive the weather") } } },
+        QVariantMap{ { "title", "Society" }, { "rows", QVariantList{
+            Row("Families Together", QString("%1 / %2").arg(Count(s.FamiliesTogether)).arg(Count(s.FamiliesTotal)), "Families (2+ living members) all within 60 m"),
+            Row("At Home / Shelter", Count(s.HumansAtHome), "People settled at home or their group shelter"),
+            Row("Groups", Count(s.GroupsActive), "Active non-family groups"),
+            Row("People in Groups", Count(s.HumansInGroups)),
+            Row("Avg Group Size", Num(s.AvgGroupSize, 1)),
+            Row("Resource Shares", Count(s.ResourceShares), "Times food, water, ammo or a gun was shared"),
+            Row("Thefts", Count(s.Thefts), "Betrayals: supplies stolen from a group member"),
+            Row("Desertions", Count(s.Desertions), "Betrayers who left their group"),
+            Row("Violent Betrayals", Count(s.ViolentBetrayals), "Group members shot by another member"),
+            Row("Killed by Humans", Count(s.KilledByHumans), "Deaths from violent betrayal"),
+            Row("Abandoning Now", Count(s.Abandonments), "People leaving a group member unprotected this step"),
+            Row("Sub-stepped", QString("%1 fine / %2 aware").arg(Count(s.FineEntities)).arg(Count(s.HotEntities)), "Entities on the 0.5 s / 5 s step levels (peak in the last step)") } } },
+        QVariantMap{ { "title", "Performance" }, { "rows", QVariantList{
+            Row("Sim Speed", Num(s.SimSpeed, 1) + "x real time"),
+            Row("Steps / s", Num(s.StepsPerSec, 1)),
+            Row("Sim Thread Busy", Num(s.SimBusy * 100) + "%", "Share of real time spent stepping; the rest waits for the Speed setting"),
+            Row("Step Time", Num(s.StepMs, 1) + " ms (max " + Num(s.MaxStepMs, 0) + ")"),
+            Row("Phases (ms)", QString("grids %1, humans %2, zombies %3, combat %4, post %5, social %6, snapshot %7")
+                .arg(Num(s.GridsMs, 1), Num(s.HumansMs, 1), Num(s.ZombiesMs, 1), Num(s.CombatMs, 1), Num(s.PostMs, 1), Num(s.SocialMs, 1), Num(s.SnapshotMs, 1))) } } },
+    };
     emit statusChanged();
+
+    // Combat history and attack log (republished by the engine only when they change).
+    if (auto cd = m_Engine->GetCombatData(); cd && cd->Version != m_CombatVersion) {
+        m_CombatVersion = cd->Version;
+        m_Encounters.clear();
+        std::vector<const CombatEncounter*> order;
+        for (const auto& e : cd->Encounters) order.push_back(&e);
+        std::sort(order.begin(), order.end(), [](auto* a, auto* b) { return a->EncounterID > b->EncounterID; });   // Newest first
+        for (const CombatEncounter* ep : order) {
+            const CombatEncounter& e = *ep;
+            const int minutes = int(std::fmod(e.StartTime, 24.0) * 60.0);   // StartTime is the hour of day
+            QString outcome = e.IsActive ? "Active" : e.HumanTurned ? "Turned" : e.HumanDied ? "Killed" : "Survived";
+            m_Encounters << QVariantMap{
+                { "id", e.EncounterID }, { "active", e.IsActive }, { "status", outcome },
+                { "time", QString("%1:%2").arg(minutes / 60, 2, 10, QChar('0')).arg(minutes % 60, 2, 10, QChar('0')) },
+                { "place", QString::fromStdString(e.NearestIntersection) },
+                { "detail", QString("Human #%1 vs %2 zombie(s); shots %3, hits %4; zombies disabled %5")
+                    .arg(e.HumanID).arg(e.ZombieIDs.size()).arg(e.ShotsFired).arg(e.ShotsHit).arg(e.ZombiesDisabled) },
+                { "x", e.X }, { "y", e.Y } };
+        }
+        m_AttackLog.clear();
+        for (auto it = cd->RecentAttacks.rbegin(); it != cd->RecentAttacks.rend(); ++it)
+            m_AttackLog << QVariantMap{ { "text", QString("Human #%1, zombie #%2: %3%4").arg(it->HumanID).arg(it->ZombieID)
+                                                      .arg(QString::fromStdString(it->Description)).arg(it->HumanSurvived ? " (survived)" : "") }, { "x", it->X }, { "y", it->Y }, { "survived", it->HumanSurvived } };
+        emit combatDataChanged();
+    }
 }
 
 // Same pacing as the MFC app: a step of dt sim-seconds is due dt / speed real seconds after the previous one.
 void SimController::SimLoop() {
     using clock = std::chrono::steady_clock;
+    SimulationEngine* eng = m_Engine.get();
     auto nextStep = clock::now();
-    while (!m_Stop) {
-        if (!m_Engine->TryRunStep()) {
+    while (!m_StopSim) {
+        if (!eng->TryRunStep()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             nextStep = clock::now();
             continue;
         }
-        const double pacing = m_Engine->GetPacingSeconds();
+        const double pacing = eng->GetPacingSeconds();
         if (pacing > 0.0) {
             nextStep += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(pacing));
             const auto now = clock::now();
             if (nextStep < now - std::chrono::milliseconds(250)) nextStep = now;   // Behind: don't try to catch up
-            const double speed = m_Engine->GetSpeedMultiplier(), step = m_Engine->GetStepSeconds();
-            while (!m_Stop && clock::now() < nextStep) {
-                if (m_Engine->IsPaused() || m_Engine->GetSpeedMultiplier() != speed || m_Engine->GetStepSeconds() != step) {
+            const double speed = eng->GetSpeedMultiplier(), step = eng->GetStepSeconds();
+            while (!m_StopSim && clock::now() < nextStep) {
+                if (eng->IsPaused() || eng->GetSpeedMultiplier() != speed || eng->GetStepSeconds() != step) {
                     nextStep = clock::now();
                     break;
                 }

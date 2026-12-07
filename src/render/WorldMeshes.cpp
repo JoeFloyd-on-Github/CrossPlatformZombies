@@ -75,8 +75,8 @@ RoadStyle RoadStyleFor(RoadType t) {
     }
 }
 
-void Push(Mesh& m, float x, float y, float z, float nx, float ny, float nz, Rgb c) {
-    m.vertices.push_back({ x, y, z, nx, ny, nz, c.r, c.g, c.b, 255 });
+void Push(Mesh& m, float x, float y, float z, float nx, float ny, float nz, Rgb c, float id = -1.0f) {
+    m.vertices.push_back({ x, y, z, nx, ny, nz, c.r, c.g, c.b, 255, id });
 }
 
 // Collects geometry per 1 km tile, then concatenates the tiles into one mesh with a chunk per tile.
@@ -217,7 +217,10 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
         ChunkedMeshBuilder chunks(w.radius);
         using EPoint = std::array<double, 2>;
         std::vector<std::vector<EPoint>> rings(1);
-        for (const SimBuilding& b : engine.GetBuildings()) {
+        const auto& allBuildings = engine.GetBuildings();
+        for (size_t bi = 0; bi < allBuildings.size(); ++bi) {
+            const SimBuilding& b = allBuildings[bi];
+            const float id = (float)bi;
             std::vector<SimPoint> pts = b.geometry;
             if (pts.size() > 1 && pts.front().x == pts.back().x && pts.front().y == pts.back().y) pts.pop_back();
             if (pts.size() < 3) continue;
@@ -241,17 +244,17 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
                 if (len < 1e-4f) continue;
                 const float nx = dy / len, ny = -dx / len;
                 const std::uint32_t v = (std::uint32_t)m.vertices.size();
-                Push(m, (float)p.x, (float)p.y, base, nx, ny, 0, wall);
-                Push(m, (float)q.x, (float)q.y, base, nx, ny, 0, wall);
-                Push(m, (float)q.x, (float)q.y, top, nx, ny, 0, wall);
-                Push(m, (float)p.x, (float)p.y, top, nx, ny, 0, wall);
+                Push(m, (float)p.x, (float)p.y, base, nx, ny, 0, wall, id);
+                Push(m, (float)q.x, (float)q.y, base, nx, ny, 0, wall, id);
+                Push(m, (float)q.x, (float)q.y, top, nx, ny, 0, wall, id);
+                Push(m, (float)p.x, (float)p.y, top, nx, ny, 0, wall, id);
                 m.indices.insert(m.indices.end(), { v, v + 1, v + 2, v, v + 2, v + 3 });
             }
             rings[0].clear();
             for (const auto& p : pts) rings[0].push_back({ p.x, p.y });
             const std::vector<std::uint32_t> tri = mapbox::earcut<std::uint32_t>(rings);
             const std::uint32_t v0 = (std::uint32_t)m.vertices.size();
-            for (const auto& p : pts) Push(m, (float)p.x, (float)p.y, top, 0, 0, 1, roof);
+            for (const auto& p : pts) Push(m, (float)p.x, (float)p.y, top, 0, 0, 1, roof, id);
             for (std::uint32_t i : tri) m.indices.push_back(v0 + i);
         }
         w.buildings = chunks.Finish();

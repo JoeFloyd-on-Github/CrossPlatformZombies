@@ -236,6 +236,20 @@ void SimulationEngine::PublishSnapshot() {
         m_Stats.SimTime = m_Params.CurrentTimeOfDay;
         snap->Stats = m_Stats;
 
+        // Building status for the map (cheap: one byte per building, compared against the last one).
+        {
+            std::vector<unsigned char> status(m_Buildings.size());
+            for (size_t i = 0; i < m_Buildings.size(); ++i) {
+                const SimBuilding& b = m_Buildings[i];
+                status[i] = b.IsDestroyed ? BUILDING_DESTROYED
+                          : b.Health > b.MaxHealth * 1.05 ? BUILDING_FORTIFIED
+                          : b.Health < b.MaxHealth * 0.95 ? BUILDING_DAMAGED : BUILDING_INTACT;
+            }
+            if (!m_pBuildingStatus || *m_pBuildingStatus != status)
+                m_pBuildingStatus = std::make_shared<const std::vector<unsigned char>>(std::move(status));
+            snap->BuildingStatus = m_pBuildingStatus;
+        }
+
         // Pane data (attack log tail + encounters) changes far less often than positions and can be large,
         // so copy it only when it changed, and at most a few times a second while running.
         const size_t signature = m_AttackLog.size() * 1000003u + m_HistoryEncounters.size() * 7919u

@@ -1,9 +1,7 @@
 #include "MapItem.h"
-#include "SimController.h"
 
 #include <QFile>
 #include <QKeyEvent>
-#include <QMatrix4x4>
 #include <QMouseEvent>
 #include <QQuickWindow>
 #include <QTimer>
@@ -15,6 +13,7 @@
 namespace {
 
 constexpr float kDegToRad = 3.14159265f / 180.0f;
+constexpr int kStatusTexWidth = 1024;
 
 QShader LoadShader(const QString& name) {
     QFile f(name);
@@ -34,17 +33,16 @@ struct Globals {
 
 const float kSky[4] = { 0.72f, 0.80f, 0.88f, 1.0f };
 
-// View frustum from a view-projection matrix (Gribb/Hartmann); planes point inwards. The near plane is
-// left out: clip-space depth conventions differ between backends, and the far plane is generous anyway.
+// View frustum (Gribb/Hartmann); planes point inwards. The near plane is left out: clip-space depth
+// conventions differ between backends, and the far plane is generous anyway.
 struct Frustum {
     QVector4D planes[5];
     explicit Frustum(const QMatrix4x4& m) {
-        const QVector4D r0 = m.row(0), r1 = m.row(1), r3 = m.row(3), r2 = m.row(2);
+        const QVector4D r0 = m.row(0), r1 = m.row(1), r2 = m.row(2), r3 = m.row(3);
         planes[0] = r3 + r0; planes[1] = r3 - r0; planes[2] = r3 + r1; planes[3] = r3 - r1; planes[4] = r3 - r2;
     }
     bool Intersects(const render::Chunk& c) const {
         for (const QVector4D& p : planes) {
-            // The box corner furthest along the plane normal.
             const float x = p.x() >= 0 ? c.maxX : c.minX, y = p.y() >= 0 ? c.maxY : c.minY, z = p.z() >= 0 ? c.maxZ : c.minZ;
             if (p.x() * x + p.y() * y + p.z() * z + p.w() < 0) return false;
         }
@@ -59,7 +57,6 @@ float DistanceToBox(const QVector3D& p, const render::Chunk& c) {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-// Agent colours by state (humans) / decay (zombies).
 void HumanColor(unsigned char state, quint8* c) {
     auto set = [c](int r, int g, int b) { c[0] = (quint8)r; c[1] = (quint8)g; c[2] = (quint8)b; c[3] = 255; };
     switch (state) {
@@ -79,9 +76,9 @@ void HumanColor(unsigned char state, quint8* c) {
 MapItem::MapItem() {
     setSampleCount(4);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
-    setFlag(ItemAcceptsInputMethod, false);
     setFocus(true);
-    // Redraw continuously while a world is shown (agents move between steps). Cheap when nothing changes.
+    // Redraw continuously while a world is shown (agents move between steps), and keep the engine's
+    // combat-focus rectangle in step with the camera.
     auto* t = new QTimer(this);
     connect(t, &QTimer::timeout, this, [this] { if (m_Controller && m_Controller->loaded()) update(); });
     t->start(16);
@@ -97,37 +94,98 @@ void MapItem::setController(SimController* c) {
     update();
 }
 
+float MapItem::TerrainZ(float x, float y) const {
+    auto meshes = m_Controller ? m_Controller->meshes() : nullptr;
+    return meshes ? meshes->height.At(x, y) : 0.0f;
+}
+
+ViewSetup MapItem::guiView() const {
+    auto meshes = m_Controller ? m_Controller->meshes() : nullptr;
+    const QSize sz(std::max(1, int(width())), std::max(1, int(height())));
+    return ComputeView(m_Camera, sz, TerrainZ(m_Camera.targetX, m_Camera.targetY), meshes ? meshes->radius : 5000.0f, QMatrix4x4());
+}
+
+double MapItem::viewWidthMeters() const {
+    return 2.0 * m_Camera.distance * std::tan(m_Camera.fovDeg * 0.5 * kDegToRad) * std::max(1.0, width() / std::max(1.0, height()));
+}
+
+bool MapItem::GroundAt(const QPointF& px, float& x, float& y) const {
+    const ViewSetup v = guiView();
+    QVector3D o, d;
+    v.Ray(px, o, d);
+    // March along the ray until it passes below the terrain, then refine by bisection.
+    const float maxT = m_Camera.distance * 8.0f;
+    float step = std::max(2.0f, m_Camera.distance / 200.0f), t0 = 0;
+    for (float t = step; t < maxT; t0 = t, t += step) {
+        const QVector3D p = o + d * t;
+        if (p.z() <= TerrainZ(p.x(), p.y())) {
+            for (int i = 0; i < 20; ++i) {
+                const float tm = 0.5f * (t0 + t);
+                const QVector3D q = o + d * tm;
+                (q.z() <= TerrainZ(q.x(), q.y()) ? t : t0) = tm;
+            }
+            const QVector3D hit = o + d * t;
+            x = hit.x(); y = hit.y();
+            return true;
+        }
+        step *= 1.02f;
+    }
+    return false;
+}
+
+void MapItem::CameraMoved() {
+    emit cameraChanged();
+    // Combat slow-motion watches the area in view. Use the ground rectangle around the target that the
+    // view covers (the engine ignores views wider than COMBAT_FOCUS_MAX_VIEW_METERS).
+    if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
+        const float halfW = float(viewWidthMeters() * 0.5);
+        const float halfH = halfW * float(height() / std::max(1.0, width())) / std::max(0.3f, std::sin(m_Camera.pitchDeg * kDegToRad));
+        const float r = std::max(halfW, halfH);
+        eng->SetFocusRect(m_Camera.targetX - r, m_Camera.targetY - r, m_Camera.targetX + r, m_Camera.targetY + r);
+    }
+    update();
+}
+
 void MapItem::setCamera(double yaw, double pitch, double distance) {
     if (yaw >= 0) m_Camera.yawDeg = (float)std::fmod(yaw, 360.0);
     if (pitch >= 0) m_Camera.pitchDeg = std::clamp((float)pitch, 5.0f, 89.5f);
     if (distance > 0) m_Camera.distance = (float)distance;
-    update();
+    CameraMoved();
 }
 
 void MapItem::resetCamera() {
     m_Camera = OrbitCamera();
     if (m_Controller && m_Controller->meshes()) m_Camera.distance = m_Controller->meshes()->radius * 0.6f;
-    update();
+    CameraMoved();
+}
+
+void MapItem::flyTo(double x, double y, double distance) {
+    m_Camera.targetX = (float)x;
+    m_Camera.targetY = (float)y;
+    if (distance > 0) m_Camera.distance = (float)distance;
+    CameraMoved();
 }
 
 void MapItem::reportFrame(const QString& backend, const QString& stats) {
     if (backend == m_Backend && stats == m_RenderStats) return;
     m_Backend = backend;
     m_RenderStats = stats;
-    // Emitted later on the GUI thread (we're inside synchronize, GUI blocked).
     QMetaObject::invokeMethod(this, [this] { emit statsChanged(); }, Qt::QueuedConnection);
 }
 
 void MapItem::mousePressEvent(QMouseEvent* e) {
     forceActiveFocus();
-    m_LastMouse = e->position();
+    m_PressPos = m_LastMouse = e->position();
     m_DragButtons = e->buttons();
+    m_Dragged = false;
     e->accept();
 }
 
 void MapItem::mouseMoveEvent(QMouseEvent* e) {
     const QPointF d = e->position() - m_LastMouse;
     m_LastMouse = e->position();
+    if ((e->position() - m_PressPos).manhattanLength() > 4) m_Dragged = true;
+    if (!m_Dragged) { e->accept(); return; }
     const bool rotate = (m_DragButtons & (Qt::RightButton | Qt::MiddleButton)) || (e->modifiers() & Qt::ControlModifier);
     if (rotate) {
         m_Camera.yawDeg = std::fmod(m_Camera.yawDeg - (float)d.x() * 0.3f + 360.0f, 360.0f);
@@ -136,8 +194,8 @@ void MapItem::mouseMoveEvent(QMouseEvent* e) {
         // Pan: drag the ground under the cursor.
         const float mpp = 2.0f * m_Camera.distance * std::tan(m_Camera.fovDeg * 0.5f * kDegToRad) / std::max(1.0, height());
         const float yaw = m_Camera.yawDeg * kDegToRad;
-        const float rx = std::cos(yaw), ry = -std::sin(yaw);       // Screen right on the ground
-        const float fx = std::sin(yaw), fy = std::cos(yaw);        // Screen up (forward) on the ground
+        const float rx = std::cos(yaw), ry = -std::sin(yaw);
+        const float fx = std::sin(yaw), fy = std::cos(yaw);
         const float fwdScale = 1.0f / std::max(0.3f, std::sin(m_Camera.pitchDeg * kDegToRad));
         m_Camera.targetX += (-(float)d.x() * rx + (float)d.y() * fx * fwdScale) * mpp;
         m_Camera.targetY += (-(float)d.x() * ry + (float)d.y() * fy * fwdScale) * mpp;
@@ -147,16 +205,30 @@ void MapItem::mouseMoveEvent(QMouseEvent* e) {
             m_Camera.targetY = std::clamp(m_Camera.targetY, -r, r);
         }
     }
-    update();
+    CameraMoved();
     e->accept();
 }
 
-void MapItem::mouseReleaseEvent(QMouseEvent* e) { m_DragButtons = e->buttons(); e->accept(); }
+void MapItem::mouseReleaseEvent(QMouseEvent* e) {
+    if (!m_Dragged && m_Controller && m_Controller->loaded()) {
+        float x, y;
+        if (GroundAt(e->position(), x, y)) {
+            if (e->button() == Qt::LeftButton) {
+                const float mpp = 2.0f * m_Camera.distance * std::tan(m_Camera.fovDeg * 0.5f * kDegToRad) / std::max(1.0, height());
+                emit clicked(x, y, std::max(3.0f, mpp * 10.0f));
+            } else if (e->button() == Qt::RightButton) {
+                emit contextMenuRequested(x, y, e->position().x(), e->position().y());
+            }
+        }
+    }
+    m_DragButtons = e->buttons();
+    e->accept();
+}
 
 void MapItem::wheelEvent(QWheelEvent* e) {
     const float maxDist = m_Controller && m_Controller->meshes() ? m_Controller->meshes()->radius * 4.0f : 100000.0f;
     m_Camera.distance = std::clamp(m_Camera.distance * std::pow(0.9985f, (float)e->angleDelta().y()), 15.0f, maxDist);
-    update();
+    CameraMoved();
     e->accept();
 }
 
@@ -165,8 +237,12 @@ void MapItem::keyPressEvent(QKeyEvent* e) {
     switch (e->key()) {
     case Qt::Key_Space: m_Controller->toggleRun(); break;
     case Qt::Key_Period: m_Controller->stepOnce(); break;
+    case Qt::Key_R: m_Controller->run(); break;
+    case Qt::Key_P: m_Controller->pause(); break;
+    case Qt::Key_BracketLeft: m_Controller->stepSizeDown(); break;
+    case Qt::Key_BracketRight: m_Controller->stepSizeUp(); break;
     case Qt::Key_Home: resetCamera(); break;
-    case Qt::Key_T: setCamera(-1, m_Camera.pitchDeg > 80 ? 50 : 89.5, -1); break;   // Toggle top-down
+    case Qt::Key_T: setCamera(-1, m_Camera.pitchDeg > 80 ? 50 : 89.5, -1); break;
     default: QQuickRhiItem::keyPressEvent(e); return;
     }
     e->accept();
@@ -178,13 +254,32 @@ void MapRenderer::initialize(QRhiCommandBuffer* cb) {
     (void)cb;
     if (m_Rhi != rhi()) {
         m_TerrainPipe.reset(); m_MeshPipe.reset(); m_RoadPipe.reset(); m_AgentPipe.reset();
-        m_UploadedWorld.reset();
+        m_UploadedWorld.reset(); m_UploadedStatus.reset();
         m_Terrain = {}; m_Buildings = {}; m_Roads = {};
-        m_LandTex.reset(); m_InstanceBuf.reset(); m_InstanceCapacity = 0;
+        m_Ubuf.reset(); m_LandTex.reset(); m_StatusTex.reset(); m_InstanceBuf.reset(); m_InstanceCapacity = 0;
         m_Rhi = rhi();
     }
     if (!m_TerrainPipe || m_RpDesc != renderTarget()->renderPassDescriptor() || m_SampleCount != renderTarget()->sampleCount())
         CreatePipelines();
+}
+
+void MapRenderer::RebuildBindings() {
+    const auto uboStages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+    if (!m_TerrainSrb) m_TerrainSrb.reset(m_Rhi->newShaderResourceBindings());
+    m_TerrainSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(0, uboStages, m_Ubuf.get()),
+        QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, m_LandTex.get(), m_Sampler.get()),
+    });
+    m_TerrainSrb->create();
+    if (!m_MeshSrb) m_MeshSrb.reset(m_Rhi->newShaderResourceBindings());
+    m_MeshSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(0, uboStages, m_Ubuf.get()),
+        QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::VertexStage, m_StatusTex.get(), m_NearestSampler.get()),
+    });
+    m_MeshSrb->create();
+    if (!m_AgentSrb) m_AgentSrb.reset(m_Rhi->newShaderResourceBindings());
+    m_AgentSrb->setBindings({ QRhiShaderResourceBinding::uniformBuffer(0, uboStages, m_Ubuf.get()) });
+    m_AgentSrb->create();
 }
 
 void MapRenderer::CreatePipelines() {
@@ -199,26 +294,23 @@ void MapRenderer::CreatePipelines() {
         m_CornerBuf->create();
         QRhiResourceUpdateBatch* rub = m_Rhi->nextResourceUpdateBatch();
         rub->uploadStaticBuffer(m_CornerBuf.get(), corners);
-        // Placeholder land-cover texture until the world arrives.
+        // Placeholder textures until the world arrives.
+        static const quint8 land[4] = { 200, 210, 180, 255 }, status[4] = { 0, 0, 0, 0 };
         m_LandTex.reset(m_Rhi->newTexture(QRhiTexture::RGBA8, QSize(1, 1)));
         m_LandTex->create();
-        const quint8 px[4] = { 200, 210, 180, 255 };
-        rub->uploadTexture(m_LandTex.get(), QRhiTextureUploadDescription({ 0, 0, QRhiTextureSubresourceUploadDescription(px, 4) }));
+        rub->uploadTexture(m_LandTex.get(), QRhiTextureUploadDescription({ 0, 0, QRhiTextureSubresourceUploadDescription(land, 4) }));
+        m_StatusTex.reset(m_Rhi->newTexture(QRhiTexture::RGBA8, QSize(1, 1)));
+        m_StatusTex->create();
+        rub->uploadTexture(m_StatusTex.get(), QRhiTextureUploadDescription({ 0, 0, QRhiTextureSubresourceUploadDescription(status, 4) }));
         m_PendingInit = rub;   // Submitted with the next frame's pass
         m_Sampler.reset(m_Rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
                                           QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
         m_Sampler->create();
+        m_NearestSampler.reset(m_Rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
+                                                 QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+        m_NearestSampler->create();
     }
-    const auto uboStages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
-    m_MeshSrb.reset(m_Rhi->newShaderResourceBindings());
-    m_MeshSrb->setBindings({ QRhiShaderResourceBinding::uniformBuffer(0, uboStages, m_Ubuf.get()) });
-    m_MeshSrb->create();
-    m_TerrainSrb.reset(m_Rhi->newShaderResourceBindings());
-    m_TerrainSrb->setBindings({
-        QRhiShaderResourceBinding::uniformBuffer(0, uboStages, m_Ubuf.get()),
-        QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, m_LandTex.get(), m_Sampler.get()),
-    });
-    m_TerrainSrb->create();
+    RebuildBindings();
 
     QRhiVertexInputLayout meshLayout;
     meshLayout.setBindings({ { sizeof(render::Vertex) } });
@@ -226,6 +318,7 @@ void MapRenderer::CreatePipelines() {
         { 0, 0, QRhiVertexInputAttribute::Float3, 0 },
         { 0, 1, QRhiVertexInputAttribute::Float3, 12 },
         { 0, 2, QRhiVertexInputAttribute::UNormByte4, 24 },
+        { 0, 3, QRhiVertexInputAttribute::Float, 28 },
     });
     auto makeMeshPipe = [&](const char* vs, const char* fs, QRhiShaderResourceBindings* srb, bool depthBias) {
         std::unique_ptr<QRhiGraphicsPipeline> p(m_Rhi->newGraphicsPipeline());
@@ -258,7 +351,7 @@ void MapRenderer::CreatePipelines() {
     });
     m_AgentPipe->setVertexInputLayout(agentLayout);
     m_AgentPipe->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-    m_AgentPipe->setShaderResourceBindings(m_MeshSrb.get());
+    m_AgentPipe->setShaderResourceBindings(m_AgentSrb.get());
     m_AgentPipe->setRenderPassDescriptor(m_RpDesc);
     m_AgentPipe->setSampleCount(m_SampleCount);
     m_AgentPipe->setDepthTest(true);
@@ -270,24 +363,14 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     auto* item = static_cast<MapItem*>(rhiItem);
     m_Camera = item->camera();
     m_Controller = item->controller();
-    if (m_Controller) m_World = m_Controller->meshes();
-
-    // Snapshot bookkeeping (same scheme as the MFC view's GetDisplaySnapshot).
+    m_World = m_Controller ? m_Controller->meshes() : nullptr;
     if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
-        auto latest = eng->GetSnapshot();
-        const auto now = std::chrono::steady_clock::now();
-        if (latest && latest != m_Cur) {
-            const bool advanced = m_Cur && latest->StepNumber > m_Cur->StepNumber;
-            const double measured = m_Cur ? std::chrono::duration<double>(now - m_CurArrival).count() : 0.0;
-            m_Prev = advanced ? m_Cur : nullptr;
-            m_Cur = latest;
-            m_CurArrival = now;
-            m_SnapInterval = latest->PacingSeconds > 0.0 ? latest->PacingSeconds : std::min(0.25, measured);
-            m_InstancesDirty = true;
-        }
+        if (m_Timeline.Update(eng->GetSnapshot())) m_InstancesDirty = true;
+    } else if (m_Timeline.Current()) {
+        m_Timeline.Reset();
+        m_InstancesDirty = true;
     }
 
-    // FPS / stats back to the item.
     if (!m_FpsTimer.isValid()) m_FpsTimer.start();
     if (m_FpsTimer.elapsed() >= 1000) {
         m_Fps = m_Frames * 1000.0 / m_FpsTimer.restart();
@@ -325,57 +408,68 @@ void MapRenderer::UploadWorld(QRhiResourceUpdateBatch* rub) {
         QRhiTextureSubresourceUploadDescription sub(w.landTex.data(), quint32(w.landTex.size()));
         rub->uploadTexture(m_LandTex.get(), QRhiTextureUploadDescription({ 0, 0, sub }));
         rub->generateMips(m_LandTex.get());
-        m_TerrainSrb->setBindings({
-            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, m_Ubuf.get()),
-            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, m_LandTex.get(), m_Sampler.get()),
-        });
-        m_TerrainSrb->create();
     }
+    m_UploadedStatus.reset();
+    RebuildBindings();
     m_UploadedWorld = m_World;
+}
+
+// One texel per building (red channel = BUILDING_* code), read by mesh.vert with texelFetch.
+void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
+    const RenderSnapshot* snap = m_Timeline.Current();
+    if (!snap || !snap->BuildingStatus || snap->BuildingStatus == m_UploadedStatus) return;
+    const auto& st = *snap->BuildingStatus;
+    const int rows = std::max(1, int((st.size() + kStatusTexWidth - 1) / kStatusTexWidth));
+    const QSize size(kStatusTexWidth, rows);
+    if (!m_StatusTex || m_StatusTex->pixelSize() != size) {
+        m_StatusTex.reset(m_Rhi->newTexture(QRhiTexture::RGBA8, size));
+        m_StatusTex->create();
+        RebuildBindings();
+    }
+    std::vector<quint8> px(size_t(kStatusTexWidth) * rows * 4, 0);
+    for (size_t i = 0; i < st.size(); ++i) px[i * 4] = st[i];
+    QRhiTextureSubresourceUploadDescription sub(px.data(), quint32(px.size()));
+    rub->uploadTexture(m_StatusTex.get(), QRhiTextureUploadDescription({ 0, 0, sub }));
+    m_UploadedStatus = snap->BuildingStatus;
 }
 
 void MapRenderer::BuildInstances() {
     m_Instances.clear();
-    if (!m_Cur || !m_World) return;
+    const RenderSnapshot* cur = m_Timeline.Current();
+    if (!cur || !m_World) return;
     const render::HeightField& hf = m_World->height;
-    const RenderSnapshot& cur = *m_Cur;
-
-    // Previous positions are found through an ID index (humans and zombies have separate ID spaces).
-    auto addAll = [&](const auto& items, const auto* prevItems, float size, float minPx, auto colorFn) {
-        if (prevItems) {
-            int maxId = -1;
-            for (const auto& e : *prevItems) maxId = std::max(maxId, e.ID);
-            m_PrevIndex.assign(size_t(maxId + 1), -1);
-            for (int i = 0; i < (int)prevItems->size(); ++i) m_PrevIndex[(*prevItems)[i].ID] = i;
-        }
-        for (const auto& e : items) {
-            float px = e.X, py = e.Y;
-            if (prevItems && e.ID >= 0 && e.ID < (int)m_PrevIndex.size() && m_PrevIndex[e.ID] >= 0) {
-                const auto& p = (*prevItems)[m_PrevIndex[e.ID]];
-                px = p.X; py = p.Y;
-            }
-            AgentInstance a;
-            a.prevCur[0] = px; a.prevCur[1] = py; a.prevCur[2] = e.X; a.prevCur[3] = e.Y;
-            a.heightSize[0] = hf.At(px, py); a.heightSize[1] = hf.At(e.X, e.Y);
-            a.heightSize[2] = size; a.heightSize[3] = minPx;
-            colorFn(e, a.color);
-            m_Instances.push_back(a);
-        }
+    m_Instances.reserve(cur->Humans.size() + cur->Zombies.size());
+    auto add = [&](float px, float py, float x, float y, float size, float minPx, const quint8* c) {
+        AgentInstance a;
+        a.prevCur[0] = px; a.prevCur[1] = py; a.prevCur[2] = x; a.prevCur[3] = y;
+        a.heightSize[0] = hf.At(px, py); a.heightSize[1] = hf.At(x, y);
+        a.heightSize[2] = size; a.heightSize[3] = minPx;
+        std::memcpy(a.color, c, 4);
+        m_Instances.push_back(a);
     };
-    m_Instances.reserve(cur.Humans.size() + cur.Zombies.size());
-    addAll(cur.Humans, m_Prev ? &m_Prev->Humans : nullptr, 3.0f, 2.5f,
-           [](const RenderHuman& h, quint8* c) { HumanColor(h.State, c); });
+    quint8 c[4];
+    for (const RenderHuman& h : cur->Humans) {
+        float px, py;
+        m_Timeline.PrevHuman(h, px, py);
+        HumanColor(h.State, c);
+        add(px, py, h.X, h.Y, 3.0f, 2.5f, c);
+    }
     // Zombies last so they draw over humans at the same depth, and a little bigger.
-    addAll(cur.Zombies, m_Prev ? &m_Prev->Zombies : nullptr, 4.0f, 4.0f, [](const RenderZombie& z, quint8* c) {
+    for (const RenderZombie& z : cur->Zombies) {
+        float px, py;
+        m_Timeline.PrevZombie(z, px, py);
         const float k = 1.0f - 0.5f * std::clamp(z.Decay, 0.0f, 1.0f);
         c[0] = quint8(230 * k); c[1] = quint8(20 * k); c[2] = quint8(30 * k); c[3] = 255;
-    });
+        add(px, py, z.X, z.Y, 4.0f, 4.0f, c);
+    }
 }
 
 void MapRenderer::render(QRhiCommandBuffer* cb) {
     QRhiResourceUpdateBatch* rub = m_PendingInit ? m_PendingInit : m_Rhi->nextResourceUpdateBatch();
     m_PendingInit = nullptr;
     if (m_World && m_World != m_UploadedWorld) UploadWorld(rub);
+    if (!m_World && m_UploadedWorld) { m_Terrain = {}; m_Buildings = {}; m_Roads = {}; m_UploadedWorld.reset(); }
+    UploadBuildingStatus(rub);
 
     if (m_InstancesDirty) {
         BuildInstances();
@@ -390,44 +484,32 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
             rub->updateDynamicBuffer(m_InstanceBuf.get(), 0, m_InstanceCount * sizeof(AgentInstance), m_Instances.data());
     }
 
-    // Camera.
     const QSize size = renderTarget()->pixelSize();
     const float radius = m_World ? m_World->radius : 5000.0f;
     const float targetZ = m_World ? m_World->height.At(m_Camera.targetX, m_Camera.targetY) : 0.0f;
-    const float yaw = m_Camera.yawDeg * kDegToRad, pitch = m_Camera.pitchDeg * kDegToRad;
-    const QVector3D target(m_Camera.targetX, m_Camera.targetY, targetZ);
-    const QVector3D eye = target + m_Camera.distance * QVector3D(-std::cos(pitch) * std::sin(yaw), -std::cos(pitch) * std::cos(yaw), std::sin(pitch));
-    QMatrix4x4 proj = m_Rhi->clipSpaceCorrMatrix();
-    const float nearZ = std::max(0.5f, m_Camera.distance * 0.02f), farZ = m_Camera.distance * 4.0f + radius * 3.0f;
-    proj.perspective(m_Camera.fovDeg, size.width() / float(std::max(1, size.height())), nearZ, farZ);
-    QMatrix4x4 view;
-    view.lookAt(eye, target, QVector3D(0, 0, 1));
-    const QMatrix4x4 vp = proj * view;
+    const ViewSetup v = ComputeView(m_Camera, size, targetZ, radius, m_Rhi->clipSpaceCorrMatrix());
 
     Globals g{};
-    std::memcpy(g.viewProj, vp.constData(), sizeof g.viewProj);
+    std::memcpy(g.viewProj, v.viewProj.constData(), sizeof g.viewProj);
     const QVector3D sun = QVector3D(-0.45f, 0.35f, 0.82f).normalized();
     g.sunDir[0] = sun.x(); g.sunDir[1] = sun.y(); g.sunDir[2] = sun.z();
-    g.camPos[0] = eye.x(); g.camPos[1] = eye.y(); g.camPos[2] = eye.z();
-    double alpha = 1.0;
-    if (m_Prev && m_SnapInterval > 1e-4)
-        alpha = std::clamp(std::chrono::duration<double>(std::chrono::steady_clock::now() - m_CurArrival).count() / m_SnapInterval, 0.0, 1.0);
-    g.params[0] = float(alpha); g.params[1] = float(size.width()); g.params[2] = float(size.height());
-    g.params[3] = proj.constData()[5];   // proj[1][1]: focal length in NDC units
+    g.camPos[0] = v.eye.x(); g.camPos[1] = v.eye.y(); g.camPos[2] = v.eye.z();
+    g.params[0] = float(m_Timeline.Alpha()); g.params[1] = float(size.width()); g.params[2] = float(size.height());
+    g.params[3] = v.proj.constData()[5];   // proj[1][1]
     g.world[0] = radius; g.world[1] = std::max(4000.0f, m_Camera.distance * 3.0f); g.world[2] = 0.42f;
     std::memcpy(g.skyColor, kSky, sizeof kSky);
     rub->updateDynamicBuffer(m_Ubuf.get(), 0, sizeof g, &g);
 
     cb->beginPass(renderTarget(), QColor::fromRgbF(kSky[0], kSky[1], kSky[2]), { 1.0f, 0 }, rub);
     cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
-    // Draw the chunks that are in view and close enough to cover at least ~1.5 px (featureSize metres
-    // across). Neighbouring visible chunks are merged into one draw call.
-    const Frustum frustum(vp);
-    const float focalPx = proj.constData()[5] * 0.5f * size.height();
+
+    // Draw the chunks in view and close enough for their features (featureSize metres) to cover ~1.5 px.
+    // Neighbouring visible chunks are merged into one draw call.
+    const Frustum frustum(v.viewProj);
     m_DrawnTriangles = 0;
     auto drawMesh = [&](QRhiGraphicsPipeline* pipe, const GpuMesh& m, float featureSize) {
         if (!m.indexCount) return;
-        const float maxDist = featureSize > 0 ? featureSize * focalPx / 1.5f : 1e30f;
+        const float maxDist = featureSize > 0 ? featureSize * v.focalPx / 1.5f : 1e30f;
         bool bound = false;
         quint32 runStart = 0, runCount = 0;
         auto flush = [&] {
@@ -444,7 +526,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
             runCount = 0;
         };
         for (const render::Chunk& c : m.chunks) {
-            const bool visible = frustum.Intersects(c) && DistanceToBox(eye, c) <= maxDist;
+            const bool visible = frustum.Intersects(c) && DistanceToBox(v.eye, c) <= maxDist;
             if (visible && runCount && runStart + runCount == c.firstIndex) { runCount += c.indexCount; continue; }
             flush();
             if (visible) { runStart = c.firstIndex; runCount = c.indexCount; }

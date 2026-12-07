@@ -3,29 +3,21 @@
 //
 // MapItem lives on the GUI thread and owns the camera and mouse/keyboard input. MapRenderer lives on the
 // render thread: it uploads the static world meshes once, then each frame uploads only the agent
-// instances (when a new sim snapshot arrives) and a small uniform block. Positions between two sim steps
-// are interpolated in the vertex shader.
+// instances (when a new sim snapshot arrives), building status (when it changes) and a small uniform
+// block. Positions between two sim steps are interpolated in the vertex shader.
 #include <QElapsedTimer>
 #include <QQuickRhiItem>
 #include <QVector3D>
 #include <rhi/qrhi.h>
 
-#include <chrono>
 #include <memory>
 #include <vector>
 
-#include "SimTypes.h"
-#include "WorldMeshes.h"
-
 #include "SimController.h"
-
-struct OrbitCamera {
-    float targetX = 0, targetY = 0;  // Ground point looked at (metres)
-    float yawDeg = 20;               // Heading the camera looks towards, 0 = north, clockwise
-    float pitchDeg = 50;             // 90 = straight down
-    float distance = 2500;           // Metres from target
-    float fovDeg = 40;
-};
+#include "SimTypes.h"
+#include "SnapshotTimeline.h"
+#include "ViewMath.h"
+#include "WorldMeshes.h"
 
 class MapItem : public QQuickRhiItem {
     Q_OBJECT
@@ -33,6 +25,7 @@ class MapItem : public QQuickRhiItem {
     Q_PROPERTY(SimController* controller READ controller WRITE setController NOTIFY controllerChanged)
     Q_PROPERTY(QString backendName READ backendName NOTIFY statsChanged)
     Q_PROPERTY(QString renderStats READ renderStats NOTIFY statsChanged)
+    Q_PROPERTY(double viewWidthMeters READ viewWidthMeters NOTIFY cameraChanged)
 public:
     MapItem();
     QQuickRhiItemRenderer* createRenderer() override;
@@ -41,17 +34,28 @@ public:
     void setController(SimController* c);
     QString backendName() const { return m_Backend; }
     QString renderStats() const { return m_RenderStats; }
+    double viewWidthMeters() const;
 
     // yaw/pitch in degrees, distance in metres; negative values keep the current setting.
     Q_INVOKABLE void setCamera(double yawDeg, double pitchDeg, double distance);
     Q_INVOKABLE void resetCamera();
+    // Centres the view on a world point; distance <= 0 keeps the current zoom.
+    Q_INVOKABLE void flyTo(double x, double y, double distance = -1);
 
     const OrbitCamera& camera() const { return m_Camera; }
-    void reportFrame(const QString& backend, const QString& stats);   // From the renderer (in synchronize)
+    ViewSetup guiView() const;                                      // For the overlay and picking
+    bool GroundAt(const QPointF& px, float& x, float& y) const;     // Pixel -> terrain point
+    float TerrainZ(float x, float y) const;
+    void reportFrame(const QString& backend, const QString& stats); // From the renderer (in synchronize)
 
 signals:
     void controllerChanged();
     void statsChanged();
+    void cameraChanged();
+    // Left click without dragging: world point and a pick radius matching ~10 px on screen.
+    void clicked(double worldX, double worldY, double radiusMeters);
+    // Right click without dragging.
+    void contextMenuRequested(double worldX, double worldY, double screenX, double screenY);
 
 protected:
     void mousePressEvent(QMouseEvent* e) override;
@@ -61,10 +65,13 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
 
 private:
+    void CameraMoved();
+
     SimController* m_Controller = nullptr;
     OrbitCamera m_Camera;
-    QPointF m_LastMouse;
+    QPointF m_PressPos, m_LastMouse;
     Qt::MouseButtons m_DragButtons;
+    bool m_Dragged = false;
     QString m_Backend, m_RenderStats;
 };
 
@@ -87,8 +94,10 @@ private:
     };
 
     void CreatePipelines();
+    void RebuildBindings();
     void UploadWorld(QRhiResourceUpdateBatch* rub);
     void UploadMesh(QRhiResourceUpdateBatch* rub, GpuMesh& gm, const render::Mesh& m);
+    void UploadBuildingStatus(QRhiResourceUpdateBatch* rub);
     void BuildInstances();
 
     QRhi* m_Rhi = nullptr;
@@ -97,21 +106,18 @@ private:
 
     QRhiResourceUpdateBatch* m_PendingInit = nullptr;
     std::unique_ptr<QRhiBuffer> m_Ubuf, m_CornerBuf, m_InstanceBuf;
-    std::unique_ptr<QRhiTexture> m_LandTex;
-    std::unique_ptr<QRhiSampler> m_Sampler;
-    std::unique_ptr<QRhiShaderResourceBindings> m_TerrainSrb, m_MeshSrb;
+    std::unique_ptr<QRhiTexture> m_LandTex, m_StatusTex;
+    std::unique_ptr<QRhiSampler> m_Sampler, m_NearestSampler;
+    std::unique_ptr<QRhiShaderResourceBindings> m_TerrainSrb, m_MeshSrb, m_AgentSrb;
     std::unique_ptr<QRhiGraphicsPipeline> m_TerrainPipe, m_MeshPipe, m_RoadPipe, m_AgentPipe;
     GpuMesh m_Terrain, m_Buildings, m_Roads;
 
-    // World and snapshots (from synchronize)
     SimController* m_Controller = nullptr;
     std::shared_ptr<const render::WorldMeshes> m_World, m_UploadedWorld;
-    std::shared_ptr<const RenderSnapshot> m_Cur, m_Prev;
-    std::chrono::steady_clock::time_point m_CurArrival;
-    double m_SnapInterval = 0.1;
+    SnapshotTimeline m_Timeline;
+    std::shared_ptr<const std::vector<unsigned char>> m_UploadedStatus;
     bool m_InstancesDirty = false;
     std::vector<AgentInstance> m_Instances;
-    std::vector<int> m_PrevIndex;     // Entity ID -> index in m_Prev's vector (-1 = none)
     quint32 m_InstanceCapacity = 0, m_InstanceCount = 0;
 
     OrbitCamera m_Camera;

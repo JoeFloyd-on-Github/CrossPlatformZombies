@@ -9,10 +9,11 @@ class SimulationEngine;
 
 namespace render {
 
-struct Vertex {                 // 28 bytes
+struct Vertex {                 // 32 bytes
     float x, y, z;
     float nx, ny, nz;
     std::uint8_t r, g, b, a;
+    float id;                   // Building index (for its live status), or -1
 };
 
 // A run of indices covering one ~1 km tile, with its bounding box, for frustum and distance culling.

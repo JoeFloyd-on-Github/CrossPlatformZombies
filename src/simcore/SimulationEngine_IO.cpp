@@ -6,7 +6,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V4";   // V3 = V2 + start date, energy; V4 = V3 + society (families, goals, groups)
+        std::string magic = "ZOMBIESIM_V5";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = V4 + zombie last-seen targets
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -70,13 +70,16 @@ void SimulationEngine::Serialize(SimArchive& ar)
         ar << (int)m_Groups.size();
         for (auto& g : m_Groups) ar << g.Active << g.FoundedDay;
         ar << m_LastShelterDay;
+        // V5: where each hunting/following zombie last saw its target (without it, they all headed for (0,0) after loading).
+        for (auto& z : Zombies) ar << z.LastSeenX << z.LastSeenY;
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV4 = (magic == "ZOMBIESIM_V4");
+        const bool isV5 = (magic == "ZOMBIESIM_V5");
+        const bool isV4 = (magic == "ZOMBIESIM_V4") || isV5;
         const bool isV3 = (magic == "ZOMBIESIM_V3") || isV4;   // Each version is a superset of the one before
         const bool isV2 = (magic == "ZOMBIESIM_V2") || isV3;   // V3 is a superset of V2
 
@@ -171,6 +174,15 @@ void SimulationEngine::Serialize(SimArchive& ar)
                 h.FamilyID = -1; h.HomeBuildingID = -1; h.ShelterBuildingID = -1;
                 h.HomeX = h.X; h.HomeY = h.Y; h.HasHome = true;
                 h.Goal = GOAL_AT_HOME; h.GoalHumanID = -1; h.NumGroups = 0;
+            }
+        }
+        if (isV5) {
+            for (auto& z : Zombies) ar >> z.LastSeenX >> z.LastSeenY;
+        } else {
+            // Last-seen positions weren't saved: hunting/following zombies forget their target and wander.
+            for (auto& z : Zombies) {
+                if (z.State == Z_HUNTING || z.State == Z_FOLLOWING) { z.State = Z_WANDERING; z.TargetHumanID = -1; z.WaitTimer = 0; }
+                z.LastSeenX = z.X; z.LastSeenY = z.Y;
             }
         }
         BuildIntersectionCache();   // Encounter locations ("X & Y") were empty after loading a save

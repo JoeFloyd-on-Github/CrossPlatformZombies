@@ -170,7 +170,7 @@ such as this Linux VM, at lower frame rates.
 | M1 ✅ | **simcore port** — engine compiles without MFC; `zsim` runs a world from the existing CSVs headless; matches MFC step stats on the Fairfax data | Same outbreak curve range as `current_work.md` §5 |
 | M2 ✅ | **Region packs v1** — GeoPackage schema, CSV importer, Overpass + 3DEP fetchers, world cache | Fairfax pack builds from APIs and loads offline in < 3 s |
 | M3 ✅ | **Renderer v1** — terrain + land cover, extruded buildings, roads, instanced agents with interpolation, camera | 60 fps target met on a real GPU |
-| M4 | **UI parity** — panels, settings, run controls, selection, combat overlay, slow-motion, save/load | Every MFC feature in `current_work.md` §4 available |
+| M4 ✅ | **UI parity** — panels, settings, run controls, selection, combat overlay, slow-motion, save/load | Every MFC feature in `current_work.md` §4 available |
 | M5 | **New data in the sim** — elevation in effort/routing/LOS, Census + LODES population, POI resources, NOAA normals | Each behind a setting, documented with balance runs |
 | M6 | **Polish** — region manager UI, labels, heat maps, packaging (Windows installer, macOS .app, Linux AppImage) | Installable builds |
 
@@ -236,3 +236,23 @@ Moved to M5: NOAA climate normals; using Census, NLCD and POIs in the simulation
 - Not measured: real-GPU frame rates. This VM renders on llvmpipe (CPU): 4–9 fps at 0.3–0.65 M triangles.
 
 ![Fairfax 8 km](img/m3-fairfax-8km-near.png)
+
+**M4 finished (2026-12-07).** Everything in the MFC app's §4 feature list now exists in the Qt app:
+- **Run controls:** Run/Pause (F5, Space, R/P), Single Step (F10, `.`), Time Step presets (`[`/`]`), Speed
+  presets, Slow Down for Combat in View, Highlight Combat, Show Labels; status bar as in MFC plus SLOW-MOTION.
+  The camera feeds the engine's combat-focus rectangle, so auto slow-motion works as before.
+- **Overlay** (`OverlayItem`, QPainter over the 3D view, same camera maths): engagement lines/rings, shot
+  tracers with muzzle flash, hit rings, kill crosses, bite rings (fading over 1 s), hunt/follow lines, flee
+  arrows, COMBAT IN VIEW banner, greedy-placed labels (<100 entities in view), dropped resources, selection marker.
+- **Panels:** Statistics (Simulation, Population, Infrastructure, Weather, Society, Performance — every MFC
+  field, with tooltips), Selection (click anything; live-refreshed for people/zombies; Go to), Combat
+  (encounters newest first + attack log; click to fly there).
+- **Map actions:** right-click menu to place/remove zombies/humans and drop guns/water/food.
+- **Buildings show live status:** damaged (red tint), destroyed (dark), fortified (green) — a per-building status
+  byte array in the snapshot, uploaded to a texture only when it changes.
+- **Files:** New World dialog (region pack, humans, zombies, date, time, gun rate), Open/Save (`.zsim` = app
+  header with the pack path + the engine's save), `--open FILE`.
+- **Engine fix:** save format V5 stores zombies' last-seen target positions. Before, every hunting/following
+  zombie headed for (0,0) after a load (inherited from MFC); V2–V4 saves now load with those zombies wandering.
+- Known gaps: encounter history and the attack log aren't in the save format (as in MFC), so they start empty
+  after a load; buildings show status by colour only (destroyed buildings keep their height).

@@ -9,16 +9,19 @@ qt_add_executable(CrossPlatformZombies
   main.cpp
   MapItem.cpp MapItem.h
   SimController.cpp SimController.h
+  OverlayItem.cpp OverlayItem.h
+  ViewMath.h SnapshotTimeline.h
 )
 
 qt_add_qml_module(CrossPlatformZombies
   URI Zombies
   VERSION 1.0
-  QML_FILES qml/Main.qml
+  QML_FILES qml/Main.qml qml/SidePanel.qml qml/NewWorldDialog.qml
 )
 
 qt_add_shaders(CrossPlatformZombies "shaders"
   PREFIX "/shaders"
+  GLSL "300es,330"   # texelFetch etc.: needs OpenGL 3.3 / ES 3.0 (Vulkan, Metal, D3D are unaffected)
   BASE ${PROJECT_SOURCE_DIR}/shaders
   FILES
     ${PROJECT_SOURCE_DIR}/shaders/terrain.vert
