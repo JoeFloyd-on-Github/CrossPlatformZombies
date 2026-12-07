@@ -1,0 +1,12 @@
+# Qt-free simulation library ported from MFCApplication_Zombies.
+file(GLOB SIMCORE_SOURCES CONFIGURE_DEPENDS *.cpp *.h)
+add_library(simcore STATIC ${SIMCORE_SOURCES})
+target_include_directories(simcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+find_package(Threads REQUIRED)
+target_link_libraries(simcore PUBLIC Threads::Threads)
+if(MSVC)
+  target_compile_options(simcore PRIVATE /W3 /permissive- /utf-8)
+  target_compile_definitions(simcore PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(simcore PRIVATE -Wall -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-misleading-indentation -Wno-reorder)
+endif()

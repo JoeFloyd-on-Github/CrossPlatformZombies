@@ -1,0 +1,44 @@
+#pragma once
+#include <unordered_map>
+#include <vector>
+#include "SimTypes.h"
+
+// Walking network built from the road polylines: nodes are where roads meet or end (OSM ways connect
+// through shared vertices; roads crossing without a shared vertex, e.g. bridges, stay unconnected),
+// edges are the road stretches between them with their geometry. Read-only after Build(), so routes can
+// be planned from the parallel update slices.
+class SimRoadGraph
+{
+public:
+    void Build(const std::vector<SimRoad>& roads);
+    void Clear();
+    bool Empty() const { return m_NodeX.empty(); }
+    size_t NodeCount() const { return m_NodeX.size(); }
+
+    // Nearest node within maxMeters of (x, y), or -1.
+    int NearestNode(double x, double y, double maxMeters) const;
+
+    // Shortest walking route between two nodes (weighted A*). On success fills `points` with the
+    // route's polyline from `from` to `to` and `lengthMeters` with its length. Gives up (returns false)
+    // if the nodes aren't connected or the search exceeds maxExpansions.
+    bool FindPath(int from, int to, std::vector<SimPoint>& points, double& lengthMeters, int maxExpansions) const;
+
+    static void Simplify(std::vector<SimPoint>& pts, double toleranceMeters);
+
+private:
+    struct Edge {
+        int To;
+        float Cost;          // Length x road-type walking penalty
+        float Length;
+        int GeomStart;       // Interior points in m_Geometry
+        int GeomCount;
+        bool Reversed;       // Walk the interior points backwards
+    };
+    static long long CellKey(double x, double y);
+
+    std::vector<double> m_NodeX, m_NodeY;
+    std::vector<int> m_AdjStart;     // CSR: edges of node n are m_Edges[m_AdjStart[n] .. m_AdjStart[n+1])
+    std::vector<Edge> m_Edges;
+    std::vector<SimPoint> m_Geometry;
+    std::unordered_map<long long, std::vector<int>> m_NodeCells;
+};

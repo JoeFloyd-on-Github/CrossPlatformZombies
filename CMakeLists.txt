@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.25)
+project(CrossPlatformZombies VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+option(CPZ_BUILD_APP "Build the Qt application (needs Qt 6.7+)" ON)
+
+add_subdirectory(src/simcore)
+add_subdirectory(src/gisdata)
+add_subdirectory(src/cli)
+enable_testing()
+add_subdirectory(tests)
+if(CPZ_BUILD_APP)
+  add_subdirectory(src/app)
+endif()

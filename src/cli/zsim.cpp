@@ -1,0 +1,204 @@
+// zsim: headless driver for simcore. Loads a world, runs it as fast as possible for a given span of
+// simulated time and prints the statistics as CSV. Replaces the MFC app's PowerShell UI automation for
+// balance runs and benchmarks.
+#include "SimulationEngine.h"
+#include "RegionFetch.h"
+#include "RegionPack.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <algorithm>
+
+static void Usage() {
+    std::fprintf(stderr,
+        "usage: zsim fetch --out PACKDIR [--lat L --lon L --radius M] [--name N] [--only osm,dem,landcover,census]\n"
+        "                  [--osm-file FILE.osm|.pbf] [--overpass URL] [--refresh]\n"
+        "         Download open GIS data into a region pack (the only command that uses the network).\n"
+        "       zsim import-csv --data DIR --out PACKDIR --lat L --lon L --radius M [--name N]\n"
+        "         Turn the MFC app's roads.csv/env.csv/buildings.csv into a pack (then e.g. fetch --only dem,census).\n"
+        "       zsim --pack PACKDIR | --data DIR | (--roads F --env F --buildings F)\n"
+        "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
+        "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
+        "            [--save FILE] [--load FILE] [--flat]\n"
+        "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
+        "  --data DIR uses DIR/roads.csv, DIR/env.csv and DIR/buildings.csv.\n");
+}
+
+static int FetchMain(int argc, char** argv, bool importCsv) {
+    gisdata::FetchOptions o;
+    std::string csvDir;
+    for (int i = 2; i < argc; ++i) {
+        auto next = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", name); std::exit(2); }
+            return argv[++i];
+        };
+        std::string a = argv[i];
+        if (a == "--out") o.packDir = next("--out");
+        else if (a == "--lat") o.lat = std::atof(next("--lat"));
+        else if (a == "--lon") o.lon = std::atof(next("--lon"));
+        else if (a == "--radius") o.radiusMeters = std::atof(next("--radius"));
+        else if (a == "--name") o.name = next("--name");
+        else if (a == "--osm-file") o.osmFile = next("--osm-file");
+        else if (a == "--overpass") o.overpassUrl = next("--overpass");
+        else if (a == "--refresh") o.refresh = true;
+        else if (a == "--data" && importCsv) csvDir = next("--data");
+        else if (a == "--only") {
+            o.sources.clear();
+            std::string list = next("--only");
+            for (size_t p = 0; p <= list.size();) {
+                size_t c = list.find(',', p); if (c == std::string::npos) c = list.size();
+                if (c > p) o.sources.insert(list.substr(p, c - p));
+                p = c + 1;
+            }
+        }
+        else { Usage(); return 2; }
+    }
+    if (o.packDir.empty() || (importCsv && csvDir.empty())) { Usage(); return 2; }
+    auto logFn = [](const std::string& m) { std::fprintf(stderr, "%s\n", m.c_str()); };
+    if (importCsv) {
+        bool ok = gisdata::ImportCsv(csvDir + "/roads.csv", csvDir + "/env.csv", csvDir + "/buildings.csv", o, logFn);
+        std::fprintf(stderr, ok ? "Imported into %s\n" : "Import failed: %s\n", o.packDir.c_str());
+        return ok ? 0 : 1;
+    }
+    bool ok = gisdata::FetchRegion(o, [](const std::string& m) { std::fprintf(stderr, "%s\n", m.c_str()); });
+    std::fprintf(stderr, ok ? "Region pack ready: %s\n" : "Region pack incomplete: %s (re-run to retry the failed sources)\n", o.packDir.c_str());
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "fetch") return FetchMain(argc, argv, false);
+    if (argc > 1 && std::string(argv[1]) == "import-csv") return FetchMain(argc, argv, true);
+
+    SimParams p;
+    std::string packDir;
+    bool centerGiven = false, radiusGiven = false;
+    double stepSeconds = 60.0, days = 1.0, reportMinutes = 60.0;
+    std::string savePath, loadPath;
+    p.StartYear = 2026; p.StartMonth = 11; p.StartDay = 16;   // A Monday: reproducible weekday schedule
+    p.CurrentTimeOfDay = 10.0;
+
+    for (int i = 1; i < argc; ++i) {
+        auto next = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", name); std::exit(2); }
+            return argv[++i];
+        };
+        std::string a = argv[i];
+        if (a == "--data") { std::string d = next("--data"); p.FileRoads = d + "/roads.csv"; p.FileEnv = d + "/env.csv"; p.FileBuildings = d + "/buildings.csv"; }
+        else if (a == "--roads") p.FileRoads = next("--roads");
+        else if (a == "--env") p.FileEnv = next("--env");
+        else if (a == "--buildings") p.FileBuildings = next("--buildings");
+        else if (a == "--pack") packDir = next("--pack");
+        else if (a == "--flat") p.UseElevation = false;
+        else if (a == "--lat") { p.CenterLat = std::atof(next("--lat")); centerGiven = true; }
+        else if (a == "--lon") { p.CenterLon = std::atof(next("--lon")); centerGiven = true; }
+        else if (a == "--radius") { p.RadiusMeters = std::atof(next("--radius")); radiusGiven = true; }
+        else if (a == "--humans") p.HumanCount = std::atoi(next("--humans"));
+        else if (a == "--zombies") p.ZombieCount = std::atoi(next("--zombies"));
+        else if (a == "--date") { if (std::sscanf(next("--date"), "%d-%d-%d", &p.StartYear, &p.StartMonth, &p.StartDay) != 3) { Usage(); return 2; } }
+        else if (a == "--hour") p.CurrentTimeOfDay = std::atof(next("--hour"));
+        else if (a == "--step") stepSeconds = std::atof(next("--step"));
+        else if (a == "--days") days = std::atof(next("--days"));
+        else if (a == "--report-minutes") reportMinutes = std::atof(next("--report-minutes"));
+        else if (a == "--save") savePath = next("--save");
+        else if (a == "--load") loadPath = next("--load");
+        else { Usage(); return a == "--help" || a == "-h" ? 0 : 2; }
+    }
+
+    if (!packDir.empty()) {
+        std::string err;
+        auto pack = gisdata::RegionPackSource::Open(packDir, &err);
+        if (!pack) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        const auto& m = pack->GetManifest();
+        if (!centerGiven) { p.CenterLat = m.centerLat; p.CenterLon = m.centerLon; }
+        if (!radiusGiven) p.RadiusMeters = m.radiusMeters;
+        p.Source = pack;
+        std::fprintf(stderr, "Region pack '%s': %.5f, %.5f, radius %.0f m\n", m.name.c_str(), m.centerLat, m.centerLon, m.radiusMeters);
+        for (const auto& s : m.sources) std::fprintf(stderr, "  %-10s %s (%s)\n", s.id.c_str(), s.name.c_str(), s.fetched.c_str());
+    }
+
+    SimulationEngine engine;
+    if (p.Source) engine.SetFeatureSource(p.Source);
+    auto t0 = std::chrono::steady_clock::now();
+    try {
+        if (!loadPath.empty()) {
+            SimArchive ar(loadPath, SimArchive::Load);
+            engine.Serialize(ar);
+        } else {
+            int lastPct = -1;
+            std::string lastMsg;
+            engine.InitializeWorld(p, [&](int pct, const std::string& msg) {
+                if (pct != lastPct || msg != lastMsg) {
+                    double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    std::fprintf(stderr, "[%3d%% %6.2f s] %s\n", pct, t, msg.c_str());
+                    lastPct = pct; lastMsg = msg;
+                }
+            });
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+    double loadSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (engine.HasElevation()) {
+        double lo = 1e9, hi = -1e9;
+        for (const auto& n : engine.GetGrid()) { lo = std::min(lo, n.Elevation); hi = std::max(hi, n.Elevation); }
+        std::fprintf(stderr, "Elevation %.0f..%.0f m\n", lo, hi);
+    }
+    std::fprintf(stderr, "World ready in %.1f s: %zu buildings, %zu roads, %zu humans, %zu zombies\n", loadSec,
+                 engine.GetBuildings().size(), engine.GetRoads().size(), engine.GetHumans().size(), engine.GetZombies().size());
+
+    engine.SetStepSeconds(stepSeconds);
+    engine.SetSpeedMultiplier(0.0);        // Unlimited
+    engine.SetAutoCombatSlowMo(false);     // No view, so no combat focus
+    engine.SetPaused(false);
+
+    auto elapsedDays = [&] {
+        const SimParams& cur = engine.GetParams();
+        return cur.TotalSimDays + (cur.CurrentTimeOfDay - p.CurrentTimeOfDay) / 24.0;
+    };
+    const double startDays = elapsedDays();
+
+    std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
+                "groups,thefts,temp_c,step_ms,steps,wall_s\n");
+    auto report = [&] {
+        auto s = engine.GetSnapshot();
+        if (!s) return;
+        const SimStats& st = s->Stats;
+        const SimParams& cur = engine.GetParams();
+        double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f\n",
+                    elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
+                    st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
+                    st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall);
+        std::fflush(stdout);
+    };
+
+    report();
+    double nextReport = reportMinutes / 1440.0;
+    while (elapsedDays() - startDays < days) {
+        if (!engine.TryRunStep()) break;
+        if (elapsedDays() - startDays >= nextReport) {
+            engine.PublishSnapshot();
+            report();
+            nextReport += reportMinutes / 1440.0;
+        }
+    }
+    if (elapsedDays() - startDays < nextReport - reportMinutes / 1440.0 + 1e-9) { /* just reported */ }
+    else { engine.PublishSnapshot(); report(); }
+
+    if (!savePath.empty()) {
+        try {
+            SimArchive ar(savePath, SimArchive::Store);
+            engine.Serialize(ar);
+            std::fprintf(stderr, "Saved %s\n", savePath.c_str());
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "error: %s\n", e.what());
+            return 1;
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,696 @@
+#include "SimulationEngine.h"
+#include "SimWorldLoader.h"
+#include <random>
+#include <thread>
+#include <algorithm>
+#include <unordered_set>
+
+// --- CORE IMPLEMENTATION ---
+
+SimulationEngine::SimulationEngine()
+    : rng(std::random_device{}())
+    , m_bIsReady(false)
+    , m_bPaused(true)
+    , m_Callback(nullptr)
+{
+}
+
+SimulationEngine::~SimulationEngine()
+{
+}
+
+void SimulationEngine::SetPaused(bool bPaused) {
+    m_bPaused = bPaused;
+    if (bPaused) {
+        PriorityLock lock(*this);
+    }
+}
+
+void SimulationEngine::InitializeGrid(const SimParams& params) 
+{
+    double worldWidth = m_Params.RadiusMeters * 2.0;
+
+    // Target 1000m, but ensure we don't exceed 4096 tiles
+    m_SimTileSize = 1000.0;
+
+    // Calculate potential count
+    int cells = (int)std::ceil(worldWidth / m_SimTileSize);
+
+    // If too many, scale up tile size
+    if (cells * cells > 4096) {
+        // Reverse calc: sqrt(4096) = 64
+        // So max 64x64 grid
+        m_SimTileSize = worldWidth / 64.0;
+        cells = 64;
+    }
+
+    m_TileCols = cells;
+    m_TileRows = cells;
+
+    m_SimTiles.clear();
+    m_SimTiles.resize(m_TileCols * m_TileRows);
+
+    // Re-init mutexes (cannot be resized easily, so clear and rebuild)
+    m_TileMutexes.clear();
+    // std::vector<std::mutex> is not movable/copyable directly in some C++ versions
+    // so we use a trick or just a fixed vector of ptrs. 
+    // Ideally, we use a deque or vector of unique_ptr, but for simplicity in MFC/VS2019+
+    // we will just construct them. 
+    // actually std::vector<std::mutex> is problematic. 
+    // Let's use a unique_ptr wrapper or just a fixed large array if stack allows, 
+    // but dynamic is better.
+    // Implementation: Since std::mutex is not movable, we CANNOT use std::vector<std::mutex> resize.
+    // We will use a vector of unique_ptr.
+    // FIX in Header (implied change to SimulationEngine.h declaration above):
+    // std::vector<std::unique_ptr<std::mutex>> m_TileMutexes;
+    m_TileMutexes.resize(m_SimTiles.size());
+    for (auto& m : m_TileMutexes) m = std::make_unique<std::mutex>();
+}
+
+
+void SimulationEngine::InitializeBuildings(const SimParams& params)
+{
+    // --- INITIALIZE INFRASTRUCTURE & BUILDING RESOURCES ---
+    std::normal_distribution<double> distFood(21.0, 5.0); // Avg 3 weeks (21 days)
+    std::uniform_real_distribution<double> distProb(0.0, 1.0);
+
+    for (size_t i = 0; i < m_Buildings.size(); ++i) {
+        m_Buildings[i].ID = (int)i;
+        double width = m_Buildings[i].geometry.empty() ? 10.0 : std::abs(m_Buildings[i].geometry[0].x - m_Buildings[i].geometry[1].x);
+        if (width < 10.0) width = 10.0;
+        m_Buildings[i].MaxHealth = 1000.0 + (width * 5.0);
+        m_Buildings[i].Health = m_Buildings[i].MaxHealth;
+        m_Buildings[i].IsDestroyed = false;
+
+        m_Buildings[i].FoodStoreDays = distFood(rng);
+        if (m_Buildings[i].FoodStoreDays < 0) m_Buildings[i].FoodStoreDays = 0;
+
+        m_Buildings[i].BottledWaterDays = distFood(rng);
+        if (m_Buildings[i].BottledWaterDays < 0) m_Buildings[i].BottledWaterDays = 0;
+
+        m_Buildings[i].GunStore = 0;
+        m_Buildings[i].AmmoStore = 0;
+
+        // Some buildings hold guns (BUILDING_GUN_CHANCE)
+        if (distProb(rng) < BUILDING_GUN_CHANCE) {
+            // Small percentage of those (e.g. 5%) have cache up to 10 guns
+            if (distProb(rng) < 0.05) {
+                m_Buildings[i].GunStore = 1 + (rng() % 10);
+                m_Buildings[i].AmmoStore = 20 + (rng() % 80);
+            }
+            else {
+                // Most have 1 gun, < 20 ammo
+                m_Buildings[i].GunStore = 1;
+                m_Buildings[i].AmmoStore = rng() % 20;
+            }
+        }
+    }
+}
+
+int SimulationEngine::GetSimTileIdx(double x, double y) {
+    if (m_SimTiles.empty()) return -1;
+
+    // Offset to 0,0
+    double offX = x + m_Params.RadiusMeters;
+    double offY = m_Params.RadiusMeters - y; // Top-down Y for grid logic usually, or just consistency
+    // Note: SimTile logic doesn't strictly care about Y direction as long as it's consistent.
+    // Using standard Cartesian (Y up) -> (Y - MinY).
+    // Let's match GridNode logic:
+    // int gy = (int)((y + m_Params.RadiusMeters) / cellSize); 
+    // This assumes Y increases.
+
+    int tx = (int)(offX / m_SimTileSize);
+    int ty = (int)((y + m_Params.RadiusMeters) / m_SimTileSize);
+
+    if (tx < 0) tx = 0;
+    if (tx >= m_TileCols) tx = m_TileCols - 1;
+    if (ty < 0) ty = 0;
+    if (ty >= m_TileRows) ty = m_TileRows - 1;
+
+    return ty * m_TileCols + tx;
+}
+
+void SimulationEngine::UpdateEntityTile(Human& h) {
+    int newTile = GetSimTileIdx(h.X, h.Y);
+    if (newTile == h.CurrentTileID) return;
+
+    // Remove from old
+    if (h.CurrentTileID != -1 && h.CurrentTileID < m_SimTiles.size()) {
+        std::lock_guard<std::mutex> lock(*m_TileMutexes[h.CurrentTileID]);
+        auto& ids = m_SimTiles[h.CurrentTileID].HumanIDs;
+        // Swap and pop for O(1) removal
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] == h.ID) {
+                ids[i] = ids.back();
+                ids.pop_back();
+                break;
+            }
+        }
+    }
+
+    // Add to new
+    if (newTile != -1 && newTile < m_SimTiles.size()) {
+        std::lock_guard<std::mutex> lock(*m_TileMutexes[newTile]);
+        m_SimTiles[newTile].HumanIDs.push_back(h.ID);
+    }
+
+    h.CurrentTileID = newTile;
+}
+
+void SimulationEngine::UpdateEntityTile(Zombie& z) {
+    int newTile = GetSimTileIdx(z.X, z.Y);
+    if (newTile == z.CurrentTileID) return;
+
+    // Remove from old
+    if (z.CurrentTileID != -1 && z.CurrentTileID < m_SimTiles.size()) {
+        std::lock_guard<std::mutex> lock(*m_TileMutexes[z.CurrentTileID]);
+        auto& ids = m_SimTiles[z.CurrentTileID].ZombieIDs;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] == z.ID) {
+                ids[i] = ids.back();
+                ids.pop_back();
+                break;
+            }
+        }
+    }
+
+    // Add to new
+    if (newTile != -1 && newTile < m_SimTiles.size()) {
+        std::lock_guard<std::mutex> lock(*m_TileMutexes[newTile]);
+        m_SimTiles[newTile].ZombieIDs.push_back(z.ID);
+    }
+
+    z.CurrentTileID = newTile;
+}
+
+// Determine which tile or tiles a building occupies.  
+void SimulationEngine::UpdateEntityTiles(SimBuilding& b)
+{
+ 
+}
+
+
+void SimulationEngine::UpdateEntityTile(SimResource& r) {
+    int newTile = GetSimTileIdx(r.X, r.Y);
+    if (newTile == r.CurrentTileID) return;
+
+    // Remove from old
+    if (r.CurrentTileID != -1 && r.CurrentTileID < m_SimTiles.size()) {
+        std::lock_guard<std::mutex> lock(*m_TileMutexes[r.CurrentTileID]);
+        auto& ids = m_SimTiles[r.CurrentTileID].SimResourceIDs;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] == r.ID) {
+                ids[i] = ids.back();
+                ids.pop_back();
+                break;
+            }
+        }
+    }
+
+    // Add to new
+    if (newTile != -1 && newTile < m_SimTiles.size()) {
+        std::lock_guard<std::mutex> lock(*m_TileMutexes[newTile]);
+        m_SimTiles[newTile].SimResourceIDs.push_back(r.ID);
+    }
+
+    r.CurrentTileID = newTile;
+}
+
+// Determine which tile or tiles a road occupies.  
+void SimulationEngine::UpdateEntityTiles(SimRoad& r)
+{
+
+}
+
+void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback onProgress) {
+    PriorityLock lock(*this);
+    m_bIsReady = false;
+    m_bPaused = true;
+    m_Params = params;
+    m_Callback = onProgress;
+
+    std::uniform_real_distribution<double> distProb(0.0, 1.0);
+
+    Humans.clear();
+    Zombies.clear();
+    WorldGrid.clear();
+    m_Roads.clear();
+    m_Buildings.clear();
+    m_Resources.clear();
+    m_AttackLog.clear();
+    m_ActiveEncounters.clear();
+    m_HistoryEncounters.clear();
+    m_Stats = SimStats();
+    m_SoundBuffer.clear();
+    m_PreviousFrameSounds.clear();
+    m_StepNumber = 0;
+    m_LastStepSeconds = 0.0;
+    m_StepLinks.clear();
+    m_RecentEvents.clear();
+    m_bCombatInFocus = false;
+    m_bSlowMoActive = false;
+    m_LastCombatInFocus = std::chrono::steady_clock::time_point();
+    m_CombatDataSignature = (size_t)-1;   // Force the panes' combat data to republish for the new world
+    if (m_Params.SimStepsPerSecond > 0) m_SpeedMultiplier = m_Params.SimStepsPerSecond;   // Dialog "Speed x" field
+
+    // Initialize Grid
+    int gridSize = (int)((m_Params.RadiusMeters * 2) / DEFAULT_GRID_RES);
+    if (gridSize < 100) gridSize = 100;
+    WorldGrid.resize(gridSize * gridSize);
+    for (int i = 0; i < WorldGrid.size(); i++) {
+        WorldGrid[i].ID = i;
+        WorldGrid[i].Terrain = FIELD;
+        WorldGrid[i].VegetationDensity = 0.2;   // Open field default; land-cover polygons overwrite it
+    }
+
+    SimFeatureSource& source = GetFeatureSource();
+    const std::string cacheKey = WorldCacheKey(source);
+    const std::string cachePath = source.CachePath();
+    if (!cachePath.empty() && LoadWorldCache(cachePath, cacheKey)) {
+        ReportProgress(50, "Loaded world cache");
+    } else {
+    ReportProgress(10, "Loading Environment...");
+    m_LandCover.clear();
+    SimWorldLoader::LoadEnvironment(source, m_Params, &WorldGrid, &m_LandCover);
+
+    ReportProgress(25, "Loading Elevation...");
+    m_HasElevation = m_Params.UseElevation && source.FillElevation(m_Params, WorldGrid);
+
+    ReportProgress(30, "Loading Roads...");
+    SimWorldLoader::LoadRoads(source, m_Params, m_Roads, WorldGrid);
+
+    ReportProgress(50, "Loading Buildings...");
+    SimWorldLoader::LoadBuildings(source, m_Params, m_Buildings, WorldGrid);
+
+    if (!cachePath.empty()) {
+        ReportProgress(55, "Saving world cache...");
+        SaveWorldCache(cachePath, cacheKey);
+    }
+    }
+
+    ReportProgress(60, "Building GIS Cache...");
+    BuildIntersectionCache();
+    m_RoadGraph.Build(m_Roads);
+
+    ReportProgress(65, "Initializing Spatial Grid...");
+    InitializeGrid(params);
+    ReportProgress(65, "Initializing Buildings...");
+    InitializeBuildings(params);
+
+
+    for (size_t i = 0; i < m_Roads.size(); ++i) {
+        m_Roads[i].ID = (int)i;
+    }
+
+    BuildSpawnRoadList();
+
+    ReportProgress(80, "Spawning Humans...");
+    InitializeWeather();      // Spawn locations depend on the calendar (weekday) and time of day
+    m_StartHour = m_Params.CurrentTimeOfDay;
+    GeneratePopulation();     // Households, homes, ages, gender, and where everyone is right now
+    ComputeSocialStats();
+    m_SocialTimer = 0.0;
+    m_LastShelterDay = -1;
+
+    ReportProgress(90, "Spawning Zombies...");
+    for (int i = 0; i < m_Params.ZombieCount; i++) {
+        Zombie z;
+        z.ID = 10000 + i;
+        z.IsActive = true;
+        z.Health = 100.0;
+        SpawnEntityOnRoad(m_Params.RadiusMeters, z.X, z.Y, z.RoadDirX, z.RoadDirY);
+        z.OriginX = z.X;
+        z.OriginY = z.Y;
+        z.MoanTimer = std::uniform_real_distribution<>(0.0, 60.0)(rng);
+        Zombies.push_back(z);
+    }
+
+    ReportProgress(95, "Spawning Random Resources...");
+    for (int i = 0; i < 50; i++) {
+        double rx, ry, dx, dy;
+        SpawnEntityOnRoad(m_Params.RadiusMeters, rx, ry, dx, dy);
+        PlaceResourceAt(rx, ry, std::uniform_int_distribution<int>(0, 2)(rng));
+    }
+
+    ReportProgress(100, "Simulation Ready");
+    m_bIsReady = true;
+    PublishSnapshot();
+}
+
+void SimulationEngine::Step(double dtSeconds) {
+    // Pause / single-step decisions are made by TryRunStep(); Step() always advances.
+    if (!m_bIsReady) return;
+
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+
+    m_StepNumber++;
+    m_LastStepSeconds = dtSeconds;
+    m_StepLinks.clear();
+
+    m_Params.CurrentTimeOfDay += (dtSeconds / SECONDS_PER_HOUR);
+    if (m_Params.CurrentTimeOfDay >= 24.0) {
+        m_Params.CurrentTimeOfDay -= 24.0;
+        m_Params.TotalSimDays += 1.0;
+    }
+    m_Stats.StepSize = dtSeconds;
+    m_Weather.Advance(m_Params.TotalSimDays, m_Params.CurrentTimeOfDay, dtSeconds);  // Read by the phases below
+
+    {
+        std::lock_guard<std::mutex> sLock(m_SoundMutex);
+        m_PreviousFrameSounds = m_SoundBuffer;
+        m_SoundBuffer.clear();
+    }
+
+    if (!m_pWorkers) {
+        unsigned int numThreads = std::thread::hardware_concurrency();
+        if (numThreads == 0) numThreads = 2;
+        m_pWorkers = std::make_unique<SimWorkerPool>(numThreads);
+    }
+    // --- MOVEMENT AND COMBAT ---
+    // At the finest step everyone moves together. Otherwise each entity gets the longest step in which it
+    // cannot meet the other kind (RunAdaptive): far from any of them, one step; within reach of detection,
+    // AWARE_STEP_SECONDS; within reach of contact, FINE_STEP_SECONDS. Accuracy no longer depends on dt.
+    m_AbandonsThisStep = 0;
+    m_ZombiesDecayedThisStep = 0;
+    if (dtSeconds <= FINE_STEP_SECONDS + 1e-9) {
+        RunPhases(dtSeconds, nullptr, nullptr, nullptr, nullptr);
+        m_Stats.HotEntities = 0; m_Stats.FineEntities = 0;
+    }
+    else {
+        RunAdaptive(dtSeconds);
+    }
+    m_Stats.Abandonments = m_AbandonsThisStep.load();   // People abandoning someone right now (not cumulative)
+    m_Stats.ZombiesDecayed += m_ZombiesDecayedThisStep.load();
+
+    auto tPost = std::chrono::steady_clock::now();
+    // --- POST-PROCESSING ---
+    // Handle death conversions here to avoid threading issues with m_Resources vector.
+    // Found by a parallel scan; converted serially (spawning and loot touch shared state).
+    m_CombatScan.resize(m_pWorkers->Size());
+    for (auto& v : m_CombatScan) v.clear();
+    ParallelFor((int)Humans.size(), [&](int begin, int end, unsigned slice) {
+        for (int i = begin; i < end; ++i) if (Humans[i].IsActive && Humans[i].IsInfected) m_CombatScan[slice].push_back(i);
+    });
+    std::vector<int> dying;
+    for (const auto& v : m_CombatScan) dying.insert(dying.end(), v.begin(), v.end());
+    for (int di : dying) {
+        Human& h = Humans[di];
+        {
+            h.IsActive = false;
+
+            // DROP LOOT
+            DropLoot(h);
+
+            // Spawn Zombie
+            SpawnZombieAt(h.X, h.Y);
+
+            AttackEvent ae;
+            ae.HumanID = h.ID;
+            ae.ZombieID = -1;
+            ae.X = h.X; ae.Y = h.Y;
+            ae.HumanSurvived = false;
+            ae.Description = "Succumbed to elements or infection";
+            m_AttackLog.push_back(ae);
+
+            m_Stats.HumansInfected++;
+        }
+    }
+
+    UpdateBuildings(dtSeconds);
+    auto tSocial = std::chrono::steady_clock::now();
+    RunSocialUpdate(dtSeconds);   // Groups, allegiance, night shelters, sharing, betrayal
+    auto tFocus = std::chrono::steady_clock::now();
+
+    m_bCombatInFocus = DetectCombatInFocus();
+    auto tEnd = std::chrono::steady_clock::now();
+    m_Phase.Post += std::chrono::duration<double, std::milli>(tSocial - tPost).count() + std::chrono::duration<double, std::milli>(tEnd - tFocus).count();
+    m_Phase.Social += std::chrono::duration<double, std::milli>(tFocus - tSocial).count();
+}
+
+void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* humans, const std::vector<int>* zombies,
+                                 const std::vector<int>* visH, const std::vector<int>* visZ) {
+    const unsigned int numSlices = m_pWorkers->Size();
+    // Splits [0, count) of the current list into slices and runs them on the persistent pool.
+    // Splits the list across only as many threads as it needs: the adaptive ticks update a few dozen
+    // entities at a time, and waking the whole pool for those would cost more than the work.
+    auto runSlices = [&](int count, void (SimulationEngine::* update)(int, int, double, int)) {
+        if (count <= 0) return;
+        const unsigned slices = (std::min)(numSlices, (unsigned)(std::max)(1, count / PARALLEL_MIN_ITEMS_PER_SLICE));
+        if (slices <= 1) { (this->*update)(0, count, dtSeconds, 0); return; }
+        const int chunk = count / (int)slices;
+        m_pWorkers->Run(slices, [&](unsigned i) {
+            int start = (int)i * chunk;
+            int end = (i == slices - 1) ? count : (start + chunk);
+            if (start < end) (this->*update)(start, end, dtSeconds, (int)i);
+        });
+    };
+
+    // Spatial grids give each phase cheap "who is near me" queries; each is rebuilt right before the
+    // phase that reads it, from positions that don't change during that phase.
+    using clock = std::chrono::steady_clock;
+    auto ms = [](clock::time_point a, clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const auto t0 = clock::now();
+    // Start-of-tick positions for the swept bite test (entities not updated this tick stay put).
+    ParallelFor(visH ? (int)visH->size() : (int)Humans.size(), [&](int b, int e, unsigned) {
+        for (int k = b; k < e; ++k) { Human& h = Humans[visH ? (*visH)[k] : k]; h.PrevX = h.X; h.PrevY = h.Y; }
+    });
+    ParallelFor(visZ ? (int)visZ->size() : (int)Zombies.size(), [&](int b, int e, unsigned) {
+        for (int k = b; k < e; ++k) { Zombie& z = Zombies[visZ ? (*visZ)[k] : k]; z.PrevX = z.X; z.PrevY = z.Y; }
+    });
+    RebuildZombieGrid(visZ);
+    RebuildHumanGrid(visH);         // Start-of-phase positions, paired with the briefs below
+    BuildHumanBriefs(visH);
+    const auto t1 = clock::now();
+    m_pHumanList = humans;
+    runSlices(humans ? (int)humans->size() : (int)Humans.size(), &SimulationEngine::UpdateHumanSlice);
+    const auto t2 = clock::now();
+
+    RebuildHumanGrid(visH);
+    const auto t3 = clock::now();
+    m_pZombieList = zombies;
+    runSlices(zombies ? (int)zombies->size() : (int)Zombies.size(), &SimulationEngine::UpdateZombieSlice);
+    m_pHumanList = nullptr; m_pZombieList = nullptr;
+    const auto t4 = clock::now();
+
+    RebuildZombieGrid(visZ);
+    ResolveCombat(dtSeconds, humans);
+    const auto t5 = clock::now();
+    m_Phase.Grids += ms(t0, t1) + ms(t2, t3);
+    m_Phase.Humans += ms(t1, t2);
+    m_Phase.Zombies += ms(t3, t4);
+    m_Phase.Combat += ms(t4, t5);
+}
+
+// Adaptive per-entity time steps. The worst case is a human and a zombie running straight at each other
+// at top speed (closing speed V), so an entity whose nearest opposite is d metres away cannot get within
+// range R of it for (d - R) / V seconds. Each entity is stepped at the longest level that respects that:
+//   - far:   can't reach detection range during the whole step -> one step of dt;
+//   - then, in sync intervals of <= SYNC_INTERVAL_SECONDS, the rest are re-levelled from exact distances:
+//     coarse (no detection possible this interval) one step; aware (detection possible) AWARE_STEP_SECONDS;
+//     fine (contact possible) FINE_STEP_SECONDS.
+// Neighbour queries in a tick see the entities on that tick's levels; anyone left out is provably out of
+// detection range of the other kind (same-kind neighbours on other levels can be missed).
+void SimulationEngine::RunAdaptive(double dt) {
+    const SimConfig& c = m_Params.Config;
+    const double V = (c.HumanSpeedMPS + c.ZombieSpeedMPS) * ADAPTIVE_SPEED_MARGIN;
+    const double Rdet = (std::max)(c.ZombieDetect_Open, (std::max)(c.HumanDetect_Open_Day, c.HumanDetect_Open_Night));
+    const double Rcon = (std::max)(c.GunKillRange, 1.0) + 1.0;
+    const double R = m_Params.RadiusMeters;
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // 1. Whole-step near/far test from distance fields (linear cost, conservative).
+    m_FieldZ.Reset(-R, -R, R, R, ADAPTIVE_FIELD_CELL_METERS);
+    m_FieldH.Reset(-R, -R, R, R, ADAPTIVE_FIELD_CELL_METERS);
+    for (const Zombie& z : Zombies) if (z.IsActive) m_FieldZ.Seed(z.X, z.Y);
+    for (const Human& h : Humans) if (h.IsActive) m_FieldH.Seed(h.X, h.Y);
+    m_FieldZ.Propagate();
+    m_FieldH.Propagate();
+    std::vector<char> hNear(Humans.size(), 0), zNear(Zombies.size(), 0);
+    ParallelFor((int)Humans.size(), [&](int b, int e, unsigned) {
+        for (int i = b; i < e; ++i) {
+            const Human& h = Humans[i];
+            if (h.IsActive) hNear[i] = (m_FieldZ.LowerBound(h.X, h.Y) - V * dt <= Rdet) ? 1 : 2;
+        }
+    });
+    ParallelFor((int)Zombies.size(), [&](int b, int e, unsigned) {
+        for (int i = b; i < e; ++i) {
+            const Zombie& z = Zombies[i];
+            if (z.IsActive) zNear[i] = (m_FieldH.LowerBound(z.X, z.Y) - V * dt <= Rdet) ? 1 : 2;
+        }
+    });
+    std::vector<int> farH, nearH, farZ, nearZ;
+    for (int i = 0; i < (int)hNear.size(); ++i) if (hNear[i]) (hNear[i] == 1 ? nearH : farH).push_back(i);
+    for (int i = 0; i < (int)zNear.size(); ++i) if (zNear[i]) (zNear[i] == 1 ? nearZ : farZ).push_back(i);
+
+    // Runs one tick; zombies created during it (bitten humans) join the given lists.
+    auto tick = [&](double tdt, const std::vector<int>& uH, const std::vector<int>& uZ, const std::vector<int>& vH, const std::vector<int>& vZ,
+                    std::initializer_list<std::vector<int>*> newZombieLists) {
+        if (uH.empty() && uZ.empty()) return;
+        const size_t before = Zombies.size();
+        RunPhases(tdt, &uH, &uZ, &vH, &vZ);
+        for (size_t z = before; z < Zombies.size(); ++z)
+            for (std::vector<int>* l : newZombieLists) l->push_back((int)z);
+    };
+    tick(dt, farH, farZ, farH, farZ, { &nearZ });
+
+    // 2. Sync intervals for the near set.
+    long peakAware = 0, peakFine = 0;
+    const int intervals = (std::max)(1, (int)std::ceil(dt / SYNC_INTERVAL_SECONDS - 1e-9));
+    const double S = dt / intervals;
+    const int awareTicks = (std::max)(1, (int)std::ceil(S / AWARE_STEP_SECONDS - 1e-9));
+    const double awareDt = S / awareTicks;
+    const int fineTicks = (std::max)(1, (int)std::ceil(awareDt / FINE_STEP_SECONDS - 1e-9));   // Per aware tick
+    const double fineDt = awareDt / fineTicks;
+    std::vector<double> dH, dZ, dZExposed;
+    std::vector<char> sheltered;
+    std::vector<int> coarseH, awareH, fineH, coarseZ, awareZ, fineZ, visH, visZ, visFineH, visFineZ;
+    for (int m = 0; m < intervals && (!nearH.empty() || !nearZ.empty()); ++m) {
+        nearH.erase(std::remove_if(nearH.begin(), nearH.end(), [&](int i) { return !Humans[i].IsActive; }), nearH.end());
+        nearZ.erase(std::remove_if(nearZ.begin(), nearZ.end(), [&](int i) { return !Zombies[i].IsActive; }), nearZ.end());
+
+        // Exact distance to the nearest opposite within this interval's reach.
+        const double reach = Rdet + V * S;
+        RebuildZombieGrid(&nearZ);
+        RebuildHumanGrid(&nearH);
+        dH.assign(nearH.size(), inf);
+        dZ.assign(nearZ.size(), inf);
+        dZExposed.assign(nearZ.size(), inf);
+        // People staying inside a standing building can't be bitten (walls) and shoot at a fixed rate, so they
+        // never need the fine level; zombies need it only near someone exposed. Buildings only fall at the end
+        // of a step, so this holds for the interval unless someone walks out. Buildings only fall at the
+        // end of a step, so this holds for the whole interval unless someone walks out.
+        sheltered.assign(Humans.size(), 0);
+        ParallelFor((int)nearH.size(), [&](int b, int e, unsigned) {
+            for (int k = b; k < e; ++k) {
+                const Human& h = Humans[nearH[k]];
+                sheltered[nearH[k]] = (h.State == STATE_HOME_STAY && IntactBuildingAt(h.X, h.Y) >= 0) ? 1 : 0;   // Staying in, not passing through
+                double best = inf;
+                m_ZombieGrid.ForEachNear(h.X, h.Y, reach, [&](int zi) { best = (std::min)(best, std::hypot(Zombies[zi].X - h.X, Zombies[zi].Y - h.Y)); });
+                dH[k] = best;
+            }
+        });
+        ParallelFor((int)nearZ.size(), [&](int b, int e, unsigned) {
+            for (int k = b; k < e; ++k) {
+                const Zombie& z = Zombies[nearZ[k]];
+                double best = inf, bestExposed = inf;
+                m_HumanGrid.ForEachNear(z.X, z.Y, reach, [&](int hi) {
+                    const double d = std::hypot(Humans[hi].X - z.X, Humans[hi].Y - z.Y);
+                    best = (std::min)(best, d);
+                    if (!sheltered[hi]) bestExposed = (std::min)(bestExposed, d);
+                });
+                dZ[k] = best;
+                dZExposed[k] = bestExposed;
+            }
+        });
+        coarseH.clear(); awareH.clear(); fineH.clear(); coarseZ.clear(); awareZ.clear(); fineZ.clear();
+        // d - V*S: the nearest the two could get during the interval.
+        for (size_t k = 0; k < nearH.size(); ++k) {
+            const double closest = dH[k] - V * S;
+            const int i = nearH[k];
+            // Sheltered people can't be bitten and shoot at a fixed rate, so they don't need the fine level. They
+            // still need the aware level: they bolt from zombies at the walls (on the coarse 10 s level that
+            // carried them 40 m into the besiegers and roughly 30x'd the outbreak).
+            (closest <= Rcon && !sheltered[i] ? fineH : closest <= Rdet ? awareH : coarseH).push_back(i);
+        }
+        for (size_t k = 0; k < nearZ.size(); ++k) {
+            const int i = nearZ[k];
+            (dZExposed[k] - V * S <= Rcon ? fineZ : dZ[k] - V * S <= Rdet ? awareZ : coarseZ).push_back(i);
+        }
+        peakAware = (std::max)(peakAware, (long)(awareH.size() + awareZ.size()));
+        peakFine = (std::max)(peakFine, (long)(fineH.size() + fineZ.size()));
+
+        tick(S, coarseH, coarseZ, nearH, nearZ, { &nearZ });
+        visH = fineH; visH.insert(visH.end(), awareH.begin(), awareH.end());
+        visZ = fineZ; visZ.insert(visZ.end(), awareZ.begin(), awareZ.end());
+        // Fine ticks only need the aware entities that could see a fine one of the other kind; the rest
+        // (usually most of them, spread over the map) would just make every fine tick re-read them.
+        visFineH = fineH; visFineZ = fineZ;
+        if (!fineH.empty() || !fineZ.empty()) {
+            const double seeReach = Rdet + V * S;
+            m_TmpGridH.Reset(seeReach); for (int i : fineH) m_TmpGridH.Insert(i, Humans[i].X, Humans[i].Y); m_TmpGridH.Finalize();
+            m_TmpGridZ.Reset(seeReach); for (int i : fineZ) m_TmpGridZ.Insert(i, Zombies[i].X, Zombies[i].Y); m_TmpGridZ.Finalize();
+            for (int i : awareH) {
+                bool seen = false;
+                m_TmpGridZ.ForEachNear(Humans[i].X, Humans[i].Y, seeReach, [&](int zi) { if (!seen && std::hypot(Zombies[zi].X - Humans[i].X, Zombies[zi].Y - Humans[i].Y) <= seeReach) seen = true; });
+                if (seen) visFineH.push_back(i);
+            }
+            for (int i : awareZ) {
+                bool seen = false;
+                m_TmpGridH.ForEachNear(Zombies[i].X, Zombies[i].Y, seeReach, [&](int hi) { if (!seen && std::hypot(Humans[hi].X - Zombies[i].X, Humans[hi].Y - Zombies[i].Y) <= seeReach) seen = true; });
+                if (seen) visFineZ.push_back(i);
+            }
+        }
+        for (int a = 0; a < awareTicks; ++a) {
+            for (int f = 0; f < fineTicks; ++f) tick(fineDt, fineH, fineZ, visFineH, visFineZ, { &fineZ, &visFineZ, &visZ, &nearZ });
+            tick(awareDt, awareH, awareZ, visH, visZ, { &fineZ, &visFineZ, &visZ, &nearZ });
+        }
+    }
+    m_Stats.HotEntities = peakAware;
+    m_Stats.FineEntities = peakFine;
+}
+
+// Keeps a position inside the square world [-Radius, Radius]. When a direction is supplied,
+// the component pointing out of the world is reflected so the entity turns back.
+void SimulationEngine::InitializeWeather() {
+    m_Weather.Initialize(m_Params.CenterLat, m_Params.CenterLon, m_Params.StartYear, m_Params.StartMonth, m_Params.StartDay,
+                         (unsigned)rng());
+    // Catch up to the current sim time (e.g. after loading a saved world).
+    m_Weather.Advance(m_Params.TotalSimDays, m_Params.CurrentTimeOfDay, 0.0);
+}
+
+void SimulationEngine::ClampToWorld(double& x, double& y, double* pDirX, double* pDirY) const {
+    const double r = m_Params.RadiusMeters;
+    if (x < -r) { x = -r; if (pDirX && *pDirX < 0) *pDirX = -*pDirX; }
+    else if (x > r) { x = r; if (pDirX && *pDirX > 0) *pDirX = -*pDirX; }
+    if (y < -r) { y = -r; if (pDirY && *pDirY < 0) *pDirY = -*pDirY; }
+    else if (y > r) { y = r; if (pDirY && *pDirY > 0) *pDirY = -*pDirY; }
+}
+
+void SimulationEngine::ReportProgress(int percent, const std::string& msg) {
+    if (m_Callback) m_Callback(percent, msg);
+}
+
+void SimulationEngine::PlaceResourceAt(double x, double y, int type) {
+    // Note: Called from main thread or initialization, safe to use lock if needed,
+    // but here we are usually inside a larger lock in Step().
+    PriorityLock lock(*this);  // Also called from the UI thread (context menu)
+    SimResource res;
+    res.ID = (int)m_Resources.size() + 200000;
+    res.X = x;
+    res.Y = y;
+    res.Type = (ResourceType)type;
+    res.IsActive = true;
+    if (res.Type == RES_GUN) {
+        res.Amount = 50.0; // Default ammo in dropped gun
+    }
+    else {
+        res.Amount = 5.0; // Default days
+    }
+    m_Resources.push_back(res);
+}
+
+void SimulationEngine::DropLoot(const Human& h) {
+    // Drop Gun
+    if (h.NumGuns > 0) {
+        PlaceResourceAt(h.X, h.Y, RES_GUN);
+        if (!m_Resources.empty()) m_Resources.back().Amount = (double)h.AmmoCount;
+    }
+
+    // Drop Food
+    if (h.FoodDays > 0.1) {
+        PlaceResourceAt(h.X, h.Y, RES_FOOD);
+        if (!m_Resources.empty()) m_Resources.back().Amount = h.FoodDays;
+    }
+
+    // Drop Water
+    if (h.WaterDays > 0.1) {
+        PlaceResourceAt(h.X, h.Y, RES_WATER);
+        if (!m_Resources.empty()) m_Resources.back().Amount = h.WaterDays;
+    }
+}
+
+SimFeatureSource& SimulationEngine::GetFeatureSource() {
+    if (!m_Params.Source)
+        m_Params.Source = std::make_shared<SimCsvFeatureSource>(m_Params.FileRoads, m_Params.FileEnv, m_Params.FileBuildings);
+    return *m_Params.Source;
+}

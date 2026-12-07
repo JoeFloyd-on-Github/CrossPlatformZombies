@@ -1,0 +1,766 @@
+#include "SimulationEngine.h"
+#include <algorithm>
+#include <iostream>
+
+// --- SPAWNING & INTERACTION IMPLEMENTATIONS ---
+
+void SimulationEngine::SpawnHumanAt(double x, double y) {
+    PriorityLock lock(*this);
+    Human h;
+    h.ID = (int)Humans.size(); // Must equal the index: combat encounters look humans up by ID
+    h.IsActive = true;
+    h.X = x;
+    h.Y = y;
+    h.State = STATE_ROAMING;
+    h.FoodDays = 3.0; // Default small amount
+    h.WaterDays = 3.0;
+    Humans.push_back(h);
+}
+
+void SimulationEngine::SpawnZombieAt(double x, double y) {
+    PriorityLock lock(*this);
+    Zombie z;
+    z.ID = (int)Zombies.size() + 50000; // Offset ID
+    z.IsActive = true;
+    z.X = x;
+    z.Y = y;
+    z.OriginX = x;
+    z.OriginY = y;
+    z.Health = 100.0;
+    Zombies.push_back(z);
+}
+
+void SimulationEngine::RemoveNearestEntity(double x, double y, double radiusMeters, bool removeHuman) {
+    PriorityLock lock(*this);
+
+    // Previously both the nearest human AND the nearest zombie were removed, whichever menu item was used.
+    if (removeHuman) {
+        int bestH = -1;
+        double minDH = radiusMeters;
+        for (int i = 0; i < (int)Humans.size(); ++i) {
+            if (!Humans[i].IsActive) continue;
+            double d = GetDistance(x, y, Humans[i].X, Humans[i].Y);
+            if (d < minDH) { minDH = d; bestH = i; }
+        }
+        if (bestH != -1) Humans[bestH].IsActive = false;
+    }
+    else {
+        int bestZ = -1;
+        double minDZ = radiusMeters;
+        for (int i = 0; i < (int)Zombies.size(); ++i) {
+            if (!Zombies[i].IsActive) continue;
+            double d = GetDistance(x, y, Zombies[i].X, Zombies[i].Y);
+            if (d < minDZ) { minDZ = d; bestZ = i; }
+        }
+        if (bestZ != -1) Zombies[bestZ].IsActive = false;
+    }
+}
+
+
+// --- EXISTING UPDATE SLICES ---
+
+void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset) {
+    static thread_local std::mt19937 t_rng(static_cast<unsigned int>(std::hash<std::thread::id>{}(std::this_thread::get_id()) + seedOffset));
+    const double dtDays = dtSeconds / SECONDS_PER_DAY;
+
+    for (int k = startIdx; k < endIdx; k++) {
+        const int i = m_pHumanList ? (*m_pHumanList)[k] : k;
+        Human& h = Humans[i];
+        if (!h.IsActive || h.IsInfected) continue;
+
+        // --- CONSUMPTION & SURVIVAL ---
+        // Food
+        if (h.FoodDays > 0) {
+            h.FoodDays -= dtDays;
+            if (h.FoodDays < 0) h.FoodDays = 0;
+            h.TimeWithoutFood = 0;
+        }
+        else {
+            h.TimeWithoutFood += dtDays;
+            if (h.TimeWithoutFood >= DEATH_DAYS_NO_FOOD) {
+                h.IsInfected = true; // Flag for death in main loop
+                continue;
+            }
+        }
+
+        // Water
+        if (h.WaterDays > 0) {
+            h.WaterDays -= dtDays;
+            if (h.WaterDays < 0) h.WaterDays = 0;
+            h.TimeWithoutWater = 0;
+        }
+        else {
+            h.TimeWithoutWater += dtDays;
+            if (h.TimeWithoutWater >= DEATH_DAYS_NO_WATER) {
+                h.IsInfected = true; // Flag for death in main loop
+                continue;
+            }
+        }
+
+        h.History.push_front({ h.X, h.Y });
+        if (h.History.size() > 100) h.History.pop_back();
+
+        int currentGridIdx = GetGridIdx(h.X, h.Y);
+        double currentSpeed = GetTerrainSpeed(currentGridIdx, false) * dtSeconds * HumanSpeedFactor(h); // metres this step (age/injury)
+        double detectRange = GetDetectionRange(false, currentGridIdx);
+
+        // --- RESOURCE SCAVENGING FROM BUILDINGS ---
+        if (currentGridIdx != -1) {
+            const GridNode& n = WorldGrid[currentGridIdx];
+            if (n.BuildingRefID != -1 && !m_Buildings[n.BuildingRefID].IsDestroyed) {
+                SimBuilding& b = m_Buildings[n.BuildingRefID];
+                // Several slices can scavenge the same building in one step; serialize access to its stores.
+                std::lock_guard<std::mutex> bLock(m_BuildingLocks[(size_t)n.BuildingRefID % BUILDING_LOCK_STRIPES]);
+
+                // SCAVENGE FOOD
+                if (h.FoodDays < MAX_CARRY_FOOD_DAYS && b.FoodStoreDays > 0) {
+                    double needed = MAX_CARRY_FOOD_DAYS - h.FoodDays;
+                    double take = (std::min)(needed, b.FoodStoreDays);
+                    h.FoodDays += take;
+                    b.FoodStoreDays -= take;
+                }
+
+                // SCAVENGE WATER
+                double waterNeeded = MAX_CARRY_WATER_DAYS - h.WaterDays;
+                if (waterNeeded > 0) {
+                    if (m_Params.TotalSimDays < WATER_PRESSURE_FAIL_DAY) {
+                        // Unlimited Water in buildings
+                        h.WaterDays = MAX_CARRY_WATER_DAYS;
+                    }
+                    else {
+                        // Bottled Water Only
+                        if (b.BottledWaterDays > 0) {
+                            double take = (std::min)(waterNeeded, b.BottledWaterDays);
+                            h.WaterDays += take;
+                            b.BottledWaterDays -= take;
+                        }
+                    }
+                }
+
+                // SCAVENGE GUNS
+                if (h.NumGuns < MAX_CARRY_GUNS && b.GunStore > 0) {
+                    h.NumGuns++;
+                    // Removed legacy bool assignment
+                    b.GunStore--;
+                }
+
+                // SCAVENGE AMMO
+                if (h.AmmoCount < MAX_CARRY_AMMO && b.AmmoStore > 0) {
+                    int needed = MAX_CARRY_AMMO - h.AmmoCount;
+                    int take = (std::min)(needed, b.AmmoStore);
+                    h.AmmoCount += take;
+                    b.AmmoStore -= take;
+                }
+            }
+        }
+
+        // --- AI: NOTICE ZOMBIES, THEN FLEE (unarmed) OR HOLD AND FIGHT (armed) ---
+        // Zombies inside detection range. m_ZombieGrid was built before this phase and zombies don't
+        // move during it, so parallel slices can read it safely.
+        double awayX = 0.0, awayY = 0.0;
+        double nearestSeen = 1e300;
+        int seen = 0;
+        m_ZombieGrid.ForEachNear(h.X, h.Y, detectRange, [&](int zi) {
+            const Zombie& z = Zombies[zi];
+            if (!z.IsActive) return;
+            double dx = h.X - z.X, dy = h.Y - z.Y, d = std::hypot(dx, dy);
+            if (d > detectRange) return;
+            ++seen;
+            if (d < nearestSeen) nearestSeen = d;
+            if (d > 1e-6) {
+                double w = 1.0 / (std::max)(d, 1.0);   // Nearer zombies push harder
+                awayX += dx / d * w; awayY += dy / d * w;
+            }
+        });
+
+        // People sheltering in a standing building only react to a zombie at the door, and stay inside.
+        const bool insideIntact = IntactBuildingAt(h.X, h.Y) >= 0;
+        const bool sheltered = insideIntact && (h.State == STATE_HOME_STAY || h.State == STATE_COMBAT ||
+                                                h.Goal == GOAL_AT_HOME || h.Goal == GOAL_WAIT);
+        if (sheltered && nearestSeen > SHELTER_ALERT_METERS) { seen = 0; awayX = awayY = 0.0; nearestSeen = 1e300; }
+
+        // Humans aren't always watching: an unalerted human notices zombies in range at a per-second rate,
+        // so at night (25 m detection) a zombie can get close before it's seen. Alert humans keep tracking.
+        const bool alreadyAlert = h.RefugeTimer > 0.0;
+        bool noticed = false;
+        if (seen > 0) {
+            std::uniform_real_distribution<double> roll(0.0, 1.0);
+            noticed = alreadyAlert || roll(t_rng) < 1.0 - std::exp(-HUMAN_NOTICE_RATE_PER_SECOND * dtSeconds);
+        }
+        if (noticed) h.RefugeTimer = HUMAN_ALERT_SECONDS;
+        else if (h.RefugeTimer > 0.0) h.RefugeTimer = (std::max)(0.0, h.RefugeTimer - dtSeconds);
+        h.IsPanicked = h.RefugeTimer > 0.0;
+
+        // --- FATIGUE ---
+        // Energy is spent per metre moved, scaled by terrain effort (road 1x ... water max) and by running.
+        // Calm humans stop to rest when low and get going again once mostly recovered.
+        if (h.RoadSearchCooldown > 0.0) h.RoadSearchCooldown -= dtSeconds;
+        double effortMeters = 0.0;          // metres x terrain effort travelled this step
+        double energyMultiplier = 1.0;      // FLEE_ENERGY_MULTIPLIER while running
+        const bool armed = (h.NumGuns > 0 && h.AmmoCount > 0);
+        bool resting = (h.State == STATE_RESTING);
+        if (resting && h.Energy >= REST_END_ENERGY) resting = false;
+        if (!resting && h.Energy < REST_START_ENERGY) resting = true;
+
+        // --- PROTECTION ---
+        // When danger is about, look for someone nearby to look after: vulnerable family members (children,
+        // the elderly, exhausted or injured), children for women, women for men; group members too, if loyal
+        // enough to that group. Disloyal members abandon them instead. Read from the start-of-step briefs.
+        int protectee = -1;
+        double protecteeDist = 1e300;
+        float protecteeSpeed = 1.0f;
+        if (h.IsPanicked || noticed) {
+            bool abandoned = false;
+            m_HumanGrid.ForEachNear(h.X, h.Y, PROTECT_RADIUS_METERS, [&](int j) {
+                if (j == i) return;
+                const HumanBrief& o = m_Brief[j];
+                if (!(o.Flags & HB_ACTIVE)) return;
+                const double d = std::hypot(o.X - h.X, o.Y - h.Y);
+                if (d > PROTECT_RADIUS_METERS) return;
+                const bool needsMe = (o.Flags & HB_VULNERABLE) || (h.Sex == GENDER_MALE && (o.Flags & HB_FEMALE)) ||
+                    (h.Sex == GENDER_FEMALE && (o.Flags & HB_CHILD));
+                if (!needsMe) return;
+                if (o.FamilyID != h.FamilyID || h.FamilyID < 0) {
+                    double myAllegiance = 0.0;
+                    for (int g = 0; g < h.NumGroups; ++g) if (h.Groups[g].GroupID == o.TopGroup && o.TopGroup >= 0) myAllegiance = h.Groups[g].Allegiance;
+                    if (myAllegiance <= 0.0) return;                                  // Stranger
+                    if (myAllegiance < PROTECT_MIN_ALLEGIANCE) { abandoned = true; return; }
+                }
+                if (d < protecteeDist) { protecteeDist = d; protectee = j; protecteeSpeed = o.SpeedFactor; }
+            });
+            if (abandoned && protectee < 0) ++m_AbandonsThisStep;
+        }
+
+        const double gunRange = m_Params.Config.GunKillRange;
+        const bool fight = noticed && armed &&
+            (nearestSeen <= gunRange || (protectee >= 0 && nearestSeen <= gunRange * 2.0));
+        if (fight) {
+            // Cornered, or standing between a zombie and someone to protect: stand and fight
+            // (ResolveCombat only lets humans in STATE_COMBAT shoot).
+            h.State = STATE_COMBAT;
+        }
+        else if (h.IsPanicked && sheltered) {
+            // Safer behind walls than outside: stay put (armed people above shoot from inside).
+            h.State = STATE_HOME_STAY;
+        }
+        else if (h.IsPanicked) {
+            // Armed or not, people avoid a fight they can run from; zombies seen at a distance mean flee
+            // (even from rest). Flee directly away from the zombies in sight, or keep running the same way.
+            h.State = STATE_FLEEING;
+            h.HasRoadTarget = false;   // Recomputed from wherever the flight ends
+            double len = std::hypot(awayX, awayY);
+            if (seen > 0 && len > 1e-9) { h.MoveDirX = awayX / len; h.MoveDirY = awayY / len; }
+            // Tired people can't sprint: speed falls from full toward walking pace as energy runs out.
+            const double sprint = currentSpeed, walk = currentSpeed * HUMAN_WALK_FRACTION;
+            const double fresh = (std::min)(1.0, (std::max)(0.0, h.Energy / EXHAUSTED_FLEE_ENERGY));
+            double dist = walk + (sprint - walk) * fresh;
+            if (protectee >= 0) {
+                // Stay with the person being protected: their pace, and close the gap first.
+                const double mine = (std::max)(0.05, HumanSpeedFactor(h));
+                dist = (std::min)(dist, sprint / mine * protecteeSpeed);
+                const HumanBrief& o = m_Brief[protectee];
+                if (protecteeDist > 10.0) {
+                    double tx = (o.X - h.X) / protecteeDist, ty = (o.Y - h.Y) / protecteeDist;
+                    double bx = h.MoveDirX + 2.0 * tx, by = h.MoveDirY + 2.0 * ty, bl = std::hypot(bx, by);
+                    if (bl > 1e-9) { h.MoveDirX = bx / bl; h.MoveDirY = by / bl; }
+                }
+            }
+            const double effortStart = GetTerrainEffort(currentGridIdx);
+            h.X += h.MoveDirX * dist;
+            h.Y += h.MoveDirY * dist;
+            ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
+            effortMeters = dist * 0.5 * (effortStart + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+            energyMultiplier = FLEE_ENERGY_MULTIPLIER;
+        }
+        else if (resting && h.Goal != GOAL_AT_HOME && h.Goal != GOAL_WAIT) {
+            h.State = STATE_RESTING;
+            h.Energy = (std::min)(1.0, h.Energy + REST_RECOVERY_PER_HOUR * dtSeconds / SECONDS_PER_HOUR);
+        }
+        else {
+            effortMeters = PursueGoal(h, i, currentSpeed, dtSeconds, t_rng);
+            energyMultiplier = 1.0;
+        }
+
+        if (effortMeters > 0.0) {
+            h.Energy -= effortMeters * ENERGY_PER_ROAD_METER * energyMultiplier / (std::max)(0.1, h.EnergyCapacity);
+            if (h.Energy < 0.0) h.Energy = 0.0;
+        }
+    }
+}
+
+// Calm behaviour, driven by the human's goal. Reads other humans only through m_Brief (start of step).
+// Returns effort-weighted metres moved. `fullSpeed` is this step's flat-out distance (terrain/age/injury).
+double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double dtSeconds, std::mt19937& rng) {
+    const double walk = fullSpeed * GOAL_WALK_FRACTION;
+    auto setGoal = [&h](int goal, int who) {
+        if (h.Goal != goal || h.GoalHumanID != who) { h.GoalBestDist = 1e18; h.GoalStuckSeconds = 0.0; h.CrossCountrySeconds = 0.0; }
+        h.Goal = goal; h.GoalHumanID = who;
+    };
+    // Base: group shelter if assigned, otherwise home.
+    const int baseIdx = (h.ShelterBuildingID >= 0) ? h.ShelterBuildingID : h.HomeBuildingID;
+    double baseX = h.HomeX, baseY = h.HomeY;
+    if (baseIdx >= 0 && baseIdx < (int)m_Buildings.size()) { baseX = m_Buildings[baseIdx].CenterX; baseY = m_Buildings[baseIdx].CenterY; }
+    const double toBase = std::hypot(baseX - h.X, baseY - h.Y);
+    auto stayInside = [&]() {
+        h.State = STATE_HOME_STAY;
+        h.Energy = (std::min)(1.0, h.Energy + REST_RECOVERY_PER_HOUR * dtSeconds / SECONDS_PER_HOUR);
+        return 0.0;
+    };
+    auto walkTo = [&](double gx, double gy, double speed) {
+        h.State = STATE_ROAMING;
+        return MoveTowardGoal(h, gx, gy, speed, dtSeconds, rng);
+    };
+    // What a person knows about where others are: everything while phones work, afterwards only what they can see.
+    const bool comms = CommsUp();
+    const double sight = IsNight() ? SIGHT_RANGE_NIGHT_METERS : SIGHT_RANGE_DAY_METERS;
+    // A leader of one of this person's groups (not themselves) within `range` whose goal passes `want`, or -1.
+    auto nearbyLeader = [&](double range, auto want) {
+        for (int s = 0; s < h.NumGroups; ++s) {
+            const int gid = h.Groups[s].GroupID;
+            if (gid < 0 || gid >= (int)m_Groups.size() || !m_Groups[gid].Active) continue;
+            const int L = m_Groups[gid].LeaderID;
+            if (L < 0 || L == self || L >= (int)m_Brief.size() || !(m_Brief[L].Flags & HB_ACTIVE)) continue;
+            const HumanBrief& o = m_Brief[L];
+            if (std::hypot(o.X - h.X, o.Y - h.Y) <= range && want(L, o)) return L;
+        }
+        return -1;
+    };
+
+    switch (h.Goal) {
+    case GOAL_WAIT: {
+        // A young child waiting to be collected: follow the family member who reaches them.
+        int rescuer = -1;
+        m_HumanGrid.ForEachNear(h.X, h.Y, REUNITE_METERS, [&](int j) {
+            const HumanBrief& o = m_Brief[j];
+            if (j != self && (o.Flags & HB_ACTIVE) && o.FamilyID == h.FamilyID && o.Goal == GOAL_FIND_FAMILY && o.GoalHumanID == self &&
+                std::hypot(o.X - h.X, o.Y - h.Y) <= REUNITE_METERS) rescuer = j;
+        });
+        if (rescuer >= 0) { setGoal(GOAL_FOLLOW, rescuer); return 0.0; }
+        h.GoalStuckSeconds += dtSeconds;
+        if (h.GoalStuckSeconds > 4.0 * SECONDS_PER_HOUR) setGoal(GOAL_GO_HOME, -1);   // Nobody came: try to walk home
+        return stayInside();
+    }
+    case GOAL_FOLLOW: {
+        const int leader = h.GoalHumanID;
+        if (leader < 0 || leader >= (int)m_Brief.size() || !(m_Brief[leader].Flags & HB_ACTIVE)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
+        const HumanBrief& o = m_Brief[leader];
+        if (o.Goal == GOAL_AT_HOME && toBase <= GOAL_ARRIVE_METERS * 2.0) { setGoal(GOAL_AT_HOME, -1); return stayInside(); }
+        const double d = std::hypot(o.X - h.X, o.Y - h.Y);
+        if (!comms && d > sight) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Lost sight of them and can't call
+        if (o.FamilyID != h.FamilyID || h.FamilyID < 0) {
+            // Following a group leader (escort or travelling together): stop once they're done or off on other business.
+            if (o.Goal == GOAL_AT_HOME || (o.Goal != GOAL_SCAVENGE && o.Goal != GOAL_GO_HOME && o.Goal != GOAL_GO_SHELTER)) {
+                setGoal(GOAL_GO_HOME, -1); return 0.0;
+            }
+        }
+        if (d <= FOLLOW_GAP_METERS) { h.State = STATE_ROAMING; return 0.0; }
+        return walkTo(o.X, o.Y, (std::min)(walk * 1.2, d - FOLLOW_GAP_METERS * 0.5));
+    }
+    case GOAL_FIND_FAMILY: {
+        const int target = h.GoalHumanID;
+        if (target < 0 || target >= (int)m_Brief.size() || !(m_Brief[target].Flags & HB_ACTIVE)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
+        const HumanBrief& o = m_Brief[target];
+        const double trueD = std::hypot(o.X - h.X, o.Y - h.Y);
+        const bool informed = comms || trueD <= sight;
+        if (informed) {
+            h.KnownForID = target; h.KnownX = o.X; h.KnownY = o.Y;
+            // They made it home, or someone else is already bringing them: head home too.
+            if ((o.Flags & HB_HOME) || (o.Goal == GOAL_FOLLOW && o.GoalHumanID != self)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
+            if (trueD <= REUNITE_METERS) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Found: they'll follow us home
+            return walkTo(o.X, o.Y, walk);
+        }
+        // No phones and not in sight: search where they were last known to be; give up if they aren't there.
+        if (h.KnownForID != target) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
+        if (std::hypot(h.KnownX - h.X, h.KnownY - h.Y) <= REUNITE_METERS) { h.KnownForID = -1; setGoal(GOAL_GO_HOME, -1); return 0.0; }
+        return walkTo(h.KnownX, h.KnownY, walk);
+    }
+    case GOAL_SCAVENGE: {
+        const double d = std::hypot(h.GoalX - h.X, h.GoalY - h.Y);
+        if (d <= GOAL_ARRIVE_METERS) {
+            // Scavenging happens while standing in a building; give it a little time, then head back.
+            h.GoalStuckSeconds += dtSeconds;
+            if (h.GoalStuckSeconds > 1800.0 || (h.FoodDays >= SHARE_SPARE_FOOD_DAYS && h.WaterDays >= SHARE_SPARE_WATER_DAYS)) setGoal(GOAL_GO_HOME, -1);
+            h.State = STATE_SCAVENGING;
+            return 0.0;
+        }
+        return walkTo(h.GoalX, h.GoalY, walk);
+    }
+    case GOAL_AT_HOME: {
+        if (toBase > GOAL_ARRIVE_METERS * 2.0) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Base moved (group shelter)
+        // Escort duty: able members go with a group leader who sets off to scavenge (armed ones always, others sometimes).
+        if (h.Age >= 16 && !IsVulnerable(h)) {
+            const bool armed = h.NumGuns > 0 && h.AmmoCount > 0;
+            const int L = nearbyLeader(ESCORT_JOIN_METERS, [&](int who, const HumanBrief& o) {
+                return o.Goal == GOAL_SCAVENGE && (armed || (self + who) % 3 == 0);
+            });
+            if (L >= 0) { setGoal(GOAL_FOLLOW, L); return 0.0; }
+        }
+        // Adults go back out for family members who are missing and not already on their way
+        // (only while they can still find out where they are).
+        if (comms && h.Age >= 18 && h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size()) {
+            int missing = -1;
+            for (int m : m_Families[h.FamilyID].Members) {
+                if (m == self || m < 0 || m >= (int)m_Brief.size()) continue;
+                const HumanBrief& o = m_Brief[m];
+                if (!(o.Flags & HB_ACTIVE) || (o.Flags & HB_HOME) || o.Goal == GOAL_GO_HOME || o.Goal == GOAL_GO_SHELTER || o.Goal == GOAL_FOLLOW) continue;
+                bool beingFetched = false;
+                for (int k : m_Families[h.FamilyID].Members)
+                    if (k != self && k < (int)m_Brief.size() && m_Brief[k].Goal == GOAL_FIND_FAMILY && m_Brief[k].GoalHumanID == m) beingFetched = true;
+                if (beingFetched) continue;
+                const bool mine = (h.Sex == GENDER_FEMALE) ? (o.Flags & HB_CHILD) != 0 : ((o.Flags & HB_FEMALE) != 0 || (o.Flags & HB_CHILD) != 0);
+                if (mine || (o.Flags & HB_VULNERABLE)) { missing = m; break; }
+            }
+            if (missing >= 0) { setGoal(GOAL_FIND_FAMILY, missing); return 0.0; }
+        }
+        // Out of food or water and nothing left here: go scavenging (by day, teenagers and adults).
+        if (!IsNight() && h.Age >= CHILD_AGE &&
+            (h.FoodDays < SCAVENGE_FOOD_DAYS || (h.WaterDays < SCAVENGE_FOOD_DAYS && m_Params.TotalSimDays >= WATER_PRESSURE_FAIL_DAY))) {
+            bool homeEmpty = true;
+            if (baseIdx >= 0) {
+                const SimBuilding& b = m_Buildings[baseIdx];
+                homeEmpty = (h.FoodDays < SCAVENGE_FOOD_DAYS && b.FoodStoreDays <= 0.0) || (h.WaterDays < SCAVENGE_FOOD_DAYS && b.BottledWaterDays <= 0.0);
+            }
+            if (homeEmpty) {
+                std::uniform_real_distribution<double> off(-SCAVENGE_SEARCH_METERS, SCAVENGE_SEARCH_METERS);
+                for (int attempt = 0; attempt < 25; ++attempt) {
+                    int gi = GetGridIdx(h.X + off(rng), h.Y + off(rng));
+                    if (gi < 0) continue;
+                    int bi = WorldGrid[gi].BuildingRefID;
+                    if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
+                    h.GoalX = m_Buildings[bi].CenterX; h.GoalY = m_Buildings[bi].CenterY;
+                    setGoal(GOAL_SCAVENGE, -1);
+                    return 0.0;
+                }
+            }
+        }
+        return stayInside();
+    }
+    case GOAL_GO_HOME:
+    case GOAL_GO_SHELTER:
+    default: {
+        if (toBase <= GOAL_ARRIVE_METERS) { setGoal(GOAL_AT_HOME, -1); return stayInside(); }
+        if (h.Goal != GOAL_GO_HOME && h.Goal != GOAL_GO_SHELTER) setGoal(GOAL_GO_HOME, -1);
+        // Travel as a unit: join a group leader nearby who is heading to the same shelter.
+        if (baseIdx >= 0) {
+            const int L = nearbyLeader(GROUP_TRAVEL_JOIN_METERS, [&](int who, const HumanBrief& o) {
+                return (o.Goal == GOAL_GO_HOME || o.Goal == GOAL_GO_SHELTER) && Humans[who].ShelterBuildingID == baseIdx;
+            });
+            if (L >= 0) { setGoal(GOAL_FOLLOW, L); return 0.0; }
+        }
+        h.GoalX = baseX; h.GoalY = baseY;
+        return walkTo(baseX, baseY, walk);
+    }
+    }
+}
+
+double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double distance, double dtSeconds, std::mt19937& rng) {
+    const double d = std::hypot(gx - h.X, gy - h.Y);
+    if (d < 1e-6 || distance <= 0.0) return 0.0;
+
+    (void)rng;
+    auto dropRoute = [&h]() { h.Route.clear(); h.Route.shrink_to_fit(); h.RouteIndex = 0; };
+
+    // Progress check: if we haven't got closer for a long time (e.g. a route that doesn't really lead
+    // there), cut across country for a while.
+    if (d < h.GoalBestDist - 5.0) { h.GoalBestDist = d; h.GoalStuckSeconds = 0.0; }
+    else {
+        h.GoalStuckSeconds += dtSeconds;
+        if (h.GoalStuckSeconds > GOAL_STUCK_SECONDS) {
+            h.CrossCountrySeconds = GOAL_STUCK_SECONDS; h.GoalStuckSeconds = 0.0; h.GoalBestDist = d;
+            dropRoute();
+        }
+    }
+    if (h.CrossCountrySeconds > 0.0) h.CrossCountrySeconds -= dtSeconds;
+    if (h.RouteReplanCooldown > 0.0) h.RouteReplanCooldown -= dtSeconds;
+
+    // Straight-line movement (off the roads when necessary).
+    auto straight = [&](double tx, double ty, double maxLen) {
+        const double dd = std::hypot(tx - h.X, ty - h.Y);
+        if (dd < 1e-6) return 0.0;
+        const double stepLen = (std::min)(maxLen, dd);
+        const double effortStart = GetTerrainEffort(GetGridIdx(h.X, h.Y));
+        h.MoveDirX = (tx - h.X) / dd; h.MoveDirY = (ty - h.Y) / dd;
+        h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
+        ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
+        return stepLen * 0.5 * (effortStart + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+    };
+
+    if (d <= DIRECT_APPROACH_METERS || d <= distance || h.CrossCountrySeconds > 0.0 || m_RoadGraph.Empty()) {
+        if (d <= distance) dropRoute();
+        return straight(gx, gy, distance);
+    }
+
+    // Plan (or re-plan, if the goal has moved) a road route with A* over the road graph. If the network
+    // can't get us there - no road nearby, not connected, or an absurd detour to a nearby goal - leave
+    // the roads and head straight for the goal.
+    const bool haveRoute = !h.Route.empty() && h.RouteIndex < (int)h.Route.size();
+    const double goalShift = std::hypot(gx - h.RouteGoalX, gy - h.RouteGoalY);
+    const bool goalMoved = goalShift > (std::max)(ROUTE_REPLAN_METERS, 0.2 * d);
+    if ((!haveRoute || goalMoved) && h.RouteReplanCooldown <= 0.0) {
+        h.RouteReplanCooldown = ROUTE_REPLAN_COOLDOWN_SECONDS;
+        const int from = m_RoadGraph.NearestNode(h.X, h.Y, ROUTE_SNAP_METERS);
+        const int to = m_RoadGraph.NearestNode(gx, gy, ROUTE_SNAP_METERS);
+        double roadLength = 0.0;
+        bool ok = from >= 0 && to >= 0 && m_RoadGraph.FindPath(from, to, h.Route, roadLength, ROUTE_MAX_EXPANSIONS);
+        if (ok && !h.Route.empty()) {
+            const double total = roadLength + std::hypot(h.Route.front().x - h.X, h.Route.front().y - h.Y) +
+                std::hypot(gx - h.Route.back().x, gy - h.Route.back().y);
+            if (d <= ROUTE_DETOUR_MAX_STRAIGHT_METERS && total > ROUTE_DETOUR_FACTOR * d) ok = false;
+        }
+        if (!ok) {
+            dropRoute();
+            h.CrossCountrySeconds = ROUTE_FAIL_CROSSCOUNTRY_SECONDS;
+            return straight(gx, gy, distance);
+        }
+        h.Route.push_back({ gx, gy });   // Last leg: from the final road node to the goal itself
+        h.RouteIndex = 0;
+        h.RouteGoalX = gx; h.RouteGoalY = gy;
+    }
+    else if (!haveRoute) {
+        return straight(gx, gy, distance);   // Waiting to re-plan
+    }
+
+    // Follow the route's waypoints.
+    double remaining = distance, effort = 0.0;
+    for (int guard = 0; remaining > 1e-6 && h.RouteIndex < (int)h.Route.size() && guard < 1024; ++guard) {
+        const SimPoint wp = h.Route[h.RouteIndex];
+        const double seg = std::hypot(wp.x - h.X, wp.y - h.Y);
+        if (seg < 0.5) { h.RouteIndex++; continue; }
+        const double stepLen = (std::min)(remaining, seg);
+        effort += straight(wp.x, wp.y, stepLen);
+        remaining -= stepLen;
+        if (stepLen >= seg - 1e-6) h.RouteIndex++;
+    }
+    if (h.RouteIndex >= (int)h.Route.size()) dropRoute();
+    return effort;
+}
+
+// Calm humans follow the road raster (10 m cells). On a road: step cell to cell, keeping roughly the same
+// heading and occasionally taking a side branch at forks; reverse only at dead ends. Off a road: head for
+// the nearest road cell (searched once, then cached), or drift if none is nearby.
+double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937& rng, const SimPoint* goal) {
+    if (WorldGrid.empty() || distance <= 0.0) return 0.0;
+    const int gs = (int)std::sqrt((double)WorldGrid.size());
+    const double cell = (m_Params.RadiusMeters * 2.0) / gs;
+    const double R = m_Params.RadiusMeters;
+    auto center = [&](int gx, int gy, double& x, double& y) { x = gx * cell - R + cell * 0.5; y = gy * cell - R + cell * 0.5; };
+    auto isRoad = [&](int gx, int gy) { return gx >= 0 && gy >= 0 && gx < gs && gy < gs && WorldGrid[gy * gs + gx].IsRoad; };
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+
+    double remaining = distance, effortMeters = 0.0;
+    for (int iter = 0; remaining > 1e-6 && iter < 256; ++iter) {
+        const int idx = GetGridIdx(h.X, h.Y);
+        if (idx < 0) break;
+        const int gx = idx % gs, gy = idx / gs;
+        double tx, ty;
+
+        if (WorldGrid[idx].IsRoad) {
+            h.HasRoadTarget = false;
+            // Neighbouring road cells, scored by how well they continue the current heading.
+            // With a goal, branches are scored mostly by how directly they head for it.
+            double gdx = 0.0, gdy = 0.0;
+            if (goal) {
+                double cx0, cy0; center(gx, gy, cx0, cy0);
+                double gl = std::hypot(goal->x - cx0, goal->y - cy0);
+                if (gl > 1e-6) { gdx = (goal->x - cx0) / gl; gdy = (goal->y - cy0) / gl; }
+            }
+            struct Cand { int gx, gy; double dot; double score; };
+            Cand cands[8]; int nc = 0;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if ((dx == 0 && dy == 0) || !isRoad(gx + dx, gy + dy)) continue;
+                    double l = std::hypot((double)dx, (double)dy);
+                    double heading = (dx * h.MoveDirX + dy * h.MoveDirY) / l;
+                    double score = goal ? 0.75 * (dx * gdx + dy * gdy) / l + 0.25 * heading : heading;
+                    cands[nc++] = { gx + dx, gy + dy, heading, score };
+                }
+            if (nc == 0) break;  // Isolated road cell: stay put
+            // Forward options (no sharp U-turns); a dead end leaves only reversing.
+            Cand fwd[8]; int nf = 0;
+            for (int i = 0; i < nc; ++i) if (cands[i].dot > -0.5) fwd[nf++] = cands[i];
+            const Cand* pool = nf > 0 ? fwd : cands; const int np = nf > 0 ? nf : nc;
+            int best = 0;
+            for (int i = 1; i < np; ++i) if (pool[i].score > pool[best].score) best = i;
+            if (np > 1 && unit(rng) < (goal ? ROAD_TURN_CHANCE * 0.2 : ROAD_TURN_CHANCE)) {
+                int pick = std::uniform_int_distribution<int>(0, np - 2)(rng);
+                best = (pick >= best) ? pick + 1 : pick;   // Any option other than straight on
+            }
+            center(pool[best].gx, pool[best].gy, tx, ty);
+        }
+        else {
+            // Heading somewhere close: just go straight there.
+            const bool direct = goal && std::hypot(goal->x - h.X, goal->y - h.Y) <= 3.0 * DIRECT_APPROACH_METERS;
+            if (direct) {
+                h.HasRoadTarget = false;
+            }
+            else if (!h.HasRoadTarget && h.RoadSearchCooldown <= 0.0) {
+                // Ring search outwards for the nearest road cell.
+                bool found = false;
+                for (int r = 1; r <= ROAD_SEARCH_RADIUS_CELLS && !found; ++r) {
+                    double bestD = 1e300; int bx = 0, by = 0;
+                    for (int dy = -r; dy <= r; ++dy)
+                        for (int dx = -r; dx <= r; ++dx) {
+                            if ((std::abs(dx) != r && std::abs(dy) != r) || !isRoad(gx + dx, gy + dy)) continue;
+                            double d = std::hypot((double)dx, (double)dy);
+                            if (d < bestD) { bestD = d; bx = gx + dx; by = gy + dy; found = true; }
+                        }
+                    if (found) { center(bx, by, h.RoadTargetX, h.RoadTargetY); h.HasRoadTarget = true; }
+                }
+                if (!found) h.RoadSearchCooldown = ROAD_SEARCH_COOLDOWN_SECONDS;
+            }
+            if (direct) { tx = goal->x; ty = goal->y; }
+            else if (!h.HasRoadTarget) {
+                // No road nearby: cross country toward the goal if there is one, otherwise drift.
+                if (goal) {
+                    double gl = std::hypot(goal->x - h.X, goal->y - h.Y);
+                    if (gl > 1e-6) { h.MoveDirX = (goal->x - h.X) / gl; h.MoveDirY = (goal->y - h.Y) / gl; }
+                }
+                else {
+                    std::uniform_real_distribution<double> r(-0.2, 0.2);
+                    double ang = std::atan2(h.MoveDirY, h.MoveDirX) + r(rng);
+                    h.MoveDirX = std::cos(ang); h.MoveDirY = std::sin(ang);
+                }
+                tx = h.X + h.MoveDirX * remaining; ty = h.Y + h.MoveDirY * remaining;
+            }
+            else { tx = h.RoadTargetX; ty = h.RoadTargetY; }
+        }
+
+        double dx = tx - h.X, dy = ty - h.Y, d = std::hypot(dx, dy);
+        if (d < 1e-6) { h.HasRoadTarget = false; continue; }
+        const double stepLen = (std::min)(remaining, d);
+        h.MoveDirX = dx / d; h.MoveDirY = dy / d;
+        h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
+        remaining -= stepLen;
+        effortMeters += stepLen * GetTerrainEffort(GetGridIdx(h.X, h.Y));
+    }
+    ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
+    return effortMeters;
+}
+
+void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset) {
+    static thread_local std::mt19937 t_rng(static_cast<unsigned int>(std::hash<std::thread::id>{}(std::this_thread::get_id()) + seedOffset));
+    const double dt = dtSeconds;
+
+    for (int k = startIdx; k < endIdx; k++) {
+        const int i = m_pZombieList ? (*m_pZombieList)[k] : k;
+        Zombie& z = Zombies[i];
+        if (!z.IsActive) continue;
+        int currentGridIdx = GetGridIdx(z.X, z.Y);
+        // Zombies never tire, but decay and wear slow them down (to ZOMBIE_MIN_SPEED_FRACTION when fully degraded).
+        const double decaySpeed = 1.0 - (1.0 - ZOMBIE_MIN_SPEED_FRACTION) * (std::min)(1.0, z.Degradation);
+        double currentSpeed = GetTerrainSpeed(currentGridIdx, true) * dt * decaySpeed;
+        const double detectRange = GetDetectionRange(true, currentGridIdx);
+        const double startX = z.X, startY = z.Y;
+
+        // Detect: nearest human in range. m_HumanGrid was built after the human phase, and humans
+        // don't move during this phase, so parallel slices can read it safely.
+        int target = -1;
+        double targetDist = detectRange;
+        m_HumanGrid.ForEachNear(z.X, z.Y, detectRange, [&](int hi) {
+            const Human& h = Humans[hi];
+            if (!h.IsActive) return;
+            double d = std::hypot(h.X - z.X, h.Y - z.Y);
+            // People sheltering indoors are hard to spot: only at close range.
+            if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return;
+            if (d <= targetDist) { targetDist = d; target = hi; }
+        });
+
+        bool pursue = false;
+        bool besieging = false;
+        // Target indoors behind intact walls and we're at the door: besiege the building (UpdateBuildings
+        // wears it down; once breached, the people inside can be bitten).
+        if (target >= 0 && targetDist <= SIEGE_RANGE_METERS && IntactBuildingAt(Humans[target].X, Humans[target].Y) >= 0) {
+            z.State = Z_WAITING;
+            z.TargetHumanID = target;
+            z.LastSeenX = Humans[target].X; z.LastSeenY = Humans[target].Y;
+            z.WaitTimer = ZOMBIE_CHASE_MEMORY_SECONDS;
+            besieging = true;   // No movement this step
+        }
+        else if (target >= 0) {
+            // Hunting: head straight for the human it can see.
+            z.State = Z_HUNTING;
+            z.TargetHumanID = target;
+            z.LastSeenX = Humans[target].X; z.LastSeenY = Humans[target].Y;
+            z.WaitTimer = ZOMBIE_CHASE_MEMORY_SECONDS;
+            pursue = true;
+        }
+        else if ((z.State == Z_HUNTING || z.State == Z_FOLLOWING) && z.WaitTimer > 0.0) {
+            // Lost sight: follow the last known position for a while.
+            z.State = Z_FOLLOWING;
+            z.WaitTimer -= dt;
+            pursue = std::hypot(z.LastSeenX - z.X, z.LastSeenY - z.Y) > ZOMBIE_ARRIVE_METERS;
+            if (!pursue) z.WaitTimer = 0.0;
+        }
+        if (!pursue && !besieging) {
+            z.State = Z_WANDERING;
+            z.TargetHumanID = -1;
+        }
+
+        if (besieging) {
+            // Stay at the door.
+        }
+        else if (pursue) {
+            double dx = z.LastSeenX - z.X, dy = z.LastSeenY - z.Y, d = std::hypot(dx, dy);
+            if (d > 1e-6) {
+                double stepLen = (std::min)(currentSpeed, d);  // Don't overshoot the target
+                z.X += dx / d * stepLen; z.Y += dy / d * stepLen;
+            }
+        }
+        else {
+            std::uniform_real_distribution<double> r(-1.0, 1.0);
+            const double shamble = currentSpeed * ZOMBIE_WANDER_SPEED_FRACTION;
+            z.X += r(t_rng) * shamble; z.Y += r(t_rng) * shamble;
+        }
+        ClampToWorld(z.X, z.Y);
+
+        // --- DECAY ---
+        // Environmental decay: faster when warm (Q10 rule), nearly halted when frozen, faster when wet.
+        // Wear and tear: distance moved weighted by how hard the ground was to cross.
+        const WeatherState& wx = m_Weather.Current();
+        const double tempFactor = (wx.TempC > 0.0) ? std::pow(ZOMBIE_DECAY_Q10, (wx.TempC - 20.0) / 10.0) : ZOMBIE_DECAY_FROZEN_FACTOR;
+        const double environmental = ZOMBIE_DECAY_PER_DAY_AT_20C * tempFactor * (1.0 + ZOMBIE_DECAY_WET_BONUS * wx.Wetness)
+            * (dt / SECONDS_PER_DAY);
+        const double moved = std::hypot(z.X - startX, z.Y - startY);
+        const double wear = moved * ZOMBIE_WEAR_PER_METER *
+            0.5 * (GetTerrainEffort(currentGridIdx) + GetTerrainEffort(GetGridIdx(z.X, z.Y)));
+        z.Degradation += environmental + wear;
+        if (z.Degradation >= 1.0) {
+            z.Degradation = 1.0;
+            z.IsActive = false;          // Collapsed: too decayed to move
+            ++m_ZombiesDecayedThisStep;
+        }
+    }
+}
+
+void SimulationEngine::ParallelFor(int count, const std::function<void(int, int, unsigned)>& fn) {
+    if (count <= 0) return;
+    const unsigned slices = (std::min)(m_pWorkers ? m_pWorkers->Size() : 1u, (unsigned)(std::max)(1, count / (4 * PARALLEL_MIN_ITEMS_PER_SLICE)));
+    if (slices <= 1) { fn(0, count, 0); return; }
+    const int chunk = (count + (int)slices - 1) / (int)slices;
+    m_pWorkers->Run(slices, [&](unsigned s) {
+        const int begin = (int)s * chunk, end = (std::min)(count, begin + chunk);
+        if (begin < end) fn(begin, end, s);
+    });
+}
+
+void SimulationEngine::RebuildHumanGrid(const std::vector<int>* subset) {
+    m_HumanGrid.Reset((std::max)(m_Params.Config.ZombieDetect_Open, 50.0));
+    // Staged in parallel: reading ~100k large Human records is memory-bound, so one core is the bottleneck.
+    const int count = subset ? (int)subset->size() : (int)Humans.size();
+    m_HumanGrid.StageResize(count);
+    ParallelFor(count, [&](int begin, int end, unsigned) {
+        for (int k = begin; k < end; ++k) {
+            const int i = subset ? (*subset)[k] : k;
+            if (Humans[i].IsActive) m_HumanGrid.StageAt(k, i, Humans[i].X, Humans[i].Y);
+        }
+    });
+    m_HumanGrid.Finalize();
+}
+
+void SimulationEngine::RebuildZombieGrid(const std::vector<int>* subset) {
+    m_ZombieGrid.Reset(250.0);
+    auto add = [&](int i) { if (Zombies[i].IsActive) m_ZombieGrid.Insert(i, Zombies[i].X, Zombies[i].Y); };
+    if (subset) for (int i : *subset) add(i);
+    else for (int i = 0; i < (int)Zombies.size(); ++i) add(i);
+    m_ZombieGrid.Finalize();
+}

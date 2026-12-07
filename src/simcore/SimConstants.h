@@ -1,0 +1,277 @@
+#pragma once
+#include <cstdint>
+#include <cmath>
+#include "SimVersion.h"
+
+// --- MATH & GEOMETRY ---
+const double PI = 3.14159265358979323846;
+const double METERS_PER_DEG_LAT = 111132.0;
+constexpr double EARTH_RADIUS = 6378137.0;
+
+// --- TILE RENDERING ---
+const int TILE_SIZE = 512;
+const int TILE_COLOR_DEPTH = 24;
+// Colours are 0x00BBGGRR, the same layout as Win32 COLORREF.
+typedef std::uint32_t COLORREF;
+constexpr COLORREF RGB(int r, int g, int b) { return (COLORREF)(r & 0xFF) | ((COLORREF)(g & 0xFF) << 8) | ((COLORREF)(b & 0xFF) << 16); }
+constexpr int GetRValue(COLORREF c) { return c & 0xFF; }
+constexpr int GetGValue(COLORREF c) { return (c >> 8) & 0xFF; }
+constexpr int GetBValue(COLORREF c) { return (c >> 16) & 0xFF; }
+#define CHROMA_KEY_COLOR RGB(0, 255, 0)
+
+// --- WORLD CACHE ---
+// Bump whenever SimWorldLoader's output changes (classification, rasterising, splines, elevation sampling)
+// or the cache layout changes, so stale caches are rebuilt instead of loaded.
+const int WORLD_CACHE_VERSION = 1;
+
+// --- DEFAULTS ---
+const double DEFAULT_CENTER_LAT = 38.8418;
+const double DEFAULT_CENTER_LON = -77.3005;
+const double DEFAULT_RADIUS = 20000.0;
+const int DEFAULT_HUMAN_COUNT = 100000;
+const int DEFAULT_ZOMBIE_COUNT = 10;
+const double DEFAULT_SIM_RATE = 60.0;   // Default Speed: simulated seconds per real second (0 = unlimited)
+const double DEFAULT_GRID_RES = 10.0;
+
+// --- FILE PATHS ---
+const char* const DEFAULT_FILE_ROADS = "d:/roads.csv";
+const char* const DEFAULT_FILE_ENV = "d:/env.csv";
+const char* const DEFAULT_FILE_BUILD = "d:/buildings.csv";
+const char* const DEFAULT_FILE_CENSUS = "d:/census_data.csv";
+#define ROAD_LABEL_FONT_SIZE 32 
+
+// --- SURVIVAL CONSTANTS (NEW) ---
+const double MAX_CARRY_FOOD_DAYS = 5.0;
+const double MAX_CARRY_WATER_DAYS = 5.0;
+const int MAX_CARRY_GUNS = 2;
+const int MAX_CARRY_AMMO = 50;
+
+const double DEATH_DAYS_NO_WATER = 3.0;
+const double DEATH_DAYS_NO_FOOD = 10.0;
+const double WATER_PRESSURE_FAIL_DAY = 5.0;
+
+// --- COLORS ---
+const COLORREF CLR_WATER = RGB(135, 206, 250);
+const COLORREF CLR_FOREST = RGB(34, 139, 34);
+const COLORREF CLR_GRASS = RGB(200, 230, 200);
+const COLORREF CLR_WETLAND = RGB(47, 79, 79);
+const COLORREF CLR_SAND = RGB(240, 230, 140);
+const COLORREF CLR_ROCK = RGB(169, 169, 169);
+const COLORREF CLR_RESIDENTIAL = RGB(245, 245, 245);
+const COLORREF CLR_COMMERCIAL = RGB(230, 230, 250);
+const COLORREF CLR_INDUSTRIAL = RGB(220, 220, 220);
+const COLORREF CLR_CEMETERY = RGB(143, 188, 143);
+const COLORREF CLR_PARKING = RGB(230, 230, 230);
+
+const COLORREF CLR_ROAD_INTERSTATE = RGB(255, 140, 0);
+const COLORREF CLR_ROAD_TRUNK = RGB(218, 165, 32);
+const COLORREF CLR_ROAD_PRIMARY = RGB(255, 215, 0);
+const COLORREF CLR_ROAD_SECONDARY = RGB(169, 169, 169);
+const COLORREF CLR_ROAD_TERTIARY = RGB(192, 192, 192);
+const COLORREF CLR_ROAD_LOCAL = RGB(150, 150, 150);
+const COLORREF CLR_ROAD_SERVICE = RGB(200, 200, 200);
+
+#define WIDTH_ROAD_INTERSTATE 20
+#define WIDTH_ROAD_TRUNK      16
+#define WIDTH_ROAD_PRIMARY    14
+#define WIDTH_ROAD_SECONDARY  12
+#define WIDTH_ROAD_TERTIARY   10
+#define WIDTH_ROAD_LOCAL      8
+#define WIDTH_ROAD_SERVICE    5
+
+const COLORREF CLR_BLD_SINGLE = RGB(210, 180, 140);
+const COLORREF CLR_BLD_APT = RGB(205, 133, 63);
+const COLORREF CLR_BLD_COMM = RGB(70, 130, 180);
+const COLORREF CLR_BLD_IND = RGB(112, 128, 144);
+const COLORREF CLR_BLD_GOV = RGB(50, 50, 50);
+const COLORREF CLR_BLD_SCHOOL = RGB(230, 150, 60);
+const COLORREF CLR_BLD_OUTBUILDING = RGB(225, 210, 185);
+const COLORREF CLR_BLD_DEF = RGB(150, 150, 150);
+const COLORREF CLR_BLD_OUTLINE = RGB(50, 50, 50);
+// --- RESOURCE DETECTION CONSTANTS ---
+const double MAX_RESOURCE_DETECT_OPEN_DAY = 500.0;   // Maximum detection range for resources in open areas during day
+const double MAX_RESOURCE_DETECT_TREE_DAY = 100.0;   // Maximum detection range for resources in forested areas during day
+const double MAX_RESOURCE_DETECT_OPEN_NIGHT = 25.0;  // Maximum detection range for resources in open areas at night
+const double MAX_RESOURCE_DETECT_TREE_NIGHT = 10.0;  // Maximum detection range for resources in forested areas at night
+
+// --- SIMULATION TIME ---
+// One constant drives the clock, survival needs, movement and siege damage, so they stay consistent.
+const double SIM_SECONDS_PER_STEP = 60.0;
+const double SECONDS_PER_HOUR = 3600.0;
+const double SECONDS_PER_DAY = 86400.0;
+const double SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR = 6.0;  // Building HP lost per besieging zombie per sim hour (before floor defense)
+
+// --- RUNTIME CONTROLS ---
+const double STEP_PRESETS_SECONDS[] = { 0.5, 1.0, 5.0, 15.0, 60.0, 300.0 };  // Simulation > Time Step menu
+const int STEP_PRESET_COUNT = sizeof(STEP_PRESETS_SECONDS) / sizeof(STEP_PRESETS_SECONDS[0]);
+// Simulation > Speed menu: simulated time per real time (0 = unlimited). Independent of the step size,
+// which only sets how finely time is sliced (accuracy).
+const double SPEED_PRESETS_MULTIPLIER[] = { 1.0, 10.0, 60.0, 600.0, 0.0 };
+const int SPEED_PRESET_COUNT = sizeof(SPEED_PRESETS_MULTIPLIER) / sizeof(SPEED_PRESETS_MULTIPLIER[0]);
+const double SNAPSHOT_MIN_INTERVAL_SECONDS = 0.015;  // Publish render snapshots at most ~66 times a second
+
+// --- COMBAT FOCUS (auto slow-motion) ---
+const double COMBAT_FOCUS_STEP_SECONDS = 0.5;      // Step size used while combat is in the current view
+const double COMBAT_FOCUS_SPEED_MULTIPLIER = 3.0;  // Speed cap (x real time) while combat is in the current view
+const double COMBAT_FOCUS_HOLD_SECONDS = 2.0;      // Real seconds to stay slowed after combat leaves the view
+const double COMBAT_FOCUS_MAX_VIEW_METERS = 3000.0; // Wider views are too zoomed out to follow individual fights
+const size_t MAX_COMBAT_LINKS = 400;
+const size_t MAX_RECENT_COMBAT_EVENTS = 4000;
+const unsigned long long COMBAT_EVENT_SNAPSHOT_STEPS = 240; // How many steps of events each snapshot carries
+
+// --- COMBAT ---
+const double HUMAN_FIRE_RATE_PER_SECOND = 1.0 / 3.0; // Shots per sim-second while a zombie is in range
+
+// --- AI: DETECTION, CHASE, FLEE ---
+// Rates are per sim-second so behaviour doesn't depend on the step size.
+const double HUMAN_WALK_FRACTION = 0.3;          // Roaming humans walk at 30% of HumanSpeedMPS (~1.2 m/s); fleeing is full speed
+const double HUMAN_NOTICE_RATE_PER_SECOND = 0.05; // Chance per second that a human notices zombies inside their detection range
+const double HUMAN_ALERT_SECONDS = 120.0;       // How long a human keeps fleeing after last seeing a zombie
+const double ZOMBIE_CHASE_MEMORY_SECONDS = 90.0; // How long a zombie follows a target's last known position after losing sight
+const double ZOMBIE_ARRIVE_METERS = 2.0;        // A following zombie that reaches the last known position gives up
+
+// --- COMBAT BALANCE ---
+// Untrained shooters under stress: most shots miss, and it takes several hits to put a zombie down.
+const double HIT_CHANCE_NEAR = 0.50;   // Target closer than 10 m
+const double HIT_CHANCE_MID = 0.25;    // 10-30 m
+const double HIT_CHANCE_FAR = 0.08;    // Beyond 30 m (up to GunKillRange)
+const double ZOMBIE_HIT_DAMAGE = 25.0; // Zombies have 100 HP: four hits
+const double BUILDING_GUN_CHANCE = 0.05; // Fraction of buildings that start with a gun (was 10%)
+
+// --- TERRAIN EFFORT (energy per metre relative to walking on a road) ---
+const double TERRAIN_EFFORT_ROAD = 1.0;
+const double TERRAIN_EFFORT_OPEN = 1.4;            // Bare ground / lawn before vegetation
+const double TERRAIN_EFFORT_PER_VEGETATION = 2.0;  // Added per unit of vegetation density (dense woods ~ +1.8)
+const double TERRAIN_EFFORT_WETLAND_EXTRA = 1.5;
+const double TERRAIN_EFFORT_SAND_EXTRA = 0.8;
+const double TERRAIN_EFFORT_ROCK_EXTRA = 0.5;
+const double TERRAIN_EFFORT_PER_GRADE = 10.0;      // Effort x (1 + 10 x grade); grade comes from GridNode::Elevation
+const double TERRAIN_EFFORT_WATER = 8.0;           // Swimming: the maximum
+const double HUMAN_SWIM_SPEED_FRACTION = 0.25;     // Speed multiplier in water
+
+// --- HUMAN FATIGUE ---
+// Energy is a fraction of a person's daily capacity (1.0 = fully rested).
+const double ENERGY_PER_ROAD_METER = 1.0 / 30000.0; // A standard person can walk ~30 km of road on a full tank
+const double ENERGY_CAPACITY_STDDEV = 0.15;         // Per-person capacity varies around 1.0 (clamped 0.6 - 1.4)
+const double FLEE_ENERGY_MULTIPLIER = 2.5;          // Running costs more per metre than walking the same distance
+const double WANDER_ENERGY_MULTIPLIER = 0.4;        // Ambling around costs little (minimal energy use while wandering)
+const double REST_START_ENERGY = 0.25;              // Stop to rest below this
+const double REST_END_ENERGY = 0.90;                // Resume once recovered to this
+const double REST_RECOVERY_PER_HOUR = 0.12;         // While resting (empty to full in ~8 h)
+const double EXHAUSTED_FLEE_ENERGY = 0.30;          // Below this, fleeing speed falls toward walking pace
+
+// --- ROAD FOLLOWING ---
+const double ROAD_TURN_CHANCE = 0.15;               // At a fork, chance of taking a side branch instead of going straight
+const int ROAD_SEARCH_RADIUS_CELLS = 30;            // Off-road humans look this far (x10 m) for a road to rejoin
+const double ROAD_SEARCH_COOLDOWN_SECONDS = 600.0;  // Wait before searching again if none was found
+
+// --- ZOMBIE DECAY ---
+// Degradation runs 0 (fresh) -> 1 (collapsed). Speed falls linearly to ZOMBIE_MIN_SPEED_FRACTION.
+const double ZOMBIE_DECAY_PER_DAY_AT_20C = 1.0 / 60.0; // Environmental decay at 20 C, dry: ~2 months
+const double ZOMBIE_DECAY_Q10 = 2.0;                // Decay rate doubles per 10 C warmer
+const double ZOMBIE_DECAY_FROZEN_FACTOR = 0.05;     // At or below 0 C decay nearly stops
+const double ZOMBIE_DECAY_WET_BONUS = 1.0;          // Fully wet doubles the decay rate
+const double ZOMBIE_WEAR_PER_METER = 1.0 / 2000000.0; // Mechanical wear per metre (x terrain effort): ~2000 km of road
+const double ZOMBIE_WANDER_SPEED_FRACTION = 0.3;    // A zombie with no target shambles rather than striding
+const double ZOMBIE_MIN_SPEED_FRACTION = 0.25;
+
+// --- POPULATION ---
+const double HOUSEHOLD_COUPLE_WITH_KIDS = 0.22;   // Household mix (remainder: shared adults)
+const double HOUSEHOLD_COUPLE_NO_KIDS = 0.25;
+const double HOUSEHOLD_SINGLE_PARENT = 0.08;
+const double HOUSEHOLD_SINGLE = 0.28;
+const double EMPLOYMENT_RATE = 0.75;              // Working-age adults with a job
+const double STAY_AT_HOME_PARENT_RATE = 0.30;     // Couples with kids where one parent (usually the mother) stays home
+const double COLLEGE_STUDENT_RATE = 0.5;          // Adults 18-22 in shared households who are at college
+const double YARD_BUILDING_MAX_AREA = 300.0;      // Untyped ("yes") buildings smaller than this are treated as houses
+const double COMMUTE_MAX_METERS = 15000.0;
+const double SHOP_MAX_METERS = 3000.0;
+const double NIGHT_SHIFT_RATE = 0.05;
+const double WEEKEND_WORK_RATE = 0.15;
+
+// --- GOALS AND MOVEMENT WITH A PURPOSE ---
+const double GOAL_WALK_FRACTION = 0.38;           // Purposeful walking (~1.5 m/s) vs ambling (HUMAN_WALK_FRACTION)
+const double GOAL_ARRIVE_METERS = 25.0;           // Close enough to a building/destination
+const double REUNITE_METERS = 20.0;               // Family members this close have found each other
+const double FOLLOW_GAP_METERS = 6.0;             // Followers keep about this far behind their leader
+const double DIRECT_APPROACH_METERS = 150.0;      // Leave the roads and go straight when this close
+const double GOAL_STUCK_SECONDS = 1800.0;         // No progress for this long: go cross-country for a while
+const double FAMILY_HOME_RADIUS_METERS = 60.0;    // A family member this close to home counts as home
+const double SCAVENGE_FOOD_DAYS = 1.0;            // Leave shelter to scavenge below this much food or water
+const double SCAVENGE_SEARCH_METERS = 800.0;
+const double DUSK_HOUR = 19.0, DAWN_HOUR = 7.0;   // Night shelter period
+
+// --- SHELTER ---
+const double SHELTER_DETECT_FACTOR = 0.2;         // Zombies detect sheltered humans at this fraction of normal range
+const double SHELTER_ALERT_METERS = 15.0;         // Sheltered humans only react to zombies this close (at the door)
+const double SIEGE_RANGE_METERS = 15.0;           // A zombie this close to someone sheltering indoors besieges the building
+const int SHELTER_CAPACITY_HOUSE = 10;            // People a group packs into one house / apartment building at night
+const int SHELTER_CAPACITY_APARTMENT = 40;
+
+// --- PROTECTION ---
+const double PROTECT_RADIUS_METERS = 50.0;        // Look out for vulnerable family/group members this close
+const double PROTECT_MIN_ALLEGIANCE = 0.2;        // Group members below this abandon others instead of protecting them
+const int CHILD_AGE = 13, ELDERLY_AGE = 70;
+
+// --- GROUPS AND ALLEGIANCE ---
+const int MAX_GROUPS_PER_HUMAN = 4;
+const int MAX_GROUP_SIZE = 40;
+const double SOCIAL_UPDATE_SECONDS = 600.0;       // Group/sharing/betrayal pass runs every 10 sim-minutes
+const double GROUP_FORM_DWELL_SECONDS = 4.0 * 3600.0; // Unrelated people sharing a place this long form or join a group
+const double GROUP_NEAR_METERS = 100.0;           // "With the group": another member within this distance
+const double GROUP_JOIN_ALLEGIANCE = 0.05;
+const double ALLEGIANCE_GROWTH_PER_DAY = 0.6;     // Waxing: fast while together (limited by free capacity)
+const double ALLEGIANCE_HALF_LIFE_DAYS = 3.0;     // Waning: slow when apart...
+const double ALLEGIANCE_TENURE_SCALE_DAYS = 2.0;  // ...and slower the longer you've been with the group...
+const double FIRST_GROUP_HALF_LIFE_BONUS = 2.0;   // ...and slower still for your first group
+const double GROUP_LEAVE_ALLEGIANCE = 0.03;
+
+// --- SHARING ---
+const double SHARE_NEED_FOOD_DAYS = 1.0, SHARE_NEED_WATER_DAYS = 1.0;
+const double SHARE_SPARE_FOOD_DAYS = 2.5, SHARE_SPARE_WATER_DAYS = 2.5;
+const int SHARE_NEED_AMMO = 6, SHARE_SPARE_AMMO = 20;
+
+// --- BETRAYAL ---
+const double BETRAYAL_RATE_PER_DAY = 0.15;        // Base rate for a disloyal, low-allegiance member (scaled down by loyalty/allegiance)
+const double BETRAYAL_DESPERATION_MULTIPLIER = 4.0; // Out of food/water or injured
+const double BETRAYAL_VIOLENCE_SHARE = 0.10;      // Fraction of betrayals that turn violent (armed, desperate, low allegiance)
+const double BETRAYAL_DESPERATE_SUPPLY_DAYS = 1.0;  // Carrying less than this much food or water counts as desperate
+const double BETRAYAL_VIOLENCE_MAX_ALLEGIANCE = 0.3; // Only members this weakly attached will shoot
+const double BETRAYAL_VIOLENCE_CALM_FACTOR = 0.25;  // Violence share is scaled by this when the betrayer is not desperate
+const double BETRAYAL_DESERT_CHANCE = 0.5;        // Betrayer leaves the group afterwards
+const double BETRAYAL_VICTIM_ALLEGIANCE_FACTOR = 0.5;
+const double BETRAYAL_WITNESS_PENALTY = 0.05;
+
+// --- ROUTING (road graph + A*) ---
+const double ROUTE_SNAP_METERS = 400.0;           // Join/leave the road network within this distance, else go cross-country
+const double ROUTE_REPLAN_METERS = 75.0;          // Re-plan when the goal has moved this far (or 20% of the remaining distance)
+const double ROUTE_REPLAN_COOLDOWN_SECONDS = 60.0;
+const int ROUTE_MAX_EXPANSIONS = 400000;          // A* search budget per route
+const double ROUTE_DETOUR_FACTOR = 3.0;           // A road route this many times longer than the straight line...
+const double ROUTE_DETOUR_MAX_STRAIGHT_METERS = 2000.0; // ...to a goal this close: go cross-country instead
+const double ROUTE_FAIL_CROSSCOUNTRY_SECONDS = 3600.0;  // No road route: head straight for the goal this long
+
+// --- SUB-STEPPING ---
+// Adaptive per-entity time steps (see SimulationEngine::RunAdaptive). Each entity's step is the longest
+// one in which it provably cannot meet the other kind, given the worst-case closing speed.
+const double FINE_STEP_SECONDS = 0.5;             // Step for entities that could come into contact (bite/gun range)
+const double AWARE_STEP_SECONDS = 5.0;            // Step for entities that could come within detection range
+const double SYNC_INTERVAL_SECONDS = 10.0;        // Step levels are re-assigned at least this often (shorter = smaller safety margin, fewer fine entities)
+const double ADAPTIVE_SPEED_MARGIN = 1.1;         // Safety factor on the human + zombie top speeds
+const double ADAPTIVE_FIELD_CELL_METERS = 100.0;
+const int PARALLEL_MIN_ITEMS_PER_SLICE = 256;      // Smaller batches run on fewer threads (waking the pool costs ~10 us/thread)  // Distance-field cell for the whole-step near/far test
+
+// --- GROUP LEADERS ---
+const double ESCORT_JOIN_METERS = 100.0;          // Members this close to a leader setting off to scavenge may escort them
+const double GROUP_TRAVEL_JOIN_METERS = 150.0;    // Members this close to a leader heading to the same shelter travel with them
+
+// --- FORTIFICATION ---
+const double FORTIFY_HP_PER_PERSON_HOUR = 25.0;   // Each sheltering person (13+) reinforces/repairs their building
+const double FORTIFY_MAX_FACTOR = 3.0;            // Up to this multiple of the building's normal strength
+const int FORTIFY_MAX_WORKERS = 10;
+
+// --- KNOWLEDGE ---
+const double COMMS_FAIL_DAYS = 1.5;               // Phones work this long after the start; then only sight and last-known positions
+const double SIGHT_RANGE_DAY_METERS = 300.0;
+const double SIGHT_RANGE_NIGHT_METERS = 50.0;
+

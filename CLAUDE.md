@@ -1,0 +1,50 @@
+# CrossPlatformZombies
+
+Cross-platform (Windows / Linux / macOS) port of `MFCApplication_Zombies` (a zombie-outbreak simulator over real
+OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original lives at
+`~/GitHub/MFCApplication_Zombies`; its `current_work.md` documents the simulation model in detail.
+
+## Layout
+- `src/simcore/` — the simulation engine (reads GIS features through `SimFeatureSource.h`: CSV built in, packs via gisdata), ported from the MFC app with minimal changes. **No Qt or OS headers.**
+  `SimArchive.h` replaces `CArchive`; `COLORREF`/`RGB` are defined portably in `SimConstants.h`.
+- `src/cli/zsim.cpp` — headless runner (load CSVs or a save, run N sim days, print stats CSV). Use it for balance runs
+  and benchmarks instead of driving the UI.
+- `src/app/` — Qt 6 Quick application; `MapItem` is a `QQuickRhiItem` (GPU via Qt RHI).
+- `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
+- `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
+  `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
+- `data/` — downloaded test data (gitignored).
+
+## Build
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release        # add -DCPZ_BUILD_APP=OFF to build without Qt
+cmake --build build -j
+```
+Overpass downloads go in 8 km tiles under `<pack>/osm/`, trying several public servers per tile; finished tiles
+are kept, so re-running `zsim fetch` resumes. For very large areas pass `--osm-file` a Geofabrik `.osm.pbf`. Fetch skips sources already in the pack unless `--refresh`.
+
+Linux packages: `qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-shadertools-dev libgdal-dev`.
+
+## Test
+```
+build/src/cli/zsim fetch --out data/fairfax-3km-pack --lat 38.8418 --lon -77.3005 --radius 3000 --name "Fairfax VA 3 km"
+build/src/cli/zsim --pack data/fairfax-3km-pack --humans 10000 --step 60 --days 0.5      # offline from here on
+build/src/cli/zsim --data DIR_WITH_MFC_CSVS --radius 3000 ...                             # the MFC app's CSV files
+build/src/cli/zsim import-csv --data DIR_WITH_MFC_CSVS --out data/mfc-pack --lat .. --lon .. --radius ..
+cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache test
+```
+`build/src/app/CrossPlatformZombies --screenshot out.png` renders for 2 s, saves the window and quits (visual checks).
+This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
+
+## World cache
+`<pack>/cache/world.bin` holds the loader's output (grid, roads, buildings, land cover). Its key covers the pack's
+sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump that constant whenever
+SimWorldLoader's output changes**, or stale worlds will load.
+
+## Conventions (carried over from the MFC project)
+- The UI never takes the engine lock to draw: read `GetSnapshot()` / `GetCombatData()`. Other engine locks use `PriorityLock`.
+- Parallel human/zombie slices may only read shared state and write their own entity.
+- Tuning values are named constants in `SimConstants.h`.
+- Keep simcore behaviour identical to the MFC engine unless a change is deliberate and documented; new data-driven
+  behaviour goes behind a setting so old results stay reproducible.
+- LF line endings, UTF-8 source.

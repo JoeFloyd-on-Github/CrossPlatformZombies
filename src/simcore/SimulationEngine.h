@@ -1,0 +1,319 @@
+#pragma once
+#include <vector>
+#include <string>
+#include <thread>
+#include <mutex>
+#include <atomic>
+#include <random>
+#include <map>
+#include <array>
+#include <chrono>
+#include <deque>
+#include <memory>
+#include <functional>
+#include "SimTypes.h"
+#include "SimArchive.h"
+#include "SimWorkerPool.h"
+#include "SimSpatialGrid.h"
+#include "SimRoadGraph.h"
+#include "SimDistanceField.h"
+
+class SimulationEngine
+{
+public:
+    SimulationEngine();
+    ~SimulationEngine();
+
+    int GetSimTileIdx(double x, double y);
+    void UpdateEntityTile(Human& h);
+    void UpdateEntityTile(Zombie& z);
+    void UpdateEntityTile(SimResource& r);  // Resources may be picked up and moved by humans.  When humans die or turn into Zombies they drop any resources at their current location
+    void UpdateEntityTiles(SimRoad& r);  // Roads can span multiple tiles
+    void UpdateEntityTiles(SimBuilding& r);  // Buildings can span multiple tiles
+
+    void InitializeWorld(const SimParams& params, ProgressCallback onProgress);
+    void InitializeGrid(const SimParams& params);
+    void InitializeBuildings(const SimParams& params);
+    void Step(double dtSeconds);  // Advance the simulation by dtSeconds of sim time (normally SIM_SECONDS_PER_STEP)
+    void Serialize(SimArchive& ar);
+
+    void SetPaused(bool bPaused);
+    bool IsPaused() const { return m_bPaused; }
+
+    // --- RUNTIME CONTROLS (safe to call from the UI thread) ---
+    // Runs one step if the simulation is running or a single step was requested; returns false otherwise.
+    // Chooses the step size (user setting, or the combat slow-motion step) and publishes a new snapshot.
+    bool TryRunStep();
+    void RequestSingleStep() { m_PendingSingleSteps++; }
+    void SetStepSeconds(double s) { m_StepSeconds = s; }
+    double GetStepSeconds() const { return m_StepSeconds; }
+    // Speed: simulated seconds per real second (0 = unlimited). The step size doesn't change it.
+    void SetSpeedMultiplier(double x) { m_SpeedMultiplier = x; }
+    double GetSpeedMultiplier() const { return m_SpeedMultiplier; }
+    // Real seconds the sim loop should wait between the start of the last step and the next (0 = don't wait).
+    double GetPacingSeconds() const { return m_PacingSeconds; }
+    void SetAutoCombatSlowMo(bool b) { m_bAutoCombatSlowMo = b; }
+    bool GetAutoCombatSlowMo() const { return m_bAutoCombatSlowMo; }
+    bool IsCombatSlowMoActive() const { return m_bSlowMoActive; }
+    // World rectangle currently visible in the map view; combat inside it triggers slow-motion.
+    void SetFocusRect(double minX, double minY, double maxX, double maxY);
+
+    // Latest render snapshot (never blocks on a running step). May be null before the first world load.
+    std::shared_ptr<const RenderSnapshot> GetSnapshot() const;
+    // Rebuilds the snapshot from current state; call after changing the world outside of a step.
+    void PublishSnapshot();
+
+    // Latest attack log tail / combat history (never blocks). Refreshed by PublishSnapshot when they change.
+    std::shared_ptr<const CombatDataSnapshot> GetCombatData() const;
+    bool IsWorldReady() const { return m_bIsReady; }
+    std::recursive_mutex& GetMutex() { return m_Mutex; }
+
+    // Engine lock for everything except the simulation loop. The mutex isn't fair: a step loop that
+    // runs back-to-back (e.g. a Debug build that can't keep up with its pacing) re-acquires it
+    // immediately and could starve the UI thread forever. A PriorityLock registers as a waiter first,
+    // and TryRunStep() won't start another step while anyone is waiting, so a caller waits at most one step.
+    class PriorityLock {
+    public:
+        explicit PriorityLock(SimulationEngine& engine) : m_Engine(engine) {
+            ++m_Engine.m_LockWaiters;
+            m_Engine.m_Mutex.lock();
+            --m_Engine.m_LockWaiters;
+        }
+        ~PriorityLock() { m_Engine.m_Mutex.unlock(); }
+        PriorityLock(const PriorityLock&) = delete;
+        PriorityLock& operator=(const PriorityLock&) = delete;
+    private:
+        SimulationEngine& m_Engine;
+    };
+
+    SimStats GetGlobalStats();
+    std::vector<AttackEvent> GetRecentAttacks();
+    std::vector<CombatEncounter> GetCombatHistory();
+    std::string GetDescriptionAt(double x, double y, double radius = 5.0);
+
+    // NEW: Unified Selection
+    std::vector<SelectedEntity> GetSelectionInRect(double minX, double minY, double maxX, double maxY);
+
+    // RESTORED: Legacy method for MainFrm (Stats Pane)
+    // maxResults caps the combined number of entities copied out (copying a Human is expensive: it owns a History deque).
+    void GetEntitiesInRect(double minX, double minY, double maxX, double maxY, std::vector<Human>& outHumans, std::vector<Zombie>& outZombies, size_t maxResults = SIZE_MAX);
+
+    const SimParams& GetParams() const { return m_Params; }
+    // Feature source for GIS data: m_Params.Source, or the CSV files named in the params.
+    SimFeatureSource& GetFeatureSource();
+    // Set before Serialize() to load a save against a region pack (sources aren't saved).
+    void SetFeatureSource(std::shared_ptr<SimFeatureSource> source) { m_Params.Source = std::move(source); }
+    bool HasElevation() const { return m_HasElevation; }
+
+    // World cache (SimulationEngine_Cache.cpp): the loader's output (grid, roads, buildings, land cover) for
+    // a source + parameters, so later loads skip parsing and rasterising the GIS layers.
+    std::string WorldCacheKey(SimFeatureSource& source) const;
+    bool LoadWorldCache(const std::string& path, const std::string& key);
+    bool SaveWorldCache(const std::string& path, const std::string& key) const;
+    void InitializeWeather();       // (Re)starts the weather model for the current params (date, location)
+    const std::vector<SimBuilding>& GetBuildings() const { return m_Buildings; }
+    const std::vector<SimRoad>& GetRoads() const { return m_Roads; }
+    const std::vector<GridNode>& GetGrid() const { return WorldGrid; }
+    const std::vector<SimLandCover>& GetLandCover() const { return m_LandCover; }
+    const std::vector<Human>& GetHumans() const { return Humans; }
+    const std::vector<Zombie>& GetZombies() const { return Zombies; }
+    const std::vector<SimResource>& GetResources() const { return m_Resources; }
+
+    // --- INTERACTION ---
+    void SpawnHumanAt(double x, double y);
+    void SpawnZombieAt(double x, double y);
+    // Removes the nearest active human (removeHuman = true) or zombie within radiusMeters of (x, y).
+    void RemoveNearestEntity(double x, double y, double radiusMeters, bool removeHuman);
+    void PlaceResourceAt(double x, double y, int type);
+
+private:
+    void UpdateHumanSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset);
+    void UpdateZombieSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset);
+    void ClampToWorld(double& x, double& y, double* pDirX = nullptr, double* pDirY = nullptr) const;
+    // Grids/briefs over a subset (index list) or everyone (nullptr).
+    void RebuildHumanGrid(const std::vector<int>* subset = nullptr);
+    // Runs fn(begin, end, slice) over [0, count) split across the worker pool (serially if there is none).
+    // Only for passes that write nothing shared, or only their own slots.
+    void ParallelFor(int count, const std::function<void(int, int, unsigned)>& fn);
+    void FortifyShelters(double elapsedSeconds);
+    void RebuildZombieGrid(const std::vector<int>* subset = nullptr);
+    void AddCombatEvent(CombatEventType type, double fromX, double fromY, double toX, double toY);
+    bool DetectCombatInFocus();   // Also appends "threat" links for zombies near humans in the focus rect
+    double ChooseStepSeconds();
+    void UpdateTiming(double dtSeconds, std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point end);
+    // --- Society (SimulationEngine_Social.cpp): runs single-threaded every SOCIAL_UPDATE_SECONDS ---
+    void RunSocialUpdate(double dtSeconds);
+    void UpdatePlaces(double elapsedSeconds);
+    void FormGroups();
+    void UpdateAllegiances(double elapsedDays);
+    void RebuildGroupMembers();
+    void AssignNightShelters();
+    void ShareResources();
+    void ResolveBetrayals(double elapsedDays);
+    void ComputeSocialStats();
+    void ElectLeaders();
+    bool CommsUp() const;                            // Phones still working (first COMMS_FAIL_DAYS)
+    void RebuildFamilies();
+    bool JoinGroup(Human& h, int groupID, double allegiance);
+    void LeaveGroup(Human& h, int slot);
+    double TotalAllegiance(const Human& h) const;
+    void LogSocialEvent(const Human& actor, const Human& victim, const std::string& text);
+
+    // --- Population (SimulationEngine_Population.cpp) ---
+    void BuildBuildingIndex();
+    void GeneratePopulation();
+    int PickHome(bool preferHouse);
+    int NearestSchool(int level, double x, double y) const;
+    int PickNearby(const std::vector<int>& candidates, double x, double y, double maxMeters);
+    void AssignInitialGoals();
+
+    // --- Human AI helpers ---
+    void BuildHumanBriefs(const std::vector<int>* subset = nullptr); // Start-of-step copy read by the parallel human slices
+    double HumanSpeedFactor(const Human& h) const;   // Age and injury
+    bool IsVulnerable(const Human& h) const;
+    int IntactBuildingAt(double x, double y) const;  // Building at a point if it still stands, else -1
+    bool IsNight() const;
+    int DayOfWeek() const;                           // 0 = Sunday, from the weather calendar
+    void ResolveCombat(double dt, const std::vector<int>* humanSubset = nullptr);
+    // Runs one (sub)step's movement and combat phases for the given humans/zombies (nullptr = everyone).
+    // One update of the given humans/zombies (nullptr = all) over dt; grids and briefs are built from the
+    // visible sets (nullptr = all), which must include the updated ones.
+    void RunPhases(double dtSeconds, const std::vector<int>* humans, const std::vector<int>* zombies,
+                   const std::vector<int>* visibleHumans, const std::vector<int>* visibleZombies);
+    void RunAdaptive(double dtSeconds);   // Per-entity step levels for steps longer than FINE_STEP_SECONDS
+    SimDistanceField m_FieldZ, m_FieldH;  // Nearest zombie / nearest human, rebuilt per adaptive step
+    SimSpatialGrid m_TmpGridH, m_TmpGridZ; // Fine-level entities, for choosing what fine ticks need to see
+    void UpdateBuildings(double dt);
+
+    // Helpers
+    void BuildIntersectionCache();
+    std::string FindNearestIntersection(double x, double y);
+    void ConvertXYToLatLon(double x, double y, double& outLat, double& outLon);
+    double GetDistance(double x1, double y1, double x2, double y2);
+    void SpawnEntityOnRoad(double radius, double& outX, double& outY, double& outDirX, double& outDirY);
+    void BuildSpawnRoadList();
+    void EmitMoan(const Zombie& z);
+
+    // Loot Drop
+    void DropLoot(const Human& h);
+
+    double GetTerrainSpeed(int gridIdx, bool isZombie);
+    // Energy per metre relative to walking on a road (1.0); rises with vegetation, wet/soft ground and slope; water is the maximum.
+    double GetTerrainEffort(int gridIdx) const;
+    // Walks a calm human along the road raster for `distance` metres (heading for the nearest road first if off-road).
+    // Returns the effort-weighted distance travelled (metres x terrain effort) for the energy model.
+    double MoveAlongRoads(Human& h, double distance, std::mt19937& rng, const SimPoint* goal = nullptr);
+    // Heads for (gx, gy): along roads (preferring branches that close the distance), straight across country
+    // when close or when the road network isn't making progress. Returns effort-weighted metres.
+    double MoveTowardGoal(Human& h, double gx, double gy, double distance, double dtSeconds, std::mt19937& rng);
+    // Calm, goal-driven behaviour (wait, follow, find family, go home/shelter, stay home, scavenge).
+    double PursueGoal(Human& h, int self, double fullSpeed, double dtSeconds, std::mt19937& rng);
+    double GetDetectionRange(bool isZombie, int gridIdx);
+    int GetGridIdx(double x, double y) const;
+    std::pair<double, double> GetSmartRoadDir(double currX, double currY, double dx, double dy, const std::deque<SimPoint>& hist, std::mt19937& rng);
+    bool RectOverlap(double r1MinX, double r1MinY, double r1MaxX, double r1MaxY, double r2MinX, double r2MinY, double r2MaxX, double r2MaxY);
+
+    // Serialization
+    void HelperSerializeString(SimArchive& ar, std::string& s);
+    void HelperSerializeParams(SimArchive& ar, SimParams& p);
+    void HelperSerializeHuman(SimArchive& ar, Human& h);
+    void HelperSerializeZombie(SimArchive& ar, Zombie& z);
+    void HelperSerializeGridNode(SimArchive& ar, GridNode& g);
+    void HelperSerializePolygon(SimArchive& ar, SimPolygon& poly);
+    void ReportProgress(int percent, const std::string& msg);
+
+private:
+    SimParams m_Params;
+    bool m_bIsReady;
+    std::atomic<bool> m_bPaused;
+
+    std::vector<Human> Humans;
+    std::vector<Zombie> Zombies;
+    std::vector<GridNode> WorldGrid;
+    std::vector<SimRoad> m_Roads;
+    std::vector<SimBuilding> m_Buildings;
+    std::vector<SimResource> m_Resources;
+    std::vector<SimIntersection> m_Intersections;
+    SimSpatialGrid m_IntersectionGrid;   // Index into m_Intersections (built with them)
+    std::vector<SimLandCover> m_LandCover;   // Spline outlines of land-cover areas, for rendering
+    SimRoadGraph m_RoadGraph;                // Walking network for route planning (read-only during steps)
+    std::vector<SimFamily> m_Families;
+    std::vector<SimGroup> m_Groups;
+    std::vector<HumanBrief> m_Brief;         // Indexed like Humans
+    std::vector<int> m_HomeBuildings, m_WorkBuildings, m_ShopBuildings, m_SchoolBuildings;
+    double m_SocialTimer = 0.0;
+    double m_StartHour = 12.0;               // Time of day the simulation started (for elapsed time)
+    long long m_LastShelterDay = -1;
+    std::atomic<long> m_AbandonsThisStep{ 0 };
+    const std::vector<int>* m_pHumanList = nullptr;   // Index lists the update slices iterate (nullptr = all)
+    const std::vector<int>* m_pZombieList = nullptr;
+    std::vector<int> m_SpawnRoads;   // Indices of roads with at least one point inside the world
+    SimSpatialGrid m_HumanGrid;      // Active humans, rebuilt before the zombie phase
+    SimSpatialGrid m_ZombieGrid;     // Active zombies, rebuilt before the human phase and before combat
+    SimWeather m_Weather;            // Advanced at the start of each step; read-only during the parallel phases
+    std::atomic<long> m_ZombiesDecayedThisStep{ 0 };
+
+    SimStats m_Stats;
+    std::mt19937 rng;
+    ProgressCallback m_Callback;
+    bool m_HasElevation = false;
+    int m_NextEncounterID = 1;
+
+    std::vector<AttackEvent> m_AttackLog;
+    std::vector<SoundEvent> m_SoundBuffer;
+    std::vector<SoundEvent> m_PreviousFrameSounds;
+    std::map<int, CombatEncounter> m_ActiveEncounters;
+    std::vector<CombatEncounter> m_HistoryEncounters;
+
+    std::vector<SimTile> m_SimTiles;
+    std::vector<std::unique_ptr<std::mutex>> m_TileMutexes; // One mutex per tile for thread-safe moves
+    double m_SimTileSize;
+    int m_TileRows;
+    int m_TileCols;
+
+    std::recursive_mutex m_Mutex;
+    std::mutex m_SoundMutex;
+
+    // Persistent workers for the per-step human/zombie updates (created on first Step).
+    std::unique_ptr<SimWorkerPool> m_pWorkers;
+
+    // Runtime controls
+    std::atomic<double> m_StepSeconds{ SIM_SECONDS_PER_STEP };
+    std::atomic<double> m_SpeedMultiplier{ DEFAULT_SIM_RATE };
+    std::atomic<double> m_PacingSeconds{ 0.0 };
+    std::chrono::steady_clock::time_point m_LastPublish{};
+    bool m_bSnapshotStale = false;   // A step ran whose snapshot was skipped (throttled)
+    bool m_bCombatSlow = false;      // Combat in view (or recently): slow-motion step and speed apply
+    std::atomic<bool> m_bAutoCombatSlowMo{ true };
+    std::atomic<bool> m_bSlowMoActive{ false };
+    std::atomic<int> m_PendingSingleSteps{ 0 };
+    std::atomic<int> m_LockWaiters{ 0 };   // Threads blocked in PriorityLock
+    std::chrono::steady_clock::time_point m_LastCombatInFocus;  // Sim thread only
+    double m_LastStepSeconds = 0.0;
+    std::vector<std::vector<int>> m_CombatScan;   // Per-slice results of ResolveCombat's parallel scan
+    // Step timing: raw ms for the step in progress, then smoothed into m_Stats by TryRunStep.
+    struct PhaseTimes { double Grids = 0, Humans = 0, Zombies = 0, Combat = 0, Post = 0, Social = 0, Snapshot = 0; } m_Phase;
+    std::chrono::steady_clock::time_point m_RateWindowStart{}, m_LastStepEnd{};
+    double m_RateSim = 0.0, m_RateBusy = 0.0; long m_RateSteps = 0;
+    PhaseTimes m_WinPhase; double m_WinStepMs = 0.0, m_WinMaxMs = 0.0;   // Sums over the current window
+    unsigned long long m_StepNumber = 0;
+
+    struct FocusRect { bool Valid = false; double MinX = 0, MinY = 0, MaxX = 0, MaxY = 0; };
+    FocusRect m_Focus;
+    mutable std::mutex m_FocusMutex;
+
+    // Combat visualisation data, rebuilt each step under m_Mutex
+    std::vector<CombatLink> m_StepLinks;
+    std::deque<CombatEvent> m_RecentEvents;
+    bool m_bCombatInFocus = false;
+
+    std::shared_ptr<const RenderSnapshot> m_pSnapshot;
+    std::shared_ptr<const CombatDataSnapshot> m_pCombatData;
+    size_t m_CombatDataSignature = (size_t)-1;   // Changes whenever the attack log or encounter lists change
+    std::chrono::steady_clock::time_point m_LastCombatDataPublish;
+    mutable std::mutex m_SnapshotMutex;
+
+    // Striped locks guarding building stores while human update slices scavenge in parallel.
+    static const size_t BUILDING_LOCK_STRIPES = 256;
+    std::array<std::mutex, BUILDING_LOCK_STRIPES> m_BuildingLocks;
+};

@@ -1,0 +1,8 @@
+add_executable(world_cache_test world_cache_test.cpp)
+target_link_libraries(world_cache_test PRIVATE simcore gisdata)
+
+# Needs a region pack: cmake -DCPZ_TEST_PACK=/path/to/pack, then ctest.
+set(CPZ_TEST_PACK "" CACHE PATH "Region pack used by data-dependent tests")
+if(CPZ_TEST_PACK)
+  add_test(NAME world_cache COMMAND world_cache_test ${CPZ_TEST_PACK})
+endif()

@@ -1,0 +1,308 @@
+#include "SimulationEngine.h"
+#include "SimWorldLoader.h"
+
+void SimulationEngine::Serialize(SimArchive& ar)
+{
+    PriorityLock lock(*this);
+    if (ar.IsStoring()) {
+        // Header
+        std::string magic = "ZOMBIESIM_V4";   // V3 = V2 + start date, energy; V4 = V3 + society (families, goals, groups)
+        HelperSerializeString(ar, magic);
+
+        HelperSerializeParams(ar, m_Params);
+
+        // Grid
+        int gridSize = (int)WorldGrid.size();
+        ar << gridSize;
+        for (auto& n : WorldGrid) HelperSerializeGridNode(ar, n);
+
+        // Buildings
+        int bCount = (int)m_Buildings.size();
+        ar << bCount;
+        for (auto& b : m_Buildings) {
+            ar << b.ID << b.Floors << b.IsSecure << b.IsDestroyed << b.Health << b.MaxHealth;
+            ar << b.MaxOccupants << b.CurrentOccupants << b.ResidentGroupID;
+            ar << (int)b.type;
+            // NEW: Resources
+            ar << b.FoodStoreDays << b.BottledWaterDays << b.GunStore << b.AmmoStore;
+            HelperSerializePolygon(ar, b.geometry);
+        }
+
+        // Roads
+        int rCount = (int)m_Roads.size();
+        ar << rCount;
+        for (auto& r : m_Roads) {
+            ar << r.ID << (int)r.type;
+            HelperSerializeString(ar, r.name);
+            HelperSerializePolygon(ar, r.geometry);
+        }
+
+        // Humans
+        int hCount = (int)Humans.size();
+        ar << hCount;
+        for (auto& h : Humans) HelperSerializeHuman(ar, h);
+
+        // Zombies
+        int zCount = (int)Zombies.size();
+        ar << zCount;
+        for (auto& z : Zombies) HelperSerializeZombie(ar, z);
+
+        // NEW: Resources (Dropped items)
+        int resCount = (int)m_Resources.size();
+        ar << resCount;
+        for (auto& r : m_Resources) {
+            ar << r.ID << (int)r.Type << r.X << r.Y << r.Amount << r.IsActive;
+        }
+
+        // V3: appended so V2 files still load (missing values fall back to defaults).
+        ar << m_Params.StartYear << m_Params.StartMonth << m_Params.StartDay;
+        for (auto& h : Humans) ar << h.Energy << h.EnergyCapacity;
+
+        // V4: building use, people's identity/goals/group memberships, and the groups.
+        for (auto& b : m_Buildings) ar << b.SchoolLevel << b.IsShop << b.CenterX << b.CenterY << b.Area << b.HouseholdCapacity;
+        for (auto& h : Humans) {
+            ar << h.Age << h.Sex << h.FamilyID << h.HomeBuildingID << h.Loyalty << h.HealthHP;
+            ar << h.Goal << h.GoalHumanID << h.GoalX << h.GoalY << h.ShelterBuildingID;
+            ar << h.PlaceKey << h.PlaceDwellSeconds << h.NumGroups;
+            for (int g = 0; g < h.NumGroups; ++g)
+                ar << h.Groups[g].GroupID << h.Groups[g].Allegiance << h.Groups[g].JoinedDay << h.Groups[g].TenureDays << h.Groups[g].Order;
+        }
+        ar << (int)m_Groups.size();
+        for (auto& g : m_Groups) ar << g.Active << g.FoundedDay;
+        ar << m_LastShelterDay;
+
+    }
+    else {
+        // Loading
+        std::string magic;
+        HelperSerializeString(ar, magic);
+        const bool isV4 = (magic == "ZOMBIESIM_V4");
+        const bool isV3 = (magic == "ZOMBIESIM_V3") || isV4;   // Each version is a superset of the one before
+        const bool isV2 = (magic == "ZOMBIESIM_V2") || isV3;   // V3 is a superset of V2
+
+        HelperSerializeParams(ar, m_Params);
+
+        // Grid
+        int gridSize; ar >> gridSize;
+        WorldGrid.resize(gridSize);
+        for (int i = 0; i < gridSize; i++) HelperSerializeGridNode(ar, WorldGrid[i]);
+
+        // Buildings
+        int bCount; ar >> bCount;
+        m_Buildings.resize(bCount);
+        for (int i = 0; i < bCount; i++) {
+            ar >> m_Buildings[i].ID >> m_Buildings[i].Floors >> m_Buildings[i].IsSecure >> m_Buildings[i].IsDestroyed >> m_Buildings[i].Health >> m_Buildings[i].MaxHealth;
+            ar >> m_Buildings[i].MaxOccupants >> m_Buildings[i].CurrentOccupants >> m_Buildings[i].ResidentGroupID;
+            int type; ar >> type; m_Buildings[i].type = (BuildingType)type;
+
+            if (isV2) {
+                ar >> m_Buildings[i].FoodStoreDays >> m_Buildings[i].BottledWaterDays >> m_Buildings[i].GunStore >> m_Buildings[i].AmmoStore;
+            }
+            else {
+                m_Buildings[i].FoodStoreDays = 0; m_Buildings[i].BottledWaterDays = 0; m_Buildings[i].GunStore = 0; m_Buildings[i].AmmoStore = 0;
+            }
+            HelperSerializePolygon(ar, m_Buildings[i].geometry);
+        }
+
+        // Roads
+        int rCount;
+        ar >> rCount;
+        m_Roads.resize(rCount);
+        for (int i = 0; i < rCount; i++) {
+            ar >> m_Roads[i].ID;
+            int type; ar >> type; m_Roads[i].type = (RoadType)type;
+            HelperSerializeString(ar, m_Roads[i].name);
+            HelperSerializePolygon(ar, m_Roads[i].geometry);
+        }
+
+        // Humans
+        int hCount;
+        ar >> hCount;
+        Humans.resize(hCount);
+        for (int i = 0; i < hCount; i++) HelperSerializeHuman(ar, Humans[i]);
+
+        // Zombies
+        int zCount; ar >> zCount;
+        Zombies.resize(zCount);
+        for (int i = 0; i < zCount; i++) HelperSerializeZombie(ar, Zombies[i]);
+
+        // NEW: Resources
+        m_Resources.clear();
+        if (isV2) {
+            int resCount;
+            ar >> resCount;
+            m_Resources.resize(resCount);
+            for (int i = 0; i < resCount; i++) {
+                int rType;
+                ar >> m_Resources[i].ID >> rType >> m_Resources[i].X >> m_Resources[i].Y >> m_Resources[i].Amount >> m_Resources[i].IsActive;
+                m_Resources[i].Type = (ResourceType)rType;
+            }
+        }
+
+        if (isV3) {
+            ar >> m_Params.StartYear >> m_Params.StartMonth >> m_Params.StartDay;
+            for (auto& h : Humans) ar >> h.Energy >> h.EnergyCapacity;
+        }
+        else {
+            SimParams defaults;   // Older saves: assume today's date and fully rested people
+            m_Params.StartYear = defaults.StartYear; m_Params.StartMonth = defaults.StartMonth; m_Params.StartDay = defaults.StartDay;
+            for (auto& h : Humans) { h.Energy = 1.0; h.EnergyCapacity = 1.0; }
+        }
+        if (isV4) {
+            for (auto& b : m_Buildings) ar >> b.SchoolLevel >> b.IsShop >> b.CenterX >> b.CenterY >> b.Area >> b.HouseholdCapacity;
+            for (auto& h : Humans) {
+                ar >> h.Age >> h.Sex >> h.FamilyID >> h.HomeBuildingID >> h.Loyalty >> h.HealthHP;
+                ar >> h.Goal >> h.GoalHumanID >> h.GoalX >> h.GoalY >> h.ShelterBuildingID;
+                ar >> h.PlaceKey >> h.PlaceDwellSeconds >> h.NumGroups;
+                h.NumGroups = (std::min)((std::max)(h.NumGroups, 0), MAX_GROUPS_PER_HUMAN);
+                for (int g = 0; g < h.NumGroups; ++g)
+                    ar >> h.Groups[g].GroupID >> h.Groups[g].Allegiance >> h.Groups[g].JoinedDay >> h.Groups[g].TenureDays >> h.Groups[g].Order;
+            }
+            int groupCount = 0; ar >> groupCount;
+            m_Groups.assign((std::max)(0, groupCount), SimGroup());
+            for (int g = 0; g < (int)m_Groups.size(); ++g) { m_Groups[g].ID = g; ar >> m_Groups[g].Active >> m_Groups[g].FoundedDay; }
+            ar >> m_LastShelterDay;
+        }
+        else {
+            // Older saves have no households: everyone treats where they are now as home.
+            m_Groups.clear();
+            m_LastShelterDay = -1;
+            for (auto& h : Humans) {
+                h.FamilyID = -1; h.HomeBuildingID = -1; h.ShelterBuildingID = -1;
+                h.HomeX = h.X; h.HomeY = h.Y; h.HasHome = true;
+                h.Goal = GOAL_AT_HOME; h.GoalHumanID = -1; h.NumGroups = 0;
+            }
+        }
+        BuildIntersectionCache();   // Encounter locations ("X & Y") were empty after loading a save
+        m_RoadGraph.Build(m_Roads);
+        RebuildFamilies();
+        RebuildGroupMembers();
+        ComputeSocialStats();
+        m_SocialTimer = 0.0;
+        m_StartHour = 0.0;   // Not saved: elapsed time is approximated from midnight of day 0
+        ElectLeaders();
+        InitializeWeather();
+
+        // Land-cover outlines aren't saved; rebuild them from the environment file (the grid itself was loaded).
+        m_LandCover.clear();
+        SimWorldLoader::LoadEnvironment(GetFeatureSource(), m_Params, nullptr, &m_LandCover);
+
+        // REBUILD TILES
+        m_SimTiles.clear();
+        // Recalculate tile sizing based on loaded params
+        double worldWidth = m_Params.RadiusMeters * 2.0;
+        m_SimTileSize = 1000.0;
+        int cells = (int)std::ceil(worldWidth / m_SimTileSize);
+        if (cells * cells > 4096) {
+            m_SimTileSize = worldWidth / 64.0;
+            cells = 64;
+        }
+        m_TileCols = cells; m_TileRows = cells;
+        m_SimTiles.resize(m_TileCols * m_TileRows);
+
+        m_TileMutexes.clear();
+        m_TileMutexes.resize(m_SimTiles.size());
+        for (size_t i = 0; i < m_TileMutexes.size(); ++i) m_TileMutexes[i] = std::make_unique<std::mutex>();
+
+        for (auto& h : Humans) {
+            h.CurrentTileID = -1;
+            if (h.IsActive) UpdateEntityTile(h);
+        }
+        for (auto& z : Zombies) {
+            z.CurrentTileID = -1;
+            if (z.IsActive) UpdateEntityTile(z);
+        }
+
+        m_Stats.BuildingsDestroyed = 0;
+        for (const auto& b : m_Buildings) if (b.IsDestroyed) m_Stats.BuildingsDestroyed++;
+
+        m_bIsReady = true;
+        PublishSnapshot();
+    }
+}
+
+void SimulationEngine::HelperSerializeString(SimArchive& ar, std::string& s) {
+    if (ar.IsStoring()) ar << s;
+    else ar >> s;
+}
+
+void SimulationEngine::HelperSerializeParams(SimArchive& ar, SimParams& p) {
+    if (ar.IsStoring()) {
+        ar << p.CenterLat << p.CenterLon << p.RadiusMeters;
+        ar << p.HumanCount << p.ZombieCount << p.SimStepsPerSecond;
+        ar << p.CurrentTimeOfDay << p.TotalSimDays;
+    }
+    else {
+        ar >> p.CenterLat >> p.CenterLon >> p.RadiusMeters;
+        ar >> p.HumanCount >> p.ZombieCount >> p.SimStepsPerSecond;
+        ar >> p.CurrentTimeOfDay >> p.TotalSimDays;
+    }
+}
+
+void SimulationEngine::HelperSerializeGridNode(SimArchive& ar, GridNode& n) {
+    if (ar.IsStoring()) {
+        ar << n.ID << (int)n.Terrain << (int)n.Building << n.IsRoad << n.IsWater;
+        ar << n.Elevation << n.VegetationDensity << n.BuildingRefID;
+    }
+    else {
+        int t, b;
+        ar >> n.ID >> t >> b >> n.IsRoad >> n.IsWater;
+        n.Terrain = (TerrainType)t;
+        n.Building = (BuildingType)b;
+        ar >> n.Elevation >> n.VegetationDensity >> n.BuildingRefID;
+    }
+}
+
+void SimulationEngine::HelperSerializeHuman(SimArchive& ar, Human& h) {
+    if (ar.IsStoring()) {
+        ar << h.ID << h.IsActive << h.X << h.Y << (int)h.State;
+        // UPDATED: New resource fields
+        ar << h.FoodDays << h.WaterDays << h.NumGuns << h.AmmoCount;
+        ar << h.HomeX << h.HomeY << h.TargetBuildingID;
+        ar << h.RealHomeX << h.RealHomeY << h.HasHome << h.RefugeTimer;
+        ar << h.IsPanicked << h.DistTraveledForFood << h.CurrentFloor << h.IsInfected;
+        ar << h.GroupID << h.IsLeader << h.MoveDirX << h.MoveDirY;
+    }
+    else {
+        int state;
+        ar >> h.ID >> h.IsActive >> h.X >> h.Y >> state;
+        h.State = (HumanState)state;
+        // UPDATED: New resource fields
+        ar >> h.FoodDays >> h.WaterDays >> h.NumGuns >> h.AmmoCount;
+        ar >> h.HomeX >> h.HomeY >> h.TargetBuildingID;
+        ar >> h.RealHomeX >> h.RealHomeY >> h.HasHome >> h.RefugeTimer;
+        ar >> h.IsPanicked >> h.DistTraveledForFood >> h.CurrentFloor >> h.IsInfected;
+        ar >> h.GroupID >> h.IsLeader >> h.MoveDirX >> h.MoveDirY;
+
+        // FIX: Removed h.HasGun logic
+    }
+}
+
+void SimulationEngine::HelperSerializeZombie(SimArchive& ar, Zombie& z) {
+    if (ar.IsStoring()) {
+        ar << z.ID << z.IsActive << z.X << z.Y << (int)z.State;
+        ar << z.OriginX << z.OriginY << z.Degradation << z.Health;
+        ar << z.TargetHumanID << z.OriginalHumanID << z.MoanTimer;
+        ar << z.RoadDirX << z.RoadDirY << z.WaitTimer;
+    }
+    else {
+        int state;
+        ar >> z.ID >> z.IsActive >> z.X >> z.Y >> state;
+        z.State = (ZombieState)state;
+        ar >> z.OriginX >> z.OriginY >> z.Degradation >> z.Health;
+        ar >> z.TargetHumanID >> z.OriginalHumanID >> z.MoanTimer;
+        ar >> z.RoadDirX >> z.RoadDirY >> z.WaitTimer;
+    }
+}
+
+void SimulationEngine::HelperSerializePolygon(SimArchive& ar, SimPolygon& poly) {
+    if (ar.IsStoring()) {
+        ar << (int)poly.size();
+        for (const auto& p : poly) ar << p.x << p.y;
+    }
+    else {
+        int count; ar >> count;
+        poly.resize(count);
+        for (int i = 0; i < count; i++) ar >> poly[i].x >> poly[i].y;
+    }
+}
