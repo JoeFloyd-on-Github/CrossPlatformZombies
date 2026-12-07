@@ -263,6 +263,15 @@ void SimWorldLoader::LoadBuildings(SimFeatureSource& source, const SimParams& pa
             b.geometry = poly;
             ComputeFootprint(poly, b.CenterX, b.CenterY, b.Area);
             ClassifyBuilding(building, amenity, name, b);
+            // Untyped buildings in residential land use are homes: houses when small, apartments when large
+            // (e.g. Las Vegas maps most apartment blocks as building=yes inside landuse=residential).
+            if ((building.empty() || building == "yes") && amenity.empty() && tags["shop"].empty() && !grid.empty()) {
+                const int gs = (int)std::sqrt((double)grid.size());
+                const double cell = params.RadiusMeters * 2.0 / gs;
+                const int gx = (int)((b.CenterX + params.RadiusMeters) / cell), gy = (int)((b.CenterY + params.RadiusMeters) / cell);
+                if (gx >= 0 && gy >= 0 && gx < gs && gy < gs && grid[(size_t)gy * gs + gx].Terrain == T_RESIDENTIAL && b.Area >= YARD_BUILDING_MAX_AREA)
+                    b.type = APARTMENT;
+            }
             if (!shop.empty() && b.type != SCHOOL) { if (b.type != COMMERCIAL) b.type = COMMERCIAL; b.IsShop = true; }
             b.HeightM = std::clamp(height, 0.0, 400.0);
             if (levels >= 1) b.Floors = (int)std::lround(std::min(levels, 120.0));

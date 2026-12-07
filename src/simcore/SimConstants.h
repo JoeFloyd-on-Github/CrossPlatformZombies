@@ -22,7 +22,8 @@ constexpr int GetBValue(COLORREF c) { return (c >> 16) & 0xFF; }
 // --- WORLD CACHE ---
 // Bump whenever SimWorldLoader's output changes (classification, rasterising, splines, elevation sampling)
 // or the cache layout changes, so stale caches are rebuilt instead of loaded.
-const int WORLD_CACHE_VERSION = 4;   // 2: building height, levels, shop tag, POI kind; 3: OSM address; 4: PATH roads
+const int WORLD_CACHE_VERSION = 5;   // 2: building height, levels, shop tag, POI kind; 3: OSM address; 4: PATH roads;
+                                       // 5: untyped buildings in residential land use are apartments
 
 // --- DEFAULTS ---
 const double DEFAULT_CENTER_LAT = 38.8418;

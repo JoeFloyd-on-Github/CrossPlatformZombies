@@ -72,5 +72,29 @@ blocks with jobs (184k jobs). Retrying didn't help: the downloads were the adver
 `gzip -t` showed the files are valid. The fault is GDAL's `/vsigzip/` reader over an in-memory buffer.
 **Workaround:** decompress with zlib directly (`inflateInit2` with automatic gzip detection, multi-member
 support); a file that doesn't decompress completely is retried, never half-used. Fairfax 20 km now has 1.27M
-jobs (8,313 Virginia + 1,167 Maryland + 652 DC blocks), Manhattan 5.8M (was 4.9M). The earlier 3 km and 8 km
-packs were affected too and were refreshed.
+jobs (8,313 Virginia + 1,167 Maryland + 652 DC blocks), Manhattan 5.8M (was 4.9M). Re-fetching the earlier 3 km
+and 8 km packs gave the same counts as before (47k and 221k jobs), so they had not been affected.
+
+### OSM import and first loads
+
+Importing the Geofabrik extracts with GDAL's OSM driver took 18–81 s per pack (the Overpass route needed ~1 hour
+for 8 km). Cold loads (building the world cache) on this 12-core VM, with 30–50k people:
+
+| Pack | Buildings | Roads | POIs | Census pop. | Jobs | Elevation | Cold load | Peak RAM |
+|---|---|---|---|---|---|---|---|---|
+| Fairfax 20 km | 453,956 | 260,610 | 18,492 | 2.04 M | 1.23 M | -62..173 m | 46 s | 1.9 GB |
+| Las Vegas 20 km | 316,076 | 241,744 | 9,210 | 1.98 M | 1.09 M | 427..1,631 m | 34 s | 1.7 GB |
+| Hollywood 20 km | 1,461,087 | 366,594 | 30,646 | 5.22 M | 2.99 M | -5..1,765 m | 89 s | 2.6 GB |
+| Newport News 20 km | 194,420 | 59,623 | 2,727 | 0.48 M | 0.20 M | -18..56 m | 17 s | 1.1 GB |
+
+**Problem: Las Vegas couldn't house its census population.** 440,726 of ~805k housing units found no home with room:
+216k of Las Vegas's buildings are tagged only `building=yes`, and untyped buildings over 300 m² were classed as
+commercial, so most apartment blocks counted as businesses. **Workaround:** an untyped building of at least 300 m²
+whose centre lies in OSM `landuse=residential` is an apartment block (houses below that size were already homes).
+Unplaced units fell to 46,749 (1.84 M of 1.98 M people housed). World cache version 5.
+
+**Not fixed:** Fairfax's DEM minimum of -62 m is below sea level for an inland area; most likely a bad 3DEP pixel
+over water near the region edge (worth checking); the grid stores it as-is.
+
+**Size limit:** the full census populations (2–11 million) don't fit: each simulated person carries a movement
+history and route, so runs on these packs should pass `--humans N` (tested up to 50,000) rather than `--humans census`.
