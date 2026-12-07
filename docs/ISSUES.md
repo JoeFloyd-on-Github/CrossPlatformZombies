@@ -1,0 +1,64 @@
+# Open issues and possible improvements
+
+Collected from the work log in `docs/ARCHITECTURE.md` (§10–§11) and from testing. Status as of 2026-12-07.
+
+## Not yet verified
+- **Windows and macOS builds** have never been compiled. The first check is the GitHub Actions build started by
+  the push of `main`; MSVC (`/permissive-`) and the Metal backend may need fixes.
+- **Real-GPU frame rate** (M3 target: 60 fps) has never been measured. The dev VM renders on llvmpipe (CPU) at
+  4–15 fps with 0.1–0.65 M triangles drawn.
+- **A full 20 km region** (the MFC app's radius) has not been built or run. Use `zsim fetch --osm-file` with a
+  Geofabrik `.osm.pbf`; public Overpass is too unreliable at that size. Load time, memory (cost grid, land-cover
+  texture up to 4096²) and step time at ~100k+ people are unknown.
+
+## Milestone M6 (not started)
+- Region manager in the app (create / update packs without `zsim fetch`).
+- Map labels (street names, places) and density heat maps for the zoomed-out view.
+- Packaging: Windows installer, macOS `.app`, Linux AppImage.
+
+## Simulation
+- **Line-of-sight cost.** Day-mean step 275–387 ms vs 266–315 ms without cover (10k people, 3 km). Ideas: cache
+  sight results per person between ticks, cheaper DDA traversal, skip detection for people deep indoors.
+- **Flee energy model** (from MFC): running costs 2.5x energy per metre in a straight line over any terrain, so
+  people who do run end up exhausted far from home. Cover makes this rarer but the model is unchanged.
+- **Balance noise.** Comparisons use two one-day runs per variant; single runs swing widely (31 vs 515 infections
+  with the same settings). Needs more runs, longer runs, and seeds for reproducibility (the RNG is time-seeded).
+- **Thirst wave on day 4** (from MFC, not investigated): thousands die of thirst together around day 3.75.
+- **Violent betrayal is rare** (from MFC): 2 in ~6 days.
+- **Commute stats**: "commuting home" counts people resting on the way; with cover it is ~1,300 at 14:00.
+- **Census housing**: 1,533 of 22,234 housing units in the 3 km pack can't be placed (no OSM home with room within
+  3 km); blocks whose homes aren't mapped in OSM rely on neighbours. Microsoft/Overture building footprints would help.
+- **Home points off the building grid**: ~1,700 of 60k fall in cells owned by a road or neighbouring building
+  (dense rows); walls of the neighbour still protect, but it isn't exact.
+- **Generated addresses** can repeat for nearby buildings; numbering is estimated from distance along the road.
+- **Routing**: cost grid is static (destroyed buildings become rubble at query time only); planning budget can
+  delay plans in large worlds; grid windows are capped at 4 km, so long off-road fallbacks walk straight.
+- **NLCD land cover** is fetched but not used to fill gaps in OSM land use.
+- **Building heights** come from OSM where mapped (888 of 78k buildings at 8 km); others use a typical height per use.
+- **POIs**: 173 survival-relevant POIs at 8 km; gun shops weren't found in the test areas.
+- **Weather**: humans don't react to rain or cold; food/water don't affect energy (from MFC).
+- **Groups** don't pick new shelters or migrate (from MFC).
+
+## Save / load
+- Combat history and the attack log aren't saved (as in MFC); they start empty after a load.
+- Last-known family positions and the comms clock aren't saved (from MFC).
+- Saves need their region pack at the same path.
+
+## Rendering / UI
+- Destroyed buildings change colour but keep their height.
+- Building courtyards (inner rings) are filled in roofs; only outer rings are extruded.
+- No undo for right-click actions; no way to reload the same world with new settings except New World.
+- Overlay (QPainter) repaints the whole window when zoomed in; fine on this VM, but a GPU overlay would scale better.
+- The selection marker isn't shown for buildings.
+
+## Data fetching
+- Public Overpass servers are often overloaded (504) or broken; tiles retry across servers and resume, but large
+  areas can take an hour.
+- Census, LODES and NOAA fetchers are US-only; outside the US only OSM + Copernicus-style sources would work
+  (not implemented).
+- MFC CSV import doesn't carry OSM addresses, levels or POIs.
+
+## Engineering
+- Steps 1 and 2 of the behaviour work share one commit (`c340fa9`).
+- Tests: only `world_cache_test` and `homes_test`, both needing a local region pack; no CI tests run.
+- `GetSmartRoadDir` and the legacy stats getters are unused leftovers from MFC.
