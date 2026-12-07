@@ -283,3 +283,115 @@ People now live where the census puts them (denser blocks, fewer empty houses), 
 10,000 of the 20,273 census housing units filled, homes are a random half of the real ones.
 
 ![Tysons towers at their OSM heights](img/m5-building-heights.png)
+
+---
+
+## 11. Behaviour work after M5 (2026-12-07)
+
+All balance numbers: 3 km Fairfax pack, 10,000 humans, 10 zombies, 1-minute steps, start Monday 10:00, one sim day,
+two runs each (`zsim ... --days 1`), on this 12-core VM. Single runs vary a lot (one early cluster can add
+hundreds of infections), so read ranges, not single values. "M5" is the region-data model before these changes.
+
+| Step | Infected after 1 day | At home at 14:00 | Resting at 14:00 | Step time (ms, day mean) |
+|---|---|---|---|---|
+| Legacy MFC model (`--legacy`) | 80, 18 | 3,270, 3,325 | 5,854, 5,749 | 292, 382 |
+| M5 region data | 135, 201 | 3,202, 5,250 | 5,801, 4,075 | 661, 557 |
+| + home addresses | 212, 148 | 3,316, 3,867 | 5,714, 5,244 | 715, 703 |
+| + cost-grid routing | 43, 4 | 4,412, 3,709 | 4,733, 5,402 | 266, 315 |
+| + commute and school return | 31, 515 | 3,885, 3,643 | 5,234, 5,415 | 423, 2,646 |
+| + cover and concealment | 2, 1 | 9,100, 9,152 | 479, 524 | 387, 275 |
+
+### 11.1 Home addresses (`SimulationEngine_Homes.cpp`)
+**Problem.** Census housing units were poured into whatever homes OSM maps in a block, with no cap: one apartment
+building in the 3 km pack held 830 households, and everyone's "home" was the building centroid, so hundreds of
+people shared one point and walked to the middle of the building.
+
+**Approach.**
+- Capacity per home: houses 1 household (2 if the footprint is at least `HOUSE_DUPLEX_MIN_AREA` = 250 m²),
+  apartments floor area x floors / `FLOOR_AREA_PER_HOUSEHOLD` (90 m²; floors from OSM, else
+  `APARTMENT_DEFAULT_FLOORS` = 3). A block's units fill its own homes up to capacity; the rest go to the nearest
+  homes with room within `HOME_OVERFLOW_MAX_METERS` (3 km); what is left is reported. When every unit is taken,
+  further people join existing households (relatives/lodgers) instead of overfilling buildings.
+- Every building gets a door on the edge facing the nearest road (`DOOR_ROAD_SEARCH_METERS`), set
+  `DOOR_INSET_METERS` inside the walls; every household gets its own home point (apartment units spread around the
+  outline from the door) and an address: OSM `addr:housenumber`/`addr:street`, else a number generated from the
+  position along the nearest named road (`ADDRESS_METERS_PER_NUMBER_PAIR`, even/odd by side), plus Apt/Unit.
+  Home points claim their 10 m grid cell for the building so walls protect people at home.
+- `HomeX/HomeY` is the home point and the route target; addresses show in Selection and labels.
+- Stat `MaxPeoplePerHomePoint`; `tests/homes_test` checks addresses, capacity and the maximum (≤ 20).
+
+**Result.** 3 km pack at the census population (60,104 people): 15,184 units in their own block, 5,517 in nearby
+blocks, 1,533 unplaced; no building over capacity; at most 16 people share a home point (was 232+ at one
+centroid). At 10,000 people the maximum is 5.
+
+### 11.2 Road preference and routing (`SimulationEngine_Routing.cpp`)
+**Problem.** `MoveTowardGoal` used fixed rules: road route or a straight line, and after 30 minutes without
+progress an hour of cross-country walking, through buildings and water.
+
+**Approach.**
+- A walking-cost grid from the 10 m sim grid: streets 1.0 per metre, paths 1.15 (`ROUTE_COST_PATH`; new `PATH`
+  road type for footways/trails), open ground ~1.4, woods/wetland/sand by `GetTerrainEffort`, all times the slope
+  factor (`TERRAIN_EFFORT_PER_GRADE`); buildings and water blocked, rubble `ROUTE_COST_RUBBLE`, the start/goal
+  building `ROUTE_COST_OWN_BUILDING`.
+- Two-level plans: grid A* to one of `ROUTE_ACCESS_CANDIDATES` nearby road nodes, the road graph, grid A* from a
+  node to the goal; for trips up to `ROUTE_GRID_DIRECT_MAX_METERS` (1.5 km) also a direct grid plan, and the
+  cheaper is walked. Grid paths are string-pulled (straight shortcuts that cost no more).
+- No progress for `ROUTE_STUCK_SECONDS` (5 min): re-plan locally to a point `ROUTE_LOCAL_REPLAN_METERS` along the
+  route. Searches share `ROUTE_PLAN_BUDGET_PER_STEP` expansions per step (spreads the start-up burst).
+- Stats: road share, detour ratio, plans and re-plans per step.
+
+**Result.** 66–68% of goal-directed walking is on roads/paths; routes average 1.19x the straight line. Re-plans
+fall from ~50 per step in the first minutes to ~0 once people settle. Infections dropped (43 and 4) because
+people no longer cut straight through blocks into zombies; day-mean step time fell to 266–315 ms.
+
+### 11.3 Commute and school return
+**Problem.** Everyone simply headed home at the start; under-10s away from home waited 4 hours, then walked alone.
+
+**Approach.** Each person records where the outbreak found them (`OutingKind`: work, school, shop) until they get
+home. Ages 10+ and adults head home at once. Under-10s at school wait for a parent until `SCHOOL_END_HOUR`
+(15:00); then each joins classmates within `CLASSMATE_GATHER_METERS` whose homes lie within
+`CLASSMATE_BEARING_DEGREES` of their own direction: the group follows the child going farthest, and the others
+peel off within `CLASSMATE_PEEL_OFF_METERS` of home. Stats: still at work, still at school, commuting home.
+
+**Result.** ~720–840 young children stay at school until 15:00, then at-school drops to single digits within an
+hour as walking groups leave. "Commuting home" stays near 5,000 for hours, because most commuters are
+resting, exhausted from fleeing zombies seen up to 500 m away (the MFC flee model); 11.4 addresses that.
+One of the two runs had a large outbreak cluster (515).
+
+### 11.4 Cover and concealment (`SimulationEngine_Cover.cpp`)
+**Problem.** Detection was a pure distance check through buildings and hills, and the only response was to run
+flat out (2.5x energy per metre), so half the population was resting, exhausted, by early afternoon.
+
+**Approach.**
+- Line of sight on the 10 m grid (`SightDistance`): standing buildings block it, terrain above the line between
+  eye heights (`SIGHT_EYE_HEIGHT_METERS`) blocks it, forest uses up range `SIGHT_FOREST_COST` (3x) faster. Zombies
+  test their nearest `SIGHT_CHECKS_PER_ZOMBIE` candidates, people their nearest `SIGHT_CHECKS_PER_HUMAN`
+  zombies; people keeping still in cover are seen only within `HIDE_DETECT_FACTOR` of the range.
+- Response, cheapest first (costs are exposure-weighted metres): freeze if already concealed; slip to a concealed
+  spot within `EVADE_SEARCH_METERS`; enter the door of a standing building within `EVADE_BUILDING_METERS`
+  (x `EVADE_BUILDING_PREFERENCE`); run (`EVADE_FLEE_COST_METERS` x closeness). A zombie closer than
+  `EVADE_TOO_CLOSE_METERS` or hunting you leaves only running. Moves to cover use the cost grid with visible
+  cells costing `EVADE_VISIBLE_CELL_COST` more. A decision to run is re-weighed every `EVADE_REDECIDE_SECONDS`.
+- Hiding ends after `HIDE_MAX_SECONDS` without a threat; people then move on, ignoring zombies beyond
+  `MOVE_ON_IGNORE_FRACTION` of the zombie range for `MOVE_ON_SECONDS`.
+- With buildings hiding zombies until they are close, noticing speeds up with closeness (x(1 + (50/d)²),
+  `NOTICE_CLOSE_METERS`) and a zombie hunting you within `NOTICE_HUNTED_METERS` is always heard. Without this,
+  early tests had 12–351 infections by 12:24 (vs ~10 without line of sight): people walked into zombies they had
+  not yet noticed around corners.
+- Overlay: green brackets around people hiding; stats: hiding, taking cover, detections avoided. `--no-los`
+  (and `--legacy`) restores MFC detection and fleeing.
+
+**Result.** People take cover instead of running themselves ragged: at 14:00, 9,100–9,152 of 10,000 are home
+(was ~3,700) and ~500 are resting (was ~5,300); "commuting home" is ~1,300 (was ~5,000). After one day 2 and 1
+people were infected (single digits to hundreds before, with high variance; more runs are needed before reading
+much into this), 9,839–9,929 are home, and 535–4,620 zombie sightings were blocked by cover.
+
+![People hiding (green brackets) while zombies roam a Fairfax strip mall](img/m6-cover-hiding.png)
+
+**Performance.** Line-of-sight checks and the larger "aware" population (people hiding near zombies stay on the
+5 s step level) cost time: day-mean step 275–387 ms against 266–315 ms with routing alone (and ~85 ms with `--no-los` early in
+the day); early tests ran ~1,700 ms/step until running decisions were cached for 30 s, hiding was limited to
+10 minutes, and sight lines were sampled per 10 m cell. Grid lookups now use cached geometry instead of a square root per call.
+
+### 11.5 Versions
+Save format V7 (homes, per-person home and outing data); world cache v4 (OSM address, PATH roads).

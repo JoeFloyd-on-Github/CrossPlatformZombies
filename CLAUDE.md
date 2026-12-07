@@ -36,13 +36,21 @@ build/src/cli/zsim --pack data/fairfax-3km-pack --humans 10000 --step 60 --days 
 build/src/cli/zsim --pack data/fairfax-3km-pack --humans census --legacy ...            # census head count; MFC model
 build/src/cli/zsim --data DIR_WITH_MFC_CSVS --radius 3000 ...                             # the MFC app's CSV files
 build/src/cli/zsim import-csv --data DIR_WITH_MFC_CSVS --out data/mfc-pack --lat .. --lon .. --radius ..
-cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache test
+cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache + homes tests
 ```
 `build/src/app/CrossPlatformZombies --pack data/fairfax-3km-pack --run --camera 30,40,350 --screenshot out.png`
 loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks). Test aids:
 `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`. Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
+
+## Behaviour modules (simcore)
+- `SimulationEngine_Homes.cpp` — building doors, capped census homes, per-household home points and addresses.
+- `SimulationEngine_Routing.cpp` — cost grid (10 m) and two-level route planning (grid A* + road graph); stuck re-plans.
+- `SimulationEngine_Cover.cpp` — line of sight, hiding / taking cover / entering buildings.
+- Commute and school return live in `SimulationEngine_Population.cpp` (OutingKind) and `PursueGoal` (GOAL_WAIT).
+- `zsim` CSV has columns for every stat these add; `docs/ARCHITECTURE.md` §11 has the before/after numbers.
+- `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only.
 
 ## Region data in the sim
 `SimulationEngine_Data.cpp`: census homes, LODES jobs, POI supplies, building levels, NOAA climate. Each has a `SimParams::Use*`
@@ -52,6 +60,16 @@ flag; `--legacy` turns them all off. Balance comparisons should report both.
 `<pack>/cache/world.bin` holds the loader's output (grid, roads, buildings, land cover). Its key covers the pack's
 sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump that constant whenever
 SimWorldLoader's output changes**, or stale worlds will load.
+
+## Versions
+- Save format: `ZOMBIESIM_V7` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
+  older versions loadable.
+- World cache: `WORLD_CACHE_VERSION` (now 4) whenever SimWorldLoader output changes.
+
+## Balance runs
+Compare two or more runs per variant (single runs vary a lot). Copy the zsim binary first (`cp build/src/cli/zsim data/runs/zsim_x`)
+when running in the background, so rebuilding doesn't change a run midway. Don't `pkill -f zsim` from a shell whose own
+command line contains "zsim" (it kills itself).
 
 ## Conventions (carried over from the MFC project)
 - The UI never takes the engine lock to draw: read `GetSnapshot()` / `GetCombatData()`. Other engine locks use `PriorityLock`.
