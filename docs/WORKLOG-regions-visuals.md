@@ -122,3 +122,34 @@ Units not placed, before → after both fixes:
 
 Manhattan's remaining gap is capacity: apartments are sized at 90 m² of floor per household and New York's are
 smaller; tuning `FLOOR_AREA_PER_HOUSEHOLD` per region is a possible follow-up.
+
+### In the app
+
+All five packs load in the app; road names and figures work at 20 km scale.
+- **Manhattan** (1.26 M buildings, 36.5 M triangles): street-level view of the Upper West Side and Central Park
+  draws ~0.4 M triangles thanks to chunk culling. **Problem:** the app peaked at 9.9 GB RAM on this 14 GB VM:
+  the world's mesh data is kept on the CPU after upload and llvmpipe keeps its "GPU" copy in RAM too.
+  Not fixed (listed in `docs/ISSUES.md`): free the CPU copies after upload, and generate buildings per chunk on
+  demand for the largest regions. On a machine with a real GPU only one copy lives in RAM.
+- **Las Vegas**, 9 km view: major road names (Las Vegas Boulevard, Flamingo, Tropicana, Desert Inn, Maryland
+  Parkway, ...) at city scale.
+
+![Manhattan 20 km: Upper West Side and Central Park](img/manhattan-20km.png)
+![Las Vegas 20 km: major road names](img/lasvegas-20km.png)
+
+## Summary
+
+| Objective | Commits |
+|---|---|
+| Several OSM extracts per pack | `593a8ce` |
+| Human and zombie figures | `ef550b5` |
+| Road names by zoom | `da38e0b` |
+| LODES jobs fix (zlib) | `ae5fb58` |
+| 20 km packs, apartments in residential land use | `b3addff` |
+| Census-guided homes, Manhattan | `c4df7a4` |
+
+The packs themselves live in `data/` (gitignored, ~1–3 GB each with caches) and can be rebuilt with:
+```
+zsim fetch --out data/fairfax-20km --lat 38.8418 --lon -77.3005 --radius 20000 --osm-file VA.pbf,MD.pbf,DC.pbf
+```
+(similarly for the others; extracts from download.geofabrik.de/north-america/us/).

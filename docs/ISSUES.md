@@ -7,9 +7,13 @@ Collected from the work log in `docs/ARCHITECTURE.md` (§10–§11) and from tes
   the push of `main`; MSVC (`/permissive-`) and the Metal backend may need fixes.
 - **Real-GPU frame rate** (M3 target: 60 fps) has never been measured. The dev VM renders on llvmpipe (CPU) at
   4–15 fps with 0.1–0.65 M triangles drawn.
-- **A full 20 km region** (the MFC app's radius) has not been built or run. Use `zsim fetch --osm-file` with a
-  Geofabrik `.osm.pbf`; public Overpass is too unreliable at that size. Load time, memory (cost grid, land-cover
-  texture up to 4096²) and step time at ~100k+ people are unknown.
+- **20 km regions** (Fairfax, Las Vegas, Hollywood, Newport News, Manhattan) are built and load (see
+  `docs/WORKLOG-regions-visuals.md`), but runs were only tested up to 50k people; census populations (0.5–11 M)
+  don't fit in memory. The app peaked at 9.9 GB RAM with Manhattan on llvmpipe: free the CPU mesh copies after
+  upload, and build building meshes per chunk on demand for the largest regions.
+- Fairfax 20 km DEM has a -62 m minimum (probably a bad 3DEP pixel over water); not investigated.
+- Apartment capacity uses 90 m² per household everywhere; New York's homes are smaller (515k Manhattan housing
+  units still unplaced). Could be tuned per region from census household counts.
 
 ## Milestone M6 (not started)
 - Region manager in the app (create / update packs without `zsim fetch`).
@@ -54,6 +58,8 @@ Collected from the work log in `docs/ARCHITECTURE.md` (§10–§11) and from tes
 ## Data fetching
 - Public Overpass servers are often overloaded (504) or broken; tiles retry across servers and resume, but large
   areas can take an hour.
+- GDAL's `/vsigzip/` over `/vsimem/` stopped early on LODES files (worked around with zlib); other gzip reads
+  through GDAL may deserve the same check.
 - Census, LODES and NOAA fetchers are US-only; outside the US only OSM + Copernicus-style sources would work
   (not implemented).
 - MFC CSV import doesn't carry OSM addresses, levels or POIs.

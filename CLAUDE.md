@@ -17,7 +17,8 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
-- `data/` — downloaded test data (gitignored).
+- `data/` — downloaded test data (gitignored): 3 km / 8 km Fairfax packs and 20 km packs for Fairfax, Las Vegas, Hollywood,
+  Newport News and Manhattan (built from Geofabrik extracts in `data/osm-extracts/`; see docs/WORKLOG-regions-visuals.md).
 
 ## Build
 ```
