@@ -12,6 +12,7 @@ option(CPZ_BUILD_APP "Build the Qt application (needs Qt 6.7+)" ON)
 
 add_subdirectory(src/simcore)
 add_subdirectory(src/gisdata)
+add_subdirectory(src/render)
 add_subdirectory(src/cli)
 enable_testing()
 add_subdirectory(tests)

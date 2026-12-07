@@ -63,7 +63,11 @@ void SimulationEngine::UpdateTiming(double dtSeconds, std::chrono::steady_clock:
     // Averages over windows of >= 0.5 s of running, so one unusual step (e.g. the first after Run, when
     // everyone plans a route) shows up as Slowest Step without distorting the averages for long.
     const double stepMs = duration<double, std::milli>(end - start).count() + m_Phase.Snapshot;   // Snapshot is the previous step's
-    const bool gap = m_LastStepEnd.time_since_epoch().count() == 0 || duration<double>(start - m_LastStepEnd).count() > 0.5;
+    // A gap means the sim was paused. Paced steps can legitimately be further apart than 0.5 s (a 60 s step
+    // at 60x runs once a second), so only a wait well beyond the pacing counts. (The MFC engine used a fixed
+    // 0.5 s, so at its default settings every step looked like a resume and Sim Speed always read 0.)
+    const double gapLimit = (std::max)(0.5, m_PacingSeconds * 1.5);
+    const bool gap = m_LastStepEnd.time_since_epoch().count() == 0 || duration<double>(start - m_LastStepEnd).count() > gapLimit;
     if (gap) { m_RateWindowStart = start; m_RateSim = 0.0; m_RateBusy = 0.0; m_RateSteps = 0; m_WinPhase = PhaseTimes(); m_WinStepMs = 0.0; m_WinMaxMs = 0.0; }
     m_RateSim += dtSeconds;
     m_RateBusy += stepMs / 1000.0;

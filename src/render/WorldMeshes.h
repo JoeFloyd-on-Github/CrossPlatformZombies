@@ -1,0 +1,64 @@
+#pragma once
+// GPU-ready geometry for the static world, built once per loaded world on a worker thread (no Qt, no GPU
+// calls). The renderer uploads it as-is. Coordinates are simulation metres: x east, y north, z up, with
+// z = 0 at the lowest terrain point so floats keep millimetre precision.
+#include <cstdint>
+#include <vector>
+
+class SimulationEngine;
+
+namespace render {
+
+struct Vertex {                 // 28 bytes
+    float x, y, z;
+    float nx, ny, nz;
+    std::uint8_t r, g, b, a;
+};
+
+// A run of indices covering one ~1 km tile, with its bounding box, for frustum and distance culling.
+struct Chunk {
+    std::uint32_t firstIndex = 0, indexCount = 0;
+    float minX = 0, minY = 0, minZ = 0, maxX = 0, maxY = 0, maxZ = 0;
+};
+
+struct Mesh {
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<Chunk> chunks;   // Cover all indices, in order
+    bool empty() const { return indices.empty(); }
+};
+
+constexpr float kChunkMeters = 1000.0f;
+
+// Coarse terrain height lookup (shared by the mesh builder and agent placement).
+struct HeightField {
+    int size = 0;               // size x size samples at cell centres
+    float cell = 0;             // metres between samples
+    float radius = 0;           // world half-width (metres)
+    std::vector<float> z;       // relative heights (metres above the minimum)
+    float At(float x, float y) const;   // Bilinear; clamps at the edges
+};
+
+struct WorldMeshes {
+    float radius = 0;           // World half-width in metres
+    float minElevation = 0;     // Absolute elevation of z = 0
+    float maxHeight = 0;        // Highest terrain point (relative)
+    HeightField height;
+
+    Mesh terrain;               // Heightfield surface (colour comes from the land-cover texture)
+    Mesh buildings;             // Extruded footprints, coloured by use
+    Mesh roads;                 // Ribbons draped on the terrain
+
+    // Land-cover colour texture covering the whole world square, RGBA8, row 0 = south edge. Roads are painted
+    // in too, so the far view (where road and building chunks are culled) still shows the street network.
+    int landTexSize = 0;
+    std::vector<std::uint8_t> landTex;
+
+    size_t TriangleCount() const { return (terrain.indices.size() + buildings.indices.size() + roads.indices.size()) / 3; }
+};
+
+// Reads the engine's loaded world (grid, buildings, roads). Call after InitializeWorld, without the sim running
+// a step at the same time (the world geometry itself never changes during a run).
+WorldMeshes BuildWorldMeshes(const SimulationEngine& engine);
+
+} // namespace render

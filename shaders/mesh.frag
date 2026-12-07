@@ -1,0 +1,26 @@
+#version 440
+layout(location = 0) in vec3 v_color;
+layout(location = 1) in vec3 v_normal;
+layout(location = 2) in vec3 v_world;
+layout(location = 0) out vec4 fragColor;
+// ---- shared block: keep identical in every shader (see MapRenderer::Globals)
+// Shared uniform block (must match MapRenderer::Globals).
+layout(std140, binding = 0) uniform Globals {
+    mat4 viewProj;
+    vec4 sunDir;     // xyz: direction towards the sun (normalised)
+    vec4 camPos;     // xyz: camera position (world metres)
+    vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
+    vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: unused
+    vec4 skyColor;
+};
+
+vec3 Shade(vec3 albedo, vec3 n, vec3 worldPos) {
+    float diffuse = max(dot(normalize(n), sunDir.xyz), 0.0);
+    vec3 c = albedo * (world.z + (1.0 - world.z) * diffuse);
+    float fog = 1.0 - exp(-length(worldPos - camPos.xyz) / world.y);
+    return mix(c, skyColor.rgb, clamp(fog, 0.0, 0.85));
+}
+// ----
+void main() {
+    fragColor = vec4(Shade(v_color, v_normal, v_world), 1.0);
+}

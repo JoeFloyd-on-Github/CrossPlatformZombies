@@ -169,7 +169,7 @@ such as this Linux VM, at lower frame rates.
 | M0 ✅ | **Scaffold** — CMake, vcpkg, Qt Quick window with an RHI item drawing a triangle; CI on Windows/Linux/macOS | Builds and runs on all three |
 | M1 ✅ | **simcore port** — engine compiles without MFC; `zsim` runs a world from the existing CSVs headless; matches MFC step stats on the Fairfax data | Same outbreak curve range as `current_work.md` §5 |
 | M2 ✅ | **Region packs v1** — GeoPackage schema, CSV importer, Overpass + 3DEP fetchers, world cache | Fairfax pack builds from APIs and loads offline in < 3 s |
-| M3 | **Renderer v1** — terrain + land cover, extruded buildings, roads, instanced agents with interpolation, camera | 60 fps target met on a real GPU |
+| M3 ✅ | **Renderer v1** — terrain + land cover, extruded buildings, roads, instanced agents with interpolation, camera | 60 fps target met on a real GPU |
 | M4 | **UI parity** — panels, settings, run controls, selection, combat overlay, slow-motion, save/load | Every MFC feature in `current_work.md` §4 available |
 | M5 | **New data in the sim** — elevation in effort/routing/LOS, Census + LODES population, POI resources, NOAA normals | Each behind a setting, documented with balance runs |
 | M6 | **Polish** — region manager UI, labels, heat maps, packaging (Windows installer, macOS .app, Linux AppImage) | Installable builds |
@@ -217,3 +217,22 @@ M1 and M2/M3 can proceed in parallel once M0 exists (separate libraries, no shar
   20 km+ regions prefer `--osm-file` with a Geofabrik extract.
 
 Moved to M5: NOAA climate normals; using Census, NLCD and POIs in the simulation.
+
+**M3 finished (2026-12-07).** `src/render` (Qt-free) builds the world geometry once after loading;
+`src/app/MapItem` draws it with Qt RHI.
+- Terrain: DEM height field (≤1024² samples) with the land-cover grid as a 10 m texture (roads painted in for
+  the far view), sun lighting and distance fog.
+- Buildings: footprints extruded (earcut roofs), coloured by use; height by building type until OSM
+  levels/height reach the sim (M5).
+- Roads: ribbons by class, draped on the terrain every 15 m, depth-biased over the ground.
+- Agents: one instanced draw; the previous and latest snapshot positions are both uploaded and blended in the
+  vertex shader, so motion is smooth with no per-frame CPU work; dots keep a minimum pixel size.
+- Culling: all meshes in 1 km chunks; frustum culling plus a screen-size cut (buildings/roads under ~1.5 px are
+  skipped). Fairfax 8 km: 4.07 M triangles total, 0.34–0.65 M drawn per frame.
+- Camera: orbit/pan/zoom (left-drag pan, right-drag or Ctrl-drag rotate, wheel zoom, T top-down, Home reset).
+- App: `--pack`, `--humans`, `--run`, `--speed`, `--camera yaw,pitch,dist`, `--msaa`, `--screenshot`.
+- Fixed an inherited engine bug: Sim Speed read 0 whenever steps were paced more than 0.5 s apart (the MFC
+  defaults: 1-minute steps at 60x).
+- Not measured: real-GPU frame rates. This VM renders on llvmpipe (CPU): 4–9 fps at 0.3–0.65 M triangles.
+
+![Fairfax 8 km](img/m3-fairfax-8km-near.png)

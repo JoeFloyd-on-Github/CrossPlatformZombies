@@ -9,7 +9,9 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
   `SimArchive.h` replaces `CArchive`; `COLORREF`/`RGB` are defined portably in `SimConstants.h`.
 - `src/cli/zsim.cpp` — headless runner (load CSVs or a save, run N sim days, print stats CSV). Use it for balance runs
   and benchmarks instead of driving the UI.
-- `src/app/` — Qt 6 Quick application; `MapItem` is a `QQuickRhiItem` (GPU via Qt RHI).
+- `src/render/` — Qt-free world geometry for the GPU (terrain, buildings, roads in 1 km chunks; land-cover texture).
+- `src/app/` — Qt 6 Quick application. `SimController` loads packs and runs the paced sim thread; `MapItem` /
+  `MapRenderer` (`QQuickRhiItem`) draw with Qt RHI. Shaders share a uniform block that must match `Globals` in MapItem.cpp.
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
@@ -33,7 +35,8 @@ build/src/cli/zsim --data DIR_WITH_MFC_CSVS --radius 3000 ...                   
 build/src/cli/zsim import-csv --data DIR_WITH_MFC_CSVS --out data/mfc-pack --lat .. --lon .. --radius ..
 cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache test
 ```
-`build/src/app/CrossPlatformZombies --screenshot out.png` renders for 2 s, saves the window and quits (visual checks).
+`build/src/app/CrossPlatformZombies --pack data/fairfax-3km-pack --run --camera 30,40,350 --screenshot out.png`
+loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks).
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
 
 ## World cache
