@@ -24,6 +24,9 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate]\n"
+        "  --humans census  simulate the census population of the region (needs census data).\n"
+        "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
         "  --data DIR uses DIR/roads.csv, DIR/env.csv and DIR/buildings.csv.\n");
 }
@@ -96,7 +99,13 @@ int main(int argc, char** argv) {
         else if (a == "--lat") { p.CenterLat = std::atof(next("--lat")); centerGiven = true; }
         else if (a == "--lon") { p.CenterLon = std::atof(next("--lon")); centerGiven = true; }
         else if (a == "--radius") { p.RadiusMeters = std::atof(next("--radius")); radiusGiven = true; }
-        else if (a == "--humans") p.HumanCount = std::atoi(next("--humans"));
+        else if (a == "--humans") { std::string v = next("--humans"); p.HumanCount = v == "census" ? 0 : std::atoi(v.c_str()); }
+        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = false; }
+        else if (a == "--no-census") p.UseCensusPopulation = false;
+        else if (a == "--no-jobs") p.UseJobs = false;
+        else if (a == "--no-poi") p.UsePoiSupplies = false;
+        else if (a == "--no-levels") p.UseBuildingLevels = false;
+        else if (a == "--no-climate") p.UsePackClimate = false;
         else if (a == "--zombies") p.ZombieCount = std::atoi(next("--zombies"));
         else if (a == "--date") { if (std::sscanf(next("--date"), "%d-%d-%d", &p.StartYear, &p.StartMonth, &p.StartDay) != 3) { Usage(); return 2; } }
         else if (a == "--hour") p.CurrentTimeOfDay = std::atof(next("--hour"));
@@ -148,6 +157,8 @@ int main(int argc, char** argv) {
         for (const auto& n : engine.GetGrid()) { lo = std::min(lo, n.Elevation); hi = std::max(hi, n.Elevation); }
         std::fprintf(stderr, "Elevation %.0f..%.0f m\n", lo, hi);
     }
+    for (const auto& note : engine.GetDataNotes()) std::fprintf(stderr, "  %s\n", note.c_str());
+    if (auto s0 = engine.GetSnapshot()) std::fprintf(stderr, "  Weather station: %s\n", s0->Weather.Station.c_str());
     std::fprintf(stderr, "World ready in %.1f s: %zu buildings, %zu roads, %zu humans, %zu zombies\n", loadSec,
                  engine.GetBuildings().size(), engine.GetRoads().size(), engine.GetHumans().size(), engine.GetZombies().size());
 

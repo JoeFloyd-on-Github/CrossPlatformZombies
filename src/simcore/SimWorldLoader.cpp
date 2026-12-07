@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib> // Required for std::strtod
 #include <cctype>  // Required for std::isspace
+#include <cstdio>
 
 static int TerrainPriority(TerrainType t);
 
@@ -247,6 +248,11 @@ void SimWorldLoader::LoadBuildings(SimFeatureSource& source, const SimParams& pa
         const std::string& building = tags["building"];
         const std::string& name = tags["name"];
         const std::string& amenity = tags["amenity"];
+        const std::string& shop = tags["shop"];
+        // OSM building:levels / height (metres, possibly with a unit); 0 when absent or unparseable.
+        const double levels = std::atof(tags["building:levels"].c_str());
+        double height = std::atof(tags["height"].c_str());
+        if (height <= 0 && levels > 0) height = levels * 3.2;
 
         auto polys = ParseWKT_MultiPolygon(wkt, params);
         for (const auto& poly : polys) {
@@ -254,6 +260,10 @@ void SimWorldLoader::LoadBuildings(SimFeatureSource& source, const SimParams& pa
             b.geometry = poly;
             ComputeFootprint(poly, b.CenterX, b.CenterY, b.Area);
             ClassifyBuilding(building, amenity, name, b);
+            if (!shop.empty() && b.type != SCHOOL) { if (b.type != COMMERCIAL) b.type = COMMERCIAL; b.IsShop = true; }
+            b.HeightM = std::clamp(height, 0.0, 400.0);
+            if (levels >= 1) b.Floors = (int)std::lround(std::min(levels, 120.0));
+            b.Poi = PoiKindFor(amenity, shop, tags["healthcare"]);
 
             if (b.type == SINGLE_FAMILY) { b.MaxOccupants = 5; b.HouseholdCapacity = 1; }
             else if (b.type == APARTMENT) {
@@ -681,4 +691,55 @@ void SimCsvFeatureSource::ForEach(SimLayer layer, const SimFeatureVisitor& visit
         }
         visit(row[0], tags);
     }
+}
+
+// --- Optional region-pack layers ---
+
+int SimWorldLoader::PoiKindFor(const std::string& amenity, const std::string& shop, const std::string& healthcare) {
+    if (shop == "supermarket" || shop == "grocery" || shop == "greengrocer" || shop == "wholesale" || shop == "butcher" || shop == "deli") return POI_GROCERY;
+    if (shop == "convenience" || shop == "general" || shop == "variety_store" || shop == "department_store") return POI_CONVENIENCE;
+    if (amenity == "pharmacy" || shop == "chemist" || healthcare == "pharmacy") return POI_PHARMACY;
+    if (amenity == "hospital" || healthcare == "hospital") return POI_HOSPITAL;
+    if (amenity == "police") return POI_POLICE;
+    if (amenity == "fire_station") return POI_FIRE;
+    if (shop == "weapons" || shop == "hunting" || shop == "guns") return POI_GUN_SHOP;
+    if (amenity == "fuel") return POI_FUEL;
+    return POI_NONE;
+}
+
+void SimWorldLoader::LoadCensusBlocks(SimFeatureSource& source, const SimParams& params, std::vector<SimCensusBlock>& blocks) {
+    source.ForEach(SimLayer::CensusBlocks, [&](const std::string& wkt, const SimTags& tags) {
+        SimCensusBlock b;
+        b.GeoID = tags["geoid"];
+        b.Population = std::atof(tags["pop100"].c_str());
+        b.HousingUnits = std::atof(tags["hu100"].c_str());
+        b.Jobs = std::atof(tags["jobs"].c_str());
+        b.MinX = b.MinY = 1e300; b.MaxX = b.MaxY = -1e300;
+        for (auto& rings : ParseWKT_PolygonsWithHoles(wkt, params)) {
+            if (rings.empty() || rings[0].size() < 3) continue;
+            for (const auto& p : rings[0]) {
+                b.MinX = std::min(b.MinX, p.x); b.MaxX = std::max(b.MaxX, p.x);
+                b.MinY = std::min(b.MinY, p.y); b.MaxY = std::max(b.MaxY, p.y);
+            }
+            b.Rings.push_back(std::move(rings[0]));
+        }
+        // Keep blocks that touch the world square.
+        const double R = params.RadiusMeters;
+        if (!b.Rings.empty() && b.MaxX >= -R && b.MinX <= R && b.MaxY >= -R && b.MinY <= R) blocks.push_back(std::move(b));
+    });
+}
+
+void SimWorldLoader::LoadPois(SimFeatureSource& source, const SimParams& params, std::vector<SimPoi>& pois) {
+    source.ForEach(SimLayer::Pois, [&](const std::string& wkt, const SimTags& tags) {
+        const int kind = PoiKindFor(tags["amenity"], tags["shop"], tags["healthcare"]);
+        if (kind == POI_NONE) return;
+        // "POINT (lon lat)"
+        const size_t open = wkt.find('(');
+        if (open == std::string::npos) return;
+        double lon = 0, lat = 0;
+        if (std::sscanf(wkt.c_str() + open + 1, "%lf %lf", &lon, &lat) != 2) return;
+        const SimPoint p = GeoToMeters(lat, lon, params);
+        if (std::abs(p.x) > params.RadiusMeters || std::abs(p.y) > params.RadiusMeters) return;
+        pois.push_back({ kind, p.x, p.y, tags["name"] });
+    });
 }

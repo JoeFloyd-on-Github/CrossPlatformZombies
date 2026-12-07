@@ -171,7 +171,7 @@ such as this Linux VM, at lower frame rates.
 | M2 ✅ | **Region packs v1** — GeoPackage schema, CSV importer, Overpass + 3DEP fetchers, world cache | Fairfax pack builds from APIs and loads offline in < 3 s |
 | M3 ✅ | **Renderer v1** — terrain + land cover, extruded buildings, roads, instanced agents with interpolation, camera | 60 fps target met on a real GPU |
 | M4 ✅ | **UI parity** — panels, settings, run controls, selection, combat overlay, slow-motion, save/load | Every MFC feature in `current_work.md` §4 available |
-| M5 | **New data in the sim** — elevation in effort/routing/LOS, Census + LODES population, POI resources, NOAA normals | Each behind a setting, documented with balance runs |
+| M5 ✅ | **New data in the sim** — elevation in effort/routing/LOS, Census + LODES population, POI resources, NOAA normals | Each behind a setting, documented with balance runs |
 | M6 | **Polish** — region manager UI, labels, heat maps, packaging (Windows installer, macOS .app, Linux AppImage) | Installable builds |
 
 M1 and M2/M3 can proceed in parallel once M0 exists (separate libraries, no shared files).
@@ -256,3 +256,30 @@ Moved to M5: NOAA climate normals; using Census, NLCD and POIs in the simulation
   zombie headed for (0,0) after a load (inherited from MFC); V2–V4 saves now load with those zombies wandering.
 - Known gaps: encounter history and the attack log aren't in the save format (as in MFC), so they start empty
   after a load; buildings show status by colour only (destroyed buildings keep their height).
+
+**M5 finished (2026-12-07).** Region-pack data now drives the simulation (`SimulationEngine_Data.cpp`). Each use
+has a `SimParams` flag (zsim `--no-census/--no-jobs/--no-poi/--no-levels/--no-climate/--flat`, or `--legacy` for
+all of them; the New World dialog has one "Use region data" switch) and is a no-op without the data.
+
+| Data | Source / fetcher | Effect |
+|---|---|---|
+| Housing units | Census 2020 blocks (`census`) | Each unit is a home slot in its block's OSM homes; households fill slots in random order. `--humans census` simulates the census population. |
+| Jobs | LEHD LODES 8 WAC, latest year (`jobs`, adds `census_blocks.jobs`) | Workers' workplaces drawn by jobs per block, shared over its workplaces by floor area, within commuting range. |
+| Stores, police, hospitals | OSM POIs + building tags | Groceries 3000 food-days, convenience/fuel 300, pharmacies, hospitals, fire stations (water); police 15 guns, gun shops 40 (`POI_*` constants). |
+| Levels / height | OSM `building:levels`, `height` | Apartment capacity = floor area / 90 m²; strength x (1 + 0.25 per extra floor, max 4); real height in 3D. |
+| Climate | NOAA NCEI 1991-2020 monthly normals, nearest complete station (`weather`) | Replaces the built-in IAD/DCA table anywhere in the US. |
+| Elevation | USGS 3DEP (M2) | Road-graph edges cost `length + 10 x metres climbed`. |
+
+Save format V6 adds building height and POI kind; world cache v2 adds them to the loader output.
+
+Balance (3 km Fairfax pack, 10,000 humans, 10 zombies, 1-minute steps, start Mon 10:00, one sim day, two runs each):
+
+| Model | Infected after 1 day | Zombies disabled | Thefts |
+|---|---|---|---|
+| Legacy (`--legacy`) | 80, 18 | 5, 5 | 128, 116 |
+| Region data | 135, 201 | 6, 15 | 147, 160 |
+
+People now live where the census puts them (denser blocks, fewer empty houses), so outbreaks spread faster. With
+10,000 of the 20,273 census housing units filled, homes are a random half of the real ones.
+
+![Tysons towers at their OSM heights](img/m5-building-heights.png)

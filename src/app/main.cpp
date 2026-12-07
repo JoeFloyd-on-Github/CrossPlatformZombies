@@ -17,10 +17,12 @@ int main(int argc, char* argv[]) {
     cli.setApplicationDescription("Zombie outbreak simulation over real GIS data");
     cli.addHelpOption();
     QCommandLineOption packOpt("pack", "Region pack to load (see zsim fetch).", "dir");
-    QCommandLineOption humansOpt("humans", "Number of humans.", "n");
+    QCommandLineOption humansOpt("humans", "Number of humans, or 'census' for the census population.", "n");
+    QCommandLineOption legacyOpt("legacy", "The MFC app's model: no census/jobs/POI/levels/NOAA data, flat terrain.");
     QCommandLineOption zombiesOpt("zombies", "Number of zombies.", "n");
     QCommandLineOption runOpt("run", "Start running as soon as the world is loaded.");
     QCommandLineOption speedOpt("speed", "Simulated seconds per real second (0 = unlimited).", "x");
+    QCommandLineOption targetOpt("target", "Initial camera target in world metres: x,y.", "x,y");
     QCommandLineOption cameraOpt("camera", "Initial camera: yaw,pitch,distance (degrees, degrees, metres).", "yaw,pitch,dist");
     QCommandLineOption shotOpt("screenshot", "Save the window to FILE after the world loads, then quit.", "file");
     QCommandLineOption shotDelayOpt("screenshot-delay", "Milliseconds to wait after loading before the screenshot (default 3000).", "ms", "3000");
@@ -31,7 +33,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
     QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
     QCommandLineOption noSlowMoOpt("no-slowmo", "Don't slow down for combat in view.");
-    cli.addOptions({ noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    cli.addOptions({ targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -50,6 +52,11 @@ int main(int argc, char* argv[]) {
     });
     QObject::connect(&controller, &SimController::loadedChanged, &app, [&] {
         if (cli.isSet(speedOpt)) controller.setSpeed(cli.value(speedOpt).toDouble());
+        if (cli.isSet(targetOpt)) {
+            const QStringList t = cli.value(targetOpt).split(',');
+            if (QObject* map = window->findChild<QObject*>("map"))
+                QMetaObject::invokeMethod(map, "flyTo", Q_ARG(double, t.value(0).toDouble()), Q_ARG(double, t.value(1).toDouble()), Q_ARG(double, -1.0));
+        }
         if (cli.isSet(cameraOpt)) {
             const QStringList c = cli.value(cameraOpt).split(',');
             if (QObject* map = window->findChild<QObject*>("map"))
@@ -90,6 +97,7 @@ int main(int argc, char* argv[]) {
 
     if (cli.isSet(openOpt)) controller.loadSave(cli.value(openOpt));
     else if (cli.isSet(packOpt))
-        controller.loadPack(cli.value(packOpt), cli.value(humansOpt).toInt(), cli.value(zombiesOpt).toInt());
+        controller.loadPack(cli.value(packOpt), cli.value(humansOpt) == "census" ? -1 : cli.value(humansOpt).toInt(),
+                            cli.value(zombiesOpt).toInt(), QString(), -1, -1, !cli.isSet(legacyOpt));
     return app.exec();
 }

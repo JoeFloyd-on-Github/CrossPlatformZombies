@@ -206,9 +206,9 @@ ApplicationWindow {
         sim: win.sim
         anchors.centerIn: parent
         lastPack: settings.lastPack
-        onCreate: (pack, humans, zombies, date, hour, gunRate) => {
+        onCreate: (pack, humans, zombies, date, hour, gunRate, useRegionData) => {
             settings.lastPack = pack
-            win.sim.loadPack(pack, humans, zombies, date, hour, gunRate)
+            win.sim.loadPack(pack, humans, zombies, date, hour, gunRate, useRegionData)
         }
     }
 

@@ -56,8 +56,17 @@ static const SimWeather::Station* NearestStation(double lat, double lon) {
     return best;
 }
 
+void SimWeather::SetStationNormals(const SimClimateNormals* n) {
+    if (!n) { m_Custom.reset(); return; }
+    m_CustomName = n->Station + " (NOAA 1991-2020 normals)";
+    m_Custom = std::make_shared<Station>();
+    m_Custom->Name = m_CustomName.c_str();
+    m_Custom->Lat = n->Lat; m_Custom->Lon = n->Lon;
+    for (int m = 0; m < 12; ++m) { m_Custom->HighF[m] = n->HighF[m]; m_Custom->LowF[m] = n->LowF[m]; m_Custom->PrecipIn[m] = n->PrecipIn[m]; }
+}
+
 void SimWeather::Initialize(double lat, double lon, int startYear, int startMonth, int startDay, unsigned seed) {
-    m_pStation = NearestStation(lat, lon);
+    m_pStation = m_Custom ? m_Custom.get() : NearestStation(lat, lon);
     m_StartYear = startYear; m_StartMonth = (startMonth >= 1 && startMonth <= 12) ? startMonth : 1;
     m_StartDay = (startDay >= 1 && startDay <= 31) ? startDay : 1;
     m_Rng.seed(seed);

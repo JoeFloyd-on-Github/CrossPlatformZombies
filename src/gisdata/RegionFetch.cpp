@@ -1,6 +1,8 @@
 #include "RegionFetch.h"
 
 #include <cpl_http.h>
+#include <cpl_json.h>
+#include <cstring>
 #include <cpl_string.h>
 #include <cpl_vsi.h>
 #include <gdal_priv.h>
@@ -353,6 +355,150 @@ bool FetchCensus(const FetchOptions& opt, const BBox& box, Manifest& man, const 
     return true;
 }
 
+// ---------------------------------------------------------------- Jobs (LEHD LODES 8 WAC)
+
+const char* StateAbbrev(const std::string& fips) {
+    static const std::map<std::string, const char*> k = {
+        {"01","al"},{"02","ak"},{"04","az"},{"05","ar"},{"06","ca"},{"08","co"},{"09","ct"},{"10","de"},{"11","dc"},{"12","fl"},
+        {"13","ga"},{"15","hi"},{"16","id"},{"17","il"},{"18","in"},{"19","ia"},{"20","ks"},{"21","ky"},{"22","la"},{"23","me"},
+        {"24","md"},{"25","ma"},{"26","mi"},{"27","mn"},{"28","ms"},{"29","mo"},{"30","mt"},{"31","ne"},{"32","nv"},{"33","nh"},
+        {"34","nj"},{"35","nm"},{"36","ny"},{"37","nc"},{"38","nd"},{"39","oh"},{"40","ok"},{"41","or"},{"42","pa"},{"44","ri"},
+        {"45","sc"},{"46","sd"},{"47","tn"},{"48","tx"},{"49","ut"},{"50","vt"},{"51","va"},{"53","wa"},{"54","wv"},{"55","wi"},
+        {"56","wy"},{"72","pr"} };
+    auto it = k.find(fips);
+    return it == k.end() ? nullptr : it->second;
+}
+
+bool FetchJobs(const FetchOptions& opt, const BBox&, Manifest& man, const FetchLog& log) {
+    const std::string gpkg = (fs::path(opt.packDir) / "vector.gpkg").string();
+    std::unique_ptr<GDALDataset> ds(GDALDataset::Open(gpkg.c_str(), GDAL_OF_VECTOR | GDAL_OF_UPDATE));
+    OGRLayer* lyr = ds ? ds->GetLayerByName("census_blocks") : nullptr;
+    if (!lyr) { log("Jobs: the pack has no census blocks yet (fetch census first)"); return false; }
+    std::map<std::string, long long> jobs;
+    std::set<std::string> states;
+    for (auto& f : *lyr) { std::string g = f->GetFieldAsString("geoid"); jobs[g] = 0; if (g.size() >= 2) states.insert(g.substr(0, 2)); }
+
+    std::string usedUrls;
+    for (const std::string& fips : states) {
+        const char* st = StateAbbrev(fips);
+        if (!st) { log("Jobs: no LODES data for state FIPS " + fips); continue; }
+        bool got = false;
+        for (int year = 2024; year >= 2019 && !got; --year) {
+            const std::string url = Fmt("https://lehd.ces.census.gov/data/lodes/LODES8/%s/wac/%s_wac_S000_JT00_%d.csv.gz", st, st, year);
+            auto r = HttpFetch(url);
+            if (!r.ok || r.body.size() < 2 || r.body[0] != 0x1f || r.body[1] != 0x8b) continue;   // Not gzip: no such year
+            const std::string mem = "/vsimem/wac.csv.gz";
+            VSILFILE* mf = VSIFileFromMemBuffer(mem.c_str(), r.body.data(), r.body.size(), FALSE);
+            VSIFCloseL(mf);
+            VSILFILE* f = VSIFOpenL(("/vsigzip/" + mem).c_str(), "rb");
+            long long matched = 0;
+            if (f) {
+                const char* line = CPLReadLineL(f);   // Header: w_geocode,C000,...
+                while ((line = CPLReadLineL(f)) != nullptr) {
+                    const char* comma = std::strchr(line, ',');
+                    if (!comma) continue;
+                    auto it = jobs.find(std::string(line, comma - line));
+                    if (it != jobs.end()) { it->second = std::atoll(comma + 1); ++matched; }
+                }
+                VSIFCloseL(f);
+            }
+            VSIUnlink(mem.c_str());
+            log(Fmt("Jobs: LODES %s %d, %lld blocks with jobs in the region", st, year, matched));
+            usedUrls += (usedUrls.empty() ? "" : " ") + url;
+            got = true;
+        }
+        if (!got) log(std::string("Jobs: no LODES WAC file found for ") + st);
+    }
+    if (usedUrls.empty()) return false;
+
+    if (lyr->GetLayerDefn()->GetFieldIndex("jobs") < 0) {
+        OGRFieldDefn fd("jobs", OFTInteger64);
+        if (lyr->CreateField(&fd) != OGRERR_NONE) { log("Jobs: cannot add the jobs field"); return false; }
+    }
+    long long total = 0;
+    ds->StartTransaction();
+    lyr->ResetReading();
+    for (auto& f : *lyr) {
+        const long long n = jobs[f->GetFieldAsString("geoid")];
+        f->SetField("jobs", (GIntBig)n);
+        total += n;
+        if (lyr->SetFeature(f.get()) != OGRERR_NONE) { ds->RollbackTransaction(); log("Jobs: cannot update census blocks"); return false; }
+    }
+    ds->CommitTransaction();
+    man.Upsert({ "jobs", "LEHD LODES 8 Workplace Area Characteristics (all jobs, C000)", usedUrls,
+                 "Public domain, U.S. Census Bureau LEHD", "vector.gpkg#census_blocks.jobs", NowIso8601(), total });
+    log(Fmt("Jobs: %lld jobs in the region's census blocks", total));
+    return true;
+}
+
+// ---------------------------------------------------------------- Weather (NOAA NCEI 1991-2020 normals)
+
+bool FetchWeather(const FetchOptions& opt, const BBox& box, Manifest& man, const FetchLog& log) {
+    const double lat = (box.minLat + box.maxLat) / 2, lon = (box.minLon + box.maxLon) / 2;
+    struct Cand { std::string id, name; double lat, lon, dist; };
+    std::vector<Cand> cands;
+    for (double pad : { 0.3, 1.0, 3.0 }) {
+        const std::string url = Fmt("https://www.ncei.noaa.gov/access/services/search/v1/data?dataset=normals-monthly-1991-2020"
+            "&bbox=%.4f,%.4f,%.4f,%.4f&dataTypes=MLY-TMAX-NORMAL,MLY-TMIN-NORMAL,MLY-PRCP-NORMAL&limit=100",
+            lat + pad, lon - pad, lat - pad, lon + pad);
+        auto r = HttpFetch(url, {}, 120);
+        if (!r.ok) { log("Weather: NOAA station search failed: " + r.error); return false; }
+        CPLJSONDocument doc;
+        if (!doc.LoadMemory(r.body.data(), (int)r.body.size())) continue;
+        for (const CPLJSONObject& res : doc.GetRoot().GetArray("results")) {
+            const CPLJSONArray st = res.GetArray("stations");
+            const CPLJSONArray pts = res.GetArray("boundingPoints");
+            if (st.Size() < 1 || pts.Size() < 1) continue;
+            const CPLJSONArray c = pts[0].GetArray("coordinates");
+            if (c.Size() < 2) continue;
+            Cand k{ st[0].GetString("id"), st[0].GetString("name"), c[1].ToDouble(), c[0].ToDouble(), 0 };
+            k.dist = std::hypot((k.lat - lat) * 111.0, (k.lon - lon) * 111.0 * std::cos(lat * PI / 180.0));
+            cands.push_back(k);
+        }
+        if (!cands.empty()) break;
+    }
+    if (cands.empty()) { log("Weather: no NOAA normals stations near the region"); return false; }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+
+    for (size_t i = 0; i < cands.size() && i < 8; ++i) {
+        const Cand& c = cands[i];
+        const std::string url = "https://www.ncei.noaa.gov/access/services/data/v1?dataset=normals-monthly-1991-2020&stations=" + c.id +
+                                "&dataTypes=MLY-TMAX-NORMAL,MLY-TMIN-NORMAL,MLY-PRCP-NORMAL&format=json";
+        auto r = HttpFetch(url, {}, 120);
+        CPLJSONDocument doc;
+        if (!r.ok || !doc.LoadMemory(r.body.data(), (int)r.body.size())) continue;
+        const CPLJSONArray rows = doc.GetRoot().ToArray();
+        double hi[12], lo[12], pr[12];
+        int have = 0;
+        for (const CPLJSONObject& row : rows) {
+            const int m = std::atoi(row.GetString("DATE").c_str()) - 1;
+            const std::string th = row.GetString("MLY-TMAX-NORMAL"), tl = row.GetString("MLY-TMIN-NORMAL"), p = row.GetString("MLY-PRCP-NORMAL");
+            if (m < 0 || m > 11 || th.empty() || tl.empty() || p.empty()) continue;
+            hi[m] = std::atof(th.c_str()); lo[m] = std::atof(tl.c_str()); pr[m] = std::atof(p.c_str());
+            if (hi[m] < -200 || lo[m] < -200 || pr[m] < 0) continue;
+            ++have;
+        }
+        if (have != 12) { log("Weather: " + c.name + " lacks complete normals, trying the next station"); continue; }
+        CPLJSONObject root;
+        root.Add("source", "NOAA NCEI U.S. Climate Normals 1991-2020 (monthly)");
+        root.Add("station_id", c.id); root.Add("station_name", c.name);
+        root.Add("lat", c.lat); root.Add("lon", c.lon); root.Add("distance_km", c.dist);
+        CPLJSONArray months;
+        for (int m = 0; m < 12; ++m) {
+            CPLJSONObject o; o.Add("month", m + 1); o.Add("tmax_f", hi[m]); o.Add("tmin_f", lo[m]); o.Add("prcp_in", pr[m]);
+            months.Add(o);
+        }
+        root.Add("months", months);
+        CPLJSONDocument out; out.SetRoot(root);
+        if (!out.Save((fs::path(opt.packDir) / "weather.json").string())) { log("Weather: cannot write weather.json"); return false; }
+        man.Upsert({ "weather", "NOAA 1991-2020 normals: " + c.name, url, "Public domain, NOAA NCEI", "weather.json", NowIso8601(), 12 });
+        log(Fmt("Weather: %s (%.1f km away)", c.name.c_str(), c.dist));
+        return true;
+    }
+    log("Weather: no nearby station has complete temperature and precipitation normals");
+    return false;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- OSM import (GDAL OSM driver)
@@ -537,10 +683,13 @@ bool FetchRegion(const FetchOptions& opt, const FetchLog& log) {
     const bool regionChanged = man.sources.empty();
 
     bool ok = true;
+    std::set<std::string> fetchedNow;
     auto run = [&](const char* id, auto fn) {
         if (!opt.sources.count(id)) return;
-        if (!opt.refresh && !regionChanged && man.Find(id)) { log(std::string(id) + ": already in pack (use --refresh to download again)"); return; }
-        if (!fn(opt, man.bbox, man, log)) ok = false;
+        // Jobs live in the census layer, so new census blocks need their jobs filled in again.
+        const bool dependsOnFresh = std::string(id) == "jobs" && fetchedNow.count("census");
+        if (!opt.refresh && !regionChanged && !dependsOnFresh && man.Find(id)) { log(std::string(id) + ": already in pack (use --refresh to download again)"); return; }
+        if (fn(opt, man.bbox, man, log)) fetchedNow.insert(id); else ok = false;
         man.Save(opt.packDir, &err);   // Save after each source so a later failure keeps earlier work
     };
     // OSM first: it creates vector.gpkg (census adds a layer to it).
@@ -548,6 +697,8 @@ bool FetchRegion(const FetchOptions& opt, const FetchLog& log) {
     run("dem", FetchDem);
     run("landcover", FetchLandCover);
     run("census", FetchCensus);
+    run("jobs", FetchJobs);
+    run("weather", FetchWeather);
     if (!man.Save(opt.packDir, &err)) { log(err); return false; }
     return ok;
 }

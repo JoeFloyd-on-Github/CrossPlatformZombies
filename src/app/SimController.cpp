@@ -99,11 +99,11 @@ void SimController::StartLoad(std::function<std::unique_ptr<SimulationEngine>(st
     emit progressChanged();
 }
 
-void SimController::loadPack(const QString& packDirIn, int humans, int zombies, const QString& date, double hour, double gunRate) {
+void SimController::loadPack(const QString& packDirIn, int humans, int zombies, const QString& date, double hour, double gunRate, bool useRegionData) {
     const QString dir = QDir(packDirIn).absolutePath();
     m_Progress = "Opening " + dir;
     const QDate d = QDate::fromString(date, Qt::ISODate);
-    StartLoad([this, dir, humans, zombies, d, hour, gunRate](std::string& err, QString& packDir) -> std::unique_ptr<SimulationEngine> {
+    StartLoad([this, dir, humans, zombies, d, hour, gunRate, useRegionData](std::string& err, QString& packDir) -> std::unique_ptr<SimulationEngine> {
         auto pack = gisdata::RegionPackSource::Open(dir.toStdString(), &err);
         if (!pack) return nullptr;
         packDir = dir;
@@ -111,6 +111,9 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         const auto& m = pack->GetManifest();
         p.CenterLat = m.centerLat; p.CenterLon = m.centerLon; p.RadiusMeters = m.radiusMeters;
         if (humans > 0) p.HumanCount = humans;
+        else if (humans < 0) p.HumanCount = 0;   // Census population
+        if (!useRegionData)
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -307,6 +310,15 @@ void SimController::UpdateStatus() {
             Row("Killed by Humans", Count(s.KilledByHumans), "Deaths from violent betrayal"),
             Row("Abandoning Now", Count(s.Abandonments), "People leaving a group member unprotected this step"),
             Row("Sub-stepped", QString("%1 fine / %2 aware").arg(Count(s.FineEntities)).arg(Count(s.HotEntities)), "Entities on the 0.5 s / 5 s step levels (peak in the last step)") } } },
+        QVariantMap{ { "title", "Data Sources" }, { "rows", [this] {
+            QVariantList rows;
+            for (const auto& note : m_Engine->GetDataNotes()) {
+                const QString n = QString::fromStdString(note);
+                const int colon = n.indexOf(": ");
+                rows << Row(colon > 0 ? n.left(colon) : QString("Data"), colon > 0 ? n.mid(colon + 2) : n);
+            }
+            if (rows.isEmpty()) rows << Row("Region data", "Not used (legacy model or no pack data)");
+            return rows; }() } },
         QVariantMap{ { "title", "Performance" }, { "rows", QVariantList{
             Row("Sim Speed", Num(s.SimSpeed, 1) + "x real time"),
             Row("Steps / s", Num(s.StepsPerSec, 1)),

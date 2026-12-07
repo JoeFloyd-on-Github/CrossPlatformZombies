@@ -48,8 +48,9 @@ Rgb BuildingColor(BuildingType t) {
     }
 }
 
-// Wall height until OSM building:levels / height reach the sim (M5).
+// OSM height (or levels x 3.2 m) when mapped, otherwise a typical height for the building's use.
 float BuildingHeight(const SimBuilding& b) {
+    if (b.HeightM > 0) return (float)std::clamp(b.HeightM, 2.5, 400.0);
     switch (b.type) {
     case SINGLE_FAMILY: return 7.0f;
     case APARTMENT: return std::clamp(6.0f + (float)std::sqrt(std::max(0.0, b.Area)) * 0.15f, 10.0f, 30.0f);

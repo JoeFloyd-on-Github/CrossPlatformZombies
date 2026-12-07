@@ -8,6 +8,8 @@
 //   dem        USGS 3DEP elevation (ImageServer exportImage), ~10 m
 //   landcover  NLCD 2021 land cover (MRLC WCS), 30 m
 //   census     2020 Census blocks with population and housing units (Census TIGERweb)
+//   jobs       LEHD LODES 8 workplace jobs per census block (adds `jobs` to census_blocks; needs census)
+//   weather    NOAA 1991-2020 monthly climate normals of the nearest station with complete data
 #include "RegionPack.h"
 #include <functional>
 #include <set>
@@ -22,7 +24,7 @@ struct FetchOptions {
     std::string packDir;
     std::string name;
     double lat = 0, lon = 0, radiusMeters = 0;
-    std::set<std::string> sources = { "osm", "dem", "landcover", "census" };
+    std::set<std::string> sources = { "osm", "dem", "landcover", "census", "jobs", "weather" };
     std::string osmFile;                       // Use this .osm/.pbf instead of querying Overpass
     std::string overpassUrl;                   // Preferred Overpass server (public servers are tried after it)
     bool refresh = false;                      // Re-download sources the pack already has

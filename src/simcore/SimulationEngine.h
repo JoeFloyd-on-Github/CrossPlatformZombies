@@ -104,6 +104,10 @@ public:
     // Set before Serialize() to load a save against a region pack (sources aren't saved).
     void SetFeatureSource(std::shared_ptr<SimFeatureSource> source) { m_Params.Source = std::move(source); }
     bool HasElevation() const { return m_HasElevation; }
+    const std::vector<SimCensusBlock>& GetCensusBlocks() const { return m_CensusBlocks; }
+    const std::vector<SimPoi>& GetPois() const { return m_Pois; }
+    // One line per data source in use, e.g. "Census: 30,512 of 31,020 housing units placed" (for the UI / zsim).
+    const std::vector<std::string>& GetDataNotes() const { return m_DataNotes; }
 
     // World cache (SimulationEngine_Cache.cpp): the loader's output (grid, roads, buildings, land cover) for
     // a source + parameters, so later loads skip parsing and rasterising the GIS layers.
@@ -257,6 +261,18 @@ private:
     std::mt19937 rng;
     ProgressCallback m_Callback;
     bool m_HasElevation = false;
+    // Region-pack extras (SimulationEngine_Data.cpp)
+    std::vector<SimCensusBlock> m_CensusBlocks;
+    std::vector<SimPoi> m_Pois;
+    std::vector<int> m_HomeSlots;            // Census mode: one entry per housing unit (building index), shuffled
+    size_t m_NextHomeSlot = 0;
+    std::vector<double> m_WorkCdf;           // Jobs mode: cumulative job weight over m_WorkBuildings
+    std::vector<std::string> m_DataNotes;
+    void LoadRegionExtras(SimFeatureSource& source);   // Census blocks + POIs, matched to buildings
+    void ApplyBuildingData();                          // Levels -> capacity/strength; POIs -> supplies
+    void PrepareCensusHomes();                         // Housing-unit slots; may set HumanCount
+    int PickWorkplace(double x, double y);             // Jobs-weighted when available
+    void BuildRoadGraph();
     std::shared_ptr<const std::vector<unsigned char>> m_pBuildingStatus;   // Last published (see RenderSnapshot)
     int m_NextEncounterID = 1;
 

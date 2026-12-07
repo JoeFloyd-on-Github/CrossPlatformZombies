@@ -11,7 +11,16 @@
 struct GridNode;
 struct SimParams;
 
-enum class SimLayer { Roads, LandCover, Buildings };
+// Roads, LandCover and Buildings drive the world itself. CensusBlocks (tags: geoid, pop100, hu100, jobs)
+// and Pois (points; tags: amenity, shop, healthcare, name) are optional extras from region packs.
+enum class SimLayer { Roads, LandCover, Buildings, CensusBlocks, Pois };
+
+// Monthly climate normals (Jan..Dec) for one weather station: mean daily max/min (F), precipitation (in).
+struct SimClimateNormals {
+    std::string Station;
+    double Lat = 0, Lon = 0;
+    double HighF[12] = {}, LowF[12] = {}, PrecipIn[12] = {};
+};
 
 // OSM-style tags of one feature (e.g. "highway" -> "residential"). Missing tags read as "".
 class SimTags {
@@ -37,6 +46,10 @@ public:
     // Fills GridNode::Elevation (metres) for every cell of the simulation grid. Returns false when the
     // source has no elevation data (the grid stays flat).
     virtual bool FillElevation(const SimParams& params, std::vector<GridNode>& grid) { (void)params; (void)grid; return false; }
+    // Whether the source has this layer at all (ForEach on a missing layer simply visits nothing).
+    virtual bool HasLayer(SimLayer layer) const { return layer == SimLayer::Roads || layer == SimLayer::LandCover || layer == SimLayer::Buildings; }
+    // Climate normals of the station nearest the region, when the source has them.
+    virtual bool GetClimateNormals(SimClimateNormals& out) const { (void)out; return false; }
     virtual std::string Describe() const = 0;
     // World cache: where to keep the loaded world (empty = don't cache) and a key that changes whenever the
     // source data changes. The engine adds its own parameters (centre, radius, grid, loader version) to the key.

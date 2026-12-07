@@ -33,6 +33,7 @@ Linux packages: `qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-shade
 ```
 build/src/cli/zsim fetch --out data/fairfax-3km-pack --lat 38.8418 --lon -77.3005 --radius 3000 --name "Fairfax VA 3 km"
 build/src/cli/zsim --pack data/fairfax-3km-pack --humans 10000 --step 60 --days 0.5      # offline from here on
+build/src/cli/zsim --pack data/fairfax-3km-pack --humans census --legacy ...            # census head count; MFC model
 build/src/cli/zsim --data DIR_WITH_MFC_CSVS --radius 3000 ...                             # the MFC app's CSV files
 build/src/cli/zsim import-csv --data DIR_WITH_MFC_CSVS --out data/mfc-pack --lat .. --lon .. --radius ..
 cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache test
@@ -42,6 +43,10 @@ loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits 
 `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`. Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
+
+## Region data in the sim
+`SimulationEngine_Data.cpp`: census homes, LODES jobs, POI supplies, building levels, NOAA climate. Each has a `SimParams::Use*`
+flag; `--legacy` turns them all off. Balance comparisons should report both.
 
 ## World cache
 `<pack>/cache/world.bin` holds the loader's output (grid, roads, buildings, land cover). Its key covers the pack's

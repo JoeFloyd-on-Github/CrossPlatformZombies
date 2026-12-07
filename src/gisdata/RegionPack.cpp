@@ -108,6 +108,43 @@ bool Manifest::Save(const std::string& packDir, std::string* error) const {
 
 // ---------------------------------------------------------------- RegionPackSource
 
+static const char* LayerName(SimLayer layer) {
+    switch (layer) {
+    case SimLayer::Roads: return "roads";
+    case SimLayer::LandCover: return "landcover";
+    case SimLayer::Buildings: return "buildings";
+    case SimLayer::CensusBlocks: return "census_blocks";
+    case SimLayer::Pois: return "pois";
+    }
+    return "";
+}
+
+bool RegionPackSource::HasLayer(SimLayer layer) const {
+    EnsureGdalRegistered();
+    const std::string path = (fs::path(m_Dir) / "vector.gpkg").string();
+    std::unique_ptr<GDALDataset> ds(GDALDataset::Open(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY));
+    return ds && ds->GetLayerByName(LayerName(layer)) != nullptr;
+}
+
+bool RegionPackSource::GetClimateNormals(SimClimateNormals& out) const {
+    const std::string path = (fs::path(m_Dir) / "weather.json").string();
+    if (!fs::exists(path)) return false;
+    CPLJSONDocument doc;
+    if (!doc.Load(path)) return false;
+    const CPLJSONObject root = doc.GetRoot();
+    out.Station = root.GetString("station_name");
+    out.Lat = root.GetDouble("lat"); out.Lon = root.GetDouble("lon");
+    const CPLJSONArray months = root.GetArray("months");
+    if (months.Size() != 12) return false;
+    for (int m = 0; m < 12; ++m) {
+        out.HighF[m] = months[m].GetDouble("tmax_f", -999);
+        out.LowF[m] = months[m].GetDouble("tmin_f", -999);
+        out.PrecipIn[m] = months[m].GetDouble("prcp_in", -999);
+        if (out.HighF[m] < -100 || out.LowF[m] < -100 || out.PrecipIn[m] < 0) return false;
+    }
+    return true;
+}
+
 RegionPackSource::RegionPackSource(std::string packDir) : m_Dir(std::move(packDir)) {}
 
 std::shared_ptr<RegionPackSource> RegionPackSource::Open(const std::string& packDir, std::string* error) {
@@ -125,7 +162,7 @@ void RegionPackSource::ForEach(SimLayer layer, const SimFeatureVisitor& visit) {
     const std::string path = (fs::path(m_Dir) / "vector.gpkg").string();
     std::unique_ptr<GDALDataset> ds(GDALDataset::Open(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY));
     if (!ds) return;
-    const char* layerName = layer == SimLayer::Roads ? "roads" : layer == SimLayer::LandCover ? "landcover" : "buildings";
+    const char* layerName = LayerName(layer);
     OGRLayer* lyr = ds->GetLayerByName(layerName);
     if (!lyr) return;
 

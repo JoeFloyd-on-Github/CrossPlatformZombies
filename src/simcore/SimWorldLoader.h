@@ -13,6 +13,12 @@ public:
     static void LoadRoads(SimFeatureSource& source, const SimParams& params, std::vector<SimRoad>& roads, std::vector<GridNode>& grid);
     static void LoadBuildings(SimFeatureSource& source, const SimParams& params, std::vector<SimBuilding>& buildings, std::vector<GridNode>& grid);
 
+    // Optional region-pack layers (visit nothing for CSV sources). Census blocks keep only outer rings.
+    static void LoadCensusBlocks(SimFeatureSource& source, const SimParams& params, std::vector<SimCensusBlock>& blocks);
+    static void LoadPois(SimFeatureSource& source, const SimParams& params, std::vector<SimPoi>& pois);
+    // POI kind from OSM tags (amenity, shop, healthcare); POI_NONE if not survival-relevant.
+    static int PoiKindFor(const std::string& amenity, const std::string& shop, const std::string& healthcare);
+
     // Helpers exposed if needed (or kept private to cpp if strictly internal)
     static SimPoint GeoToMeters(double lat, double lon, const SimParams& params);
 

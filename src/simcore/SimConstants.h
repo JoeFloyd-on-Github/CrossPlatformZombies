@@ -22,7 +22,7 @@ constexpr int GetBValue(COLORREF c) { return (c >> 16) & 0xFF; }
 // --- WORLD CACHE ---
 // Bump whenever SimWorldLoader's output changes (classification, rasterising, splines, elevation sampling)
 // or the cache layout changes, so stale caches are rebuilt instead of loaded.
-const int WORLD_CACHE_VERSION = 1;
+const int WORLD_CACHE_VERSION = 2;   // 2: building height, levels, shop tag, POI kind
 
 // --- DEFAULTS ---
 const double DEFAULT_CENTER_LAT = 38.8418;
@@ -275,3 +275,18 @@ const double COMMS_FAIL_DAYS = 1.5;               // Phones work this long after
 const double SIGHT_RANGE_DAY_METERS = 300.0;
 const double SIGHT_RANGE_NIGHT_METERS = 50.0;
 
+
+// --- REGION-PACK DATA (SimulationEngine_Data.cpp) ---
+// Stocks at real points of interest (days of food/water for one person; guns and rounds).
+const double POI_GROCERY_FOOD_DAYS = 3000.0, POI_GROCERY_WATER_DAYS = 2000.0;
+const double POI_CONVENIENCE_FOOD_DAYS = 300.0, POI_CONVENIENCE_WATER_DAYS = 400.0;   // Also fuel stations
+const double POI_PHARMACY_FOOD_DAYS = 60.0, POI_PHARMACY_WATER_DAYS = 200.0;
+const double POI_HOSPITAL_FOOD_DAYS = 300.0, POI_HOSPITAL_WATER_DAYS = 600.0;
+const double POI_FIRE_WATER_DAYS = 300.0;
+const int POI_POLICE_GUNS = 15, POI_POLICE_AMMO = 600;
+const int POI_GUN_SHOP_GUNS = 40, POI_GUN_SHOP_AMMO = 2000;
+const double POI_SNAP_METERS = 40.0;                // A POI point attaches to a building within this distance
+const double METERS_PER_FLOOR = 3.2;
+const double FLOOR_AREA_PER_HOUSEHOLD = 90.0;       // m^2 of apartment floor per household
+const double STRENGTH_PER_EXTRA_FLOOR = 0.25;       // Building HP x (1 + this x (floors - 1)), capped
+const double STRENGTH_MAX_FACTOR = 4.0;

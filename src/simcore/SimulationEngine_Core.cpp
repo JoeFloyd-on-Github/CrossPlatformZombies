@@ -105,6 +105,7 @@ void SimulationEngine::InitializeBuildings(const SimParams& params)
             }
         }
     }
+    ApplyBuildingData();   // Region-pack data: building levels, stocks at real stores/police/hospitals
 }
 
 int SimulationEngine::GetSimTileIdx(double x, double y) {
@@ -288,9 +289,12 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     }
     }
 
+    ReportProgress(58, "Loading census blocks and points of interest...");
+    LoadRegionExtras(source);
+
     ReportProgress(60, "Building GIS Cache...");
     BuildIntersectionCache();
-    m_RoadGraph.Build(m_Roads);
+    BuildRoadGraph();          // Climbing costs effort when elevation is loaded
 
     ReportProgress(65, "Initializing Spatial Grid...");
     InitializeGrid(params);
@@ -632,6 +636,9 @@ void SimulationEngine::RunAdaptive(double dt) {
 // Keeps a position inside the square world [-Radius, Radius]. When a direction is supplied,
 // the component pointing out of the world is reflected so the entity turns back.
 void SimulationEngine::InitializeWeather() {
+    SimClimateNormals normals;
+    const bool packClimate = m_Params.UsePackClimate && m_Params.Source && m_Params.Source->GetClimateNormals(normals);
+    m_Weather.SetStationNormals(packClimate ? &normals : nullptr);
     m_Weather.Initialize(m_Params.CenterLat, m_Params.CenterLon, m_Params.StartYear, m_Params.StartMonth, m_Params.StartDay,
                          (unsigned)rng());
     // Catch up to the current sim time (e.g. after loading a saved world).

@@ -52,8 +52,10 @@ public:
     };
 
     // Starts loading in the background, replacing any loaded world.
+    // humans: 0 = engine default, -1 = the census population (when the pack has census data).
+    // useRegionData = false runs the MFC app's model (no census/jobs/POI supplies/levels/NOAA, flat terrain).
     Q_INVOKABLE void loadPack(const QString& packDir, int humans = 0, int zombies = 0,
-                              const QString& date = QString(), double hour = -1, double gunRate = -1);
+                              const QString& date = QString(), double hour = -1, double gunRate = -1, bool useRegionData = true);
     Q_INVOKABLE void saveTo(const QString& path);
     Q_INVOKABLE QString urlToPath(const QUrl& url) const { return url.isLocalFile() ? url.toLocalFile() : url.toString(); }
     Q_INVOKABLE void loadSave(const QString& path);

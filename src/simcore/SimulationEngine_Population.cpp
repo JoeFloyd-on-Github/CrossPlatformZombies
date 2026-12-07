@@ -62,6 +62,10 @@ void SimulationEngine::BuildBuildingIndex() {
 
 // A home with room for another household; prefers houses for families, apartments otherwise.
 int SimulationEngine::PickHome(bool preferHouse) {
+    if (!m_HomeSlots.empty()) {   // Census mode: the next housing unit (random order); then any unit again
+        if (m_NextHomeSlot < m_HomeSlots.size()) return m_HomeSlots[m_NextHomeSlot++];
+        return m_HomeSlots[std::uniform_int_distribution<size_t>(0, m_HomeSlots.size() - 1)(rng)];
+    }
     if (m_HomeBuildings.empty()) return -1;
     std::uniform_int_distribution<size_t> pick(0, m_HomeBuildings.size() - 1);
     int fallback = -1;
@@ -113,6 +117,7 @@ int SimulationEngine::PickNearby(const std::vector<int>& candidates, double x, d
 
 void SimulationEngine::GeneratePopulation() {
     BuildBuildingIndex();
+    PrepareCensusHomes();   // Census housing units as homes (and the census head count) when available
     Humans.clear();
     m_Families.clear();
     m_Groups.clear();
@@ -205,7 +210,7 @@ void SimulationEngine::GeneratePopulation() {
                 else if (!night && hour >= 17.0 && unit(rng) < 0.25) at = PickNearby(m_ShopBuildings, home.CenterX, home.CenterY, SHOP_MAX_METERS);
             }
             else if (p.Role == ROLE_WORKER) {
-                const int work = PickNearby(m_WorkBuildings, home.CenterX, home.CenterY, COMMUTE_MAX_METERS);
+                const int work = PickWorkplace(home.CenterX, home.CenterY);
                 if (night) { if (unit(rng) < NIGHT_SHIFT_RATE) at = work; }
                 else if (weekday && hour >= 8.0 && hour < 17.0) at = (unit(rng) < 0.92) ? work : PickNearby(m_ShopBuildings, home.CenterX, home.CenterY, SHOP_MAX_METERS);
                 else if (!weekday && hour >= 9.0 && hour < 17.0 && unit(rng) < WEEKEND_WORK_RATE) at = work;

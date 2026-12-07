@@ -13,10 +13,11 @@ Dialog {
     standardButtons: Dialog.Ok | Dialog.Cancel
     required property SimController sim
     property string lastPack: ""
-    signal create(string pack, int humans, int zombies, string date, real hour, real gunRate)
+    signal create(string pack, int humans, int zombies, string date, real hour, real gunRate, bool useRegionData)
 
     onAboutToShow: if (packField.text === "") packField.text = lastPack
-    onAccepted: create(packField.text, humans.value, zombies.value, dateField.text, hour.value / 100, gunRate.value / 100)
+    onAccepted: create(packField.text, censusPop.checked ? -1 : humans.value, zombies.value, dateField.text, hour.value / 100,
+                       gunRate.value / 100, regionData.checked)
 
     GridLayout {
         columns: 3
@@ -28,7 +29,12 @@ Dialog {
         Button { text: "Browse..."; onClicked: folderDialog.open() }
 
         Label { text: "Humans" }
-        SpinBox { id: humans; from: 0; to: 2000000; stepSize: 1000; value: 100000; editable: true; Layout.columnSpan: 2 }
+        RowLayout {
+            Layout.columnSpan: 2
+            SpinBox { id: humans; from: 0; to: 2000000; stepSize: 1000; value: 100000; editable: true; enabled: !censusPop.checked }
+            CheckBox { id: censusPop; text: "Census population"; checked: true; enabled: regionData.checked
+                       ToolTip.visible: hovered; ToolTip.text: "Everyone who lives in the region per the 2020 Census (needs census data in the pack)" }
+        }
 
         Label { text: "Zombies" }
         SpinBox { id: zombies; from: 0; to: 100000; value: 10; editable: true; Layout.columnSpan: 2 }
@@ -48,6 +54,13 @@ Dialog {
 
         Label { text: "Gun rate (%)" }
         SpinBox { id: gunRate; from: 0; to: 100; value: 5; editable: true; Layout.columnSpan: 2 }
+
+        Label { text: "Model" }
+        CheckBox {
+            id: regionData; Layout.columnSpan: 2; checked: true
+            text: "Use region data: census homes, LODES jobs, real stores/police/hospitals, building heights, NOAA climate, terrain slope"
+            ToolTip.visible: hovered; ToolTip.text: "Off = the original MFC model on the same map (for comparisons)"
+        }
 
         Label {
             Layout.columnSpan: 3; Layout.preferredWidth: 520; wrapMode: Text.Wrap; opacity: 0.7

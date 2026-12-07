@@ -1,12 +1,13 @@
 #include "SimulationEngine.h"
 #include "SimWorldLoader.h"
+#include <algorithm>
 
 void SimulationEngine::Serialize(SimArchive& ar)
 {
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V5";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = V4 + zombie last-seen targets
+        std::string magic = "ZOMBIESIM_V6";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -72,13 +73,16 @@ void SimulationEngine::Serialize(SimArchive& ar)
         ar << m_LastShelterDay;
         // V5: where each hunting/following zombie last saw its target (without it, they all headed for (0,0) after loading).
         for (auto& z : Zombies) ar << z.LastSeenX << z.LastSeenY;
+        // V6: region-pack building data (height drives the 3D view; POI kind marks real stores etc.).
+        for (auto& b : m_Buildings) ar << b.HeightM << b.Poi;
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV5 = (magic == "ZOMBIESIM_V5");
+        const bool isV6 = (magic == "ZOMBIESIM_V6");
+        const bool isV5 = (magic == "ZOMBIESIM_V5") || isV6;
         const bool isV4 = (magic == "ZOMBIESIM_V4") || isV5;
         const bool isV3 = (magic == "ZOMBIESIM_V3") || isV4;   // Each version is a superset of the one before
         const bool isV2 = (magic == "ZOMBIESIM_V2") || isV3;   // V3 is a superset of V2
@@ -185,8 +189,11 @@ void SimulationEngine::Serialize(SimArchive& ar)
                 z.LastSeenX = z.X; z.LastSeenY = z.Y;
             }
         }
+        if (isV6) for (auto& b : m_Buildings) ar >> b.HeightM >> b.Poi;
+        m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
+        LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)
         BuildIntersectionCache();   // Encounter locations ("X & Y") were empty after loading a save
-        m_RoadGraph.Build(m_Roads);
+        BuildRoadGraph();
         RebuildFamilies();
         RebuildGroupMembers();
         ComputeSocialStats();

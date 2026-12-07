@@ -23,7 +23,7 @@ void SimRoadGraph::Clear() {
     m_NodeX.clear(); m_NodeY.clear(); m_AdjStart.clear(); m_Edges.clear(); m_Geometry.clear(); m_NodeCells.clear();
 }
 
-void SimRoadGraph::Build(const std::vector<SimRoad>& roads) {
+void SimRoadGraph::Build(const std::vector<SimRoad>& roads, const std::function<double(double, double)>& elevationAt, double climbCost) {
     Clear();
 
     // 1. How many road ends/passes use each (1 m-snapped) vertex: anything but a simple pass-through is a node.
@@ -54,18 +54,20 @@ void SimRoadGraph::Build(const std::vector<SimRoad>& roads) {
         const auto& g = r.geometry;
         if (g.size() < 2) continue;
         int from = nodeFor(g[0]);
-        double length = 0.0;
+        double length = 0.0, climb = 0.0;
+        double prevZ = elevationAt ? elevationAt(g[0].x, g[0].y) : 0.0;
         int interiorStart = (int)m_Geometry.size();
         for (size_t i = 1; i < g.size(); ++i) {
             length += std::hypot(g[i].x - g[i - 1].x, g[i].y - g[i - 1].y);
+            if (elevationAt) { const double z = elevationAt(g[i].x, g[i].y); climb += std::abs(z - prevZ); prevZ = z; }
             const bool isNode = (i + 1 == g.size()) || uses[PointKey(g[i])] != 2;
             if (!isNode) { m_Geometry.push_back(g[i]); continue; }
             const int to = nodeFor(g[i]);
             const int interiorCount = (int)m_Geometry.size() - interiorStart;
             if (to != from && length > 0.0)
-                raw.push_back({ from, to, (float)(length * RoadPenalty(r.type)), (float)length, interiorStart, interiorCount });
+                raw.push_back({ from, to, (float)((length + climb * climbCost) * RoadPenalty(r.type)), (float)length, interiorStart, interiorCount });
             from = to;
-            length = 0.0;
+            length = 0.0; climb = 0.0;
             interiorStart = (int)m_Geometry.size();
         }
     }

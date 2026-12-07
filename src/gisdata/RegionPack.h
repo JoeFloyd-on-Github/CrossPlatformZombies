@@ -6,6 +6,7 @@
 //   <pack>/osm/            raw OpenStreetMap tiles (Overpass XML) the vector layers were built from
 //   <pack>/dem.tif         USGS 3DEP elevation, metres, WGS84, Float32
 //   <pack>/landcover.tif   NLCD land cover classes, WGS84, Byte
+//   <pack>/weather.json    NOAA 1991-2020 monthly normals of the nearest station
 //   <pack>/cache/world.bin the loaded world (rebuilt automatically when the data or loader changes)
 //
 // The pack is the only thing the app and zsim read at run time; nothing here touches the network.
@@ -58,6 +59,8 @@ public:
     bool FillElevation(const SimParams& params, std::vector<GridNode>& grid) override;
     std::string Describe() const override { return "Region pack " + m_Dir; }
     // <pack>/cache/world.bin, keyed on every source's fetch time and size (re-fetching invalidates it).
+    bool HasLayer(SimLayer layer) const override;
+    bool GetClimateNormals(SimClimateNormals& out) const override;   // <pack>/weather.json
     std::string CachePath() const override;
     std::string CacheKey() const override;
 

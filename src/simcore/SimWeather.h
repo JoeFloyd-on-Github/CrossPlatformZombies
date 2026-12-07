@@ -1,6 +1,8 @@
 #pragma once
 #include <random>
 #include <string>
+#include <memory>
+#include "SimFeatureSource.h"
 
 // Current weather, as seen by the simulation and the UI.
 struct WeatherState {
@@ -23,6 +25,9 @@ class SimWeather
 public:
     // startYear/Month/Day is sim day 0. Picks the nearest station to (lat, lon).
     void Initialize(double lat, double lon, int startYear, int startMonth, int startDay, unsigned seed);
+    // Climate normals to use instead of the built-in station table (null = nearest built-in station).
+    // Takes effect at the next Initialize.
+    void SetStationNormals(const SimClimateNormals* normals);
 
     // Advances to the given sim time (whole days elapsed since the start date + hour of day).
     // dtSeconds is the step length, used for the wetness decay and rain accumulation.
@@ -38,6 +43,8 @@ private:
     void UpdateCalendar(long long dayIndex);
 
     const Station* m_pStation = nullptr;
+    std::shared_ptr<Station> m_Custom;   // From SetStationNormals
+    std::string m_CustomName;
     int m_StartYear = 2026, m_StartMonth = 1, m_StartDay = 1;
     long long m_DayIndex = -1;            // Sim day the daily values were generated for
     double m_TempAnomalyC = 0.0;          // AR(1) anomaly carried between days

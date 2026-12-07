@@ -172,6 +172,23 @@ struct SimBuilding {
     double Area = 0;                 // Footprint (m^2)
     int HouseholdCapacity = 0;       // Homes: how many households can live here
     int Households = 0;              // Households assigned at spawn
+    // From region-pack data (zero / -1 when unknown)
+    double HeightM = 0;              // OSM height, or levels x 3.2 m
+    int CensusBlock = -1;            // Index into the engine's census blocks
+    int Poi = 0;                     // PoiKind of the main amenity/shop inside
+    double JobWeight = 0;            // Share of its census block's jobs (LODES) located here
+};
+
+// Points of interest that matter for survival (from OSM amenity/shop/healthcare tags).
+enum PoiKind { POI_NONE = 0, POI_GROCERY, POI_CONVENIENCE, POI_PHARMACY, POI_HOSPITAL, POI_POLICE, POI_FIRE, POI_GUN_SHOP, POI_FUEL };
+struct SimPoi { int Kind = POI_NONE; double X = 0, Y = 0; std::string Name; };
+
+// A 2020 Census block clipped to nothing: its outer rings in sim metres and its counts.
+struct SimCensusBlock {
+    std::string GeoID;
+    double Population = 0, HousingUnits = 0, Jobs = 0;
+    std::vector<SimPolygon> Rings;
+    double MinX = 0, MinY = 0, MaxX = 0, MaxY = 0;
 };
 
 // A land-cover area (water, woods, grass, ...) prepared for rendering: every ring is a closed spline stored as
@@ -329,6 +346,13 @@ struct SimParams {
     // Load terrain elevation from the source (when it has any) into GridNode::Elevation; slope then
     // raises walking effort. Off = flat world, as in the MFC app.
     bool UseElevation = true;
+    // Region-pack data in the simulation (each is a no-op when the source lacks the data). Turning all of them
+    // off (plus UseElevation) reproduces the MFC app's model on the same GIS data.
+    bool UseCensusPopulation = true;  // Homes filled from 2020 Census housing units; HumanCount <= 0 = census population
+    bool UseJobs = true;              // Workplaces weighted by LODES jobs per census block
+    bool UsePoiSupplies = true;       // Food/water/guns stocked at real stores, police stations, hospitals...
+    bool UseBuildingLevels = true;    // OSM levels/height set apartment capacity and building strength
+    bool UsePackClimate = true;       // NOAA normals of the station nearest the region drive the weather
 
     SimParams() {
         CenterLat = DEFAULT_CENTER_LAT; CenterLon = DEFAULT_CENTER_LON;

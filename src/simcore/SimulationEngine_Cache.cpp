@@ -44,7 +44,7 @@ bool SimulationEngine::SaveWorldCache(const std::string& path, const std::string
             ar << (std::uint64_t)m_Buildings.size();
             for (const auto& b : m_Buildings) {
                 ar << b.ID << (int)b.type << b.Floors << b.MaxOccupants << b.SchoolLevel << b.IsShop
-                   << b.CenterX << b.CenterY << b.Area << b.HouseholdCapacity;
+                   << b.CenterX << b.CenterY << b.Area << b.HouseholdCapacity << b.HeightM << b.Poi;
                 WritePoints(ar, b.geometry);
             }
 
@@ -89,7 +89,7 @@ bool SimulationEngine::LoadWorldCache(const std::string& path, const std::string
         ar >> n; buildings.resize((size_t)n);
         for (auto& b : buildings) {
             int t; ar >> b.ID >> t >> b.Floors >> b.MaxOccupants >> b.SchoolLevel >> b.IsShop
-                      >> b.CenterX >> b.CenterY >> b.Area >> b.HouseholdCapacity;
+                      >> b.CenterX >> b.CenterY >> b.Area >> b.HouseholdCapacity >> b.HeightM >> b.Poi;
             b.type = (BuildingType)t;
             ReadPoints(ar, b.geometry);
         }

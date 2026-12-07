@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <unordered_map>
 #include <vector>
 #include "SimTypes.h"
@@ -10,7 +11,9 @@
 class SimRoadGraph
 {
 public:
-    void Build(const std::vector<SimRoad>& roads);
+    // elevationAt (optional): terrain height in metres at a point. When given, every metre climbed or
+    // descended along an edge adds climbCost metres to its cost (the walking-effort slope model).
+    void Build(const std::vector<SimRoad>& roads, const std::function<double(double, double)>& elevationAt = nullptr, double climbCost = 0.0);
     void Clear();
     bool Empty() const { return m_NodeX.empty(); }
     size_t NodeCount() const { return m_NodeX.size(); }
@@ -28,7 +31,7 @@ public:
 private:
     struct Edge {
         int To;
-        float Cost;          // Length x road-type walking penalty
+        float Cost;          // (Length + climb x climbCost) x road-type walking penalty
         float Length;
         int GeomStart;       // Interior points in m_Geometry
         int GeomCount;
