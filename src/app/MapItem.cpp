@@ -356,7 +356,14 @@ void MapRenderer::CreatePipelines() {
     m_AgentPipe->setRenderPassDescriptor(m_RpDesc);
     m_AgentPipe->setSampleCount(m_SampleCount);
     m_AgentPipe->setDepthTest(true);
-    m_AgentPipe->setDepthWrite(true);
+    m_AgentPipe->setDepthWrite(false);   // Translucent shadows must not hide figures behind them
+    {   // Antialiased figure edges and soft shadows blend over the map
+        QRhiGraphicsPipeline::TargetBlend blend;
+        blend.enable = true;
+        blend.srcColor = QRhiGraphicsPipeline::SrcAlpha; blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        blend.srcAlpha = QRhiGraphicsPipeline::One; blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        m_AgentPipe->setTargetBlends({ blend });
+    }
     m_AgentPipe->create();
 }
 
@@ -453,15 +460,19 @@ void MapRenderer::BuildInstances() {
         float px, py;
         m_Timeline.PrevHuman(h, px, py);
         HumanColor(h.State, c);
-        add(px, py, h.X, h.Y, 3.0f, 2.5f, c);
+        // Figure height by age (children are smaller); at least 7 px on screen.
+        const float height = h.Age < 6 ? 1.0f : h.Age < 13 ? 1.35f : 1.75f;
+        c[3] = 255;   // Person
+        add(px, py, h.X, h.Y, height * 1.6f, h.Age < 13 ? 6.0f : 8.0f, c);   // x1.6: readable at street scale
     }
     // Zombies last so they draw over humans at the same depth, and a little bigger.
     for (const RenderZombie& z : cur->Zombies) {
         float px, py;
         m_Timeline.PrevZombie(z, px, py);
         const float k = 1.0f - 0.5f * std::clamp(z.Decay, 0.0f, 1.0f);
-        c[0] = quint8(230 * k); c[1] = quint8(20 * k); c[2] = quint8(30 * k); c[3] = 255;
-        add(px, py, z.X, z.Y, 4.0f, 4.0f, c);
+        // Torn clothes: dark red, darker as the zombie decays. Alpha < 0.75 marks a zombie for the shader.
+        c[0] = quint8(150 * k); c[1] = quint8(30 * k); c[2] = quint8(35 * k); c[3] = 100;
+        add(px, py, z.X, z.Y, 1.8f * 1.6f, 10.0f, c);
     }
 }
 

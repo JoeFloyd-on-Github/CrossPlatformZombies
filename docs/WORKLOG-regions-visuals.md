@@ -27,3 +27,23 @@ codes come from the block GEOIDs).
 
 Non-OSM sources (3DEP elevation, NLCD land cover, Census blocks, LODES jobs, NOAA normals) are fetched while
 the extracts download, since they don't depend on them.
+
+## 2. Human and zombie figures
+
+People and zombies were 3–4 m dots. They are now standing billboard figures drawn procedurally in
+`shaders/agent.frag` (signed-distance shapes, no textures to ship):
+- **People:** skin-toned head, clothing in the state colour (blue calm, cyan fleeing, orange fighting, green
+  at home, olive hiding, purple resting, yellow scavenging), arms and legs, dark outline, light from above-left.
+  Children are drawn smaller (1.0 m under 6, 1.35 m under 13, 1.75 m adults; x1.6 for readability).
+- **Zombies:** grey-green skin, hunched head with red eyes, arms reaching forward, torn dark-red clothes that
+  darken as the zombie decays; wider billboard for the arms.
+- **Both:** a soft ground shadow, antialiased edges (alpha blending), feet planted on the terrain.
+- **Far away** (figure under ~9 px) they fall back to outlined dots with a minimum on-screen size, so crowds stay
+  readable when zoomed out.
+
+The instance format didn't change: the colour's alpha channel marks zombies (< 0.75), so `BuildInstances` and the
+upload path are untouched. **Problem:** with depth writes on, a translucent shadow hid figures standing behind it.
+**Workaround:** agents test depth (buildings still hide them) but don't write it. Overlay labels were moved up
+to head height so they no longer cover the figures.
+
+![Zombie figures besieging a house](img/agents-figures.png)

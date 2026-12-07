@@ -180,14 +180,14 @@ void OverlayItem::paint(QPainter* p) {
     for (const auto& z : snap->Zombies) {
         float x, y; m_Timeline.Display(z, x, y);
         QPointF s;
-        if (!toScreen(x, y, s) || !boundingRect().contains(s)) continue;
+        if (!toScreen(x, y, s, 3.2f) || !boundingRect().contains(s)) continue;   // Above the figure's head
         items.push_back({ s, QString("%1\nHP %2  Decay %3%").arg(ZombieStateName(z.State)).arg(z.Health, 0, 'f', 0).arg(z.Decay * 100, 0, 'f', 0), QColor(150, 0, 0) });
         if ((int)items.size() > kMaxLabels) return;
     }
     for (const auto& h : snap->Humans) {
         float x, y; m_Timeline.Display(h, x, y);
         QPointF s;
-        if (!toScreen(x, y, s) || !boundingRect().contains(s)) continue;
+        if (!toScreen(x, y, s, 3.2f) || !boundingRect().contains(s)) continue;   // Above the figure's head
         const char* goal = h.Goal < sizeof(kGoals) / sizeof(kGoals[0]) ? kGoals[h.Goal] : "";
         const auto& homes = m_Map->controller()->engine()->GetHomes();
         const QString addr = h.HomeID >= 0 && h.HomeID < (int)homes.size() ? "\n" + QString::fromStdString(homes[h.HomeID].Address) : QString();
