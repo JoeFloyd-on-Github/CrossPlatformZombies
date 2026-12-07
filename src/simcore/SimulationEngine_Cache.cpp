@@ -105,6 +105,7 @@ bool SimulationEngine::LoadWorldCache(const std::string& path, const std::string
         return false;
     }
     WorldGrid = std::move(grid);
+    UpdateGridGeometry();
     m_Roads = std::move(roads);
     m_Buildings = std::move(buildings);
     m_LandCover = std::move(cover);

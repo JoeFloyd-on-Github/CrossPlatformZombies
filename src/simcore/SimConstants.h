@@ -322,3 +322,26 @@ const double CLASSMATE_GATHER_METERS = 80.0;       // Waiting children this clos
 const double CLASSMATE_BEARING_DEGREES = 35.0;     // ...with those whose homes lie in about the same direction
 const double CLASSMATE_PEEL_OFF_METERS = 150.0;    // A child following a classmate goes alone this close to home
 const double OUTING_NEAR_METERS = 50.0;            // "Still at work/school": within this of the building
+
+// --- COVER AND CONCEALMENT (SimulationEngine_Cover.cpp) ---
+const double SIGHT_EYE_HEIGHT_METERS = 1.7;        // Terrain blocks sight below the line between eye heights
+const double SIGHT_FOREST_COST = 3.0;              // A metre of dense forest counts as this many metres of sight range
+const double SIGHT_SAMPLE_METERS = 10.0;           // Sight lines are tested once per 10 m cell
+const int SIGHT_CHECKS_PER_ZOMBIE = 4;             // Nearest candidates a zombie tests for line of sight per step
+const int SIGHT_CHECKS_PER_HUMAN = 3;              // Nearest zombies a person tests for line of sight per step
+const double HIDE_DETECT_FACTOR = 0.5;             // Someone keeping still in cover is spotted only within this share of the range
+const double EVADE_TOO_CLOSE_METERS = 20.0;        // A zombie this close (or hunting you) leaves only running
+const double EVADE_SEARCH_METERS = 35.0;           // Hiding spots are looked for this far around
+const double EVADE_BUILDING_METERS = 60.0;         // Doors of standing buildings this close are an option
+const double EVADE_FLEE_COST_METERS = 150.0;       // Fleeing is costed like walking this far (x closeness)
+const double EVADE_BUILDING_PREFERENCE = 0.8;      // Walls beat bushes: building option cost x this
+const double EVADE_VISIBLE_CELL_COST = 4.0;        // Cover-aware evasion: cells a zombie can see cost this much more
+const double EVADE_MOVE_SPEED_FRACTION = 0.5;      // Moving to cover: between walking and sprinting
+const double EVADE_ENERGY_MULTIPLIER = 1.5;
+const double EVADE_REDECIDE_SECONDS = 30.0;       // After choosing to run, reconsider cover only this often
+const double NOTICE_CLOSE_METERS = 50.0;           // Line-of-sight mode: a zombie this close is noticed faster:
+                                                   //   rate x (1 + (50 / distance)^2), i.e. ~2x at 50 m, ~7x at 20 m, ~26x at 10 m
+const double NOTICE_HUNTED_METERS = 30.0;          // A zombie hunting you this close is always noticed (you hear it)
+const double HIDE_MAX_SECONDS = 600.0;             // After hiding this long with no zombie closing in, people move on...
+const double MOVE_ON_SECONDS = 600.0;              // ...and for this long ignore zombies too far away to notice them
+const double MOVE_ON_IGNORE_FRACTION = 0.5;        //    (farther than this share of the zombie detection range)

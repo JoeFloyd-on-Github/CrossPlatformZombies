@@ -65,6 +65,7 @@ void HumanColor(unsigned char state, quint8* c) {
     case STATE_HOME_STAY: set(60, 170, 80); break;
     case STATE_RESTING: set(150, 120, 200); break;
     case STATE_SCAVENGING: set(240, 220, 40); break;
+    case STATE_HIDING: set(95, 115, 60); break;   // Olive: keeping out of sight
     default: set(40, 90, 230); break;
     }
 }

@@ -102,7 +102,9 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
 
         int currentGridIdx = GetGridIdx(h.X, h.Y);
         double currentSpeed = GetTerrainSpeed(currentGridIdx, false) * dtSeconds * HumanSpeedFactor(h); // metres this step (age/injury)
-        double detectRange = GetDetectionRange(false, currentGridIdx);
+        // With line of sight, forest is handled along the sight line, so the range itself is the open-ground one.
+        const bool los = m_Params.UseLineOfSight;
+        double detectRange = GetDetectionRange(false, los ? -1 : currentGridIdx);
 
         // --- RESOURCE SCAVENGING FROM BUILDINGS ---
         if (currentGridIdx != -1) {
@@ -160,18 +162,42 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         double awayX = 0.0, awayY = 0.0;
         double nearestSeen = 1e300;
         int seen = 0;
+        // Zombies in range, nearest first; with line of sight only the nearest few are checked (and seen).
+        std::pair<double, int> inRange[32];
+        int nInRange = 0;
         m_ZombieGrid.ForEachNear(h.X, h.Y, detectRange, [&](int zi) {
             const Zombie& z = Zombies[zi];
             if (!z.IsActive) return;
-            double dx = h.X - z.X, dy = h.Y - z.Y, d = std::hypot(dx, dy);
+            const double d = std::hypot(h.X - z.X, h.Y - z.Y);
             if (d > detectRange) return;
-            ++seen;
-            if (d < nearestSeen) nearestSeen = d;
-            if (d > 1e-6) {
-                double w = 1.0 / (std::max)(d, 1.0);   // Nearer zombies push harder
-                awayX += dx / d * w; awayY += dy / d * w;
+            if (nInRange < 32) inRange[nInRange++] = { d, zi };
+            else {
+                int far = 0;
+                for (int q = 1; q < 32; ++q) if (inRange[q].first > inRange[far].first) far = q;
+                if (d < inRange[far].first) inRange[far] = { d, zi };
             }
         });
+        std::sort(inRange, inRange + nInRange);
+        int seenIdx[SIGHT_CHECKS_PER_HUMAN];
+        int nSeenIdx = 0;
+        const int myBuildingNow = los ? IntactBuildingAt(h.X, h.Y) : -1;
+        for (int q = 0; q < nInRange; ++q) {
+            const Zombie& z = Zombies[inRange[q].second];
+            const double d = inRange[q].first;
+            if (los) {
+                if (q >= SIGHT_CHECKS_PER_HUMAN) break;
+                const double sd = SightDistance(h.X, h.Y, z.X, z.Y, myBuildingNow, -1);
+                if (sd < 0 || sd > detectRange) continue;
+                seenIdx[nSeenIdx++] = inRange[q].second;
+            }
+            ++seen;
+            if (d < nearestSeen) nearestSeen = d;
+            const double dx = h.X - z.X, dy = h.Y - z.Y;
+            if (d > 1e-6) {
+                const double w = 1.0 / (std::max)(d, 1.0);   // Nearer zombies push harder
+                awayX += dx / d * w; awayY += dy / d * w;
+            }
+        }
 
         // People sheltering in a standing building only react to a zombie at the door, and stay inside.
         const bool insideIntact = IntactBuildingAt(h.X, h.Y) >= 0;
@@ -185,7 +211,24 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         bool noticed = false;
         if (seen > 0) {
             std::uniform_real_distribution<double> roll(0.0, 1.0);
-            noticed = alreadyAlert || roll(t_rng) < 1.0 - std::exp(-HUMAN_NOTICE_RATE_PER_SECOND * dtSeconds);
+            double rate = HUMAN_NOTICE_RATE_PER_SECOND;
+            if (los) {
+                // With buildings hiding zombies until they're close, closeness matters: a zombie at 10 m is
+                // hard to miss, and one coming for you can be heard.
+                const double k = NOTICE_CLOSE_METERS / (std::max)(5.0, nearestSeen);
+                rate *= 1.0 + k * k;
+                for (int q = 0; q < nSeenIdx; ++q) {
+                    const Zombie& z = Zombies[seenIdx[q]];
+                    if (z.State == Z_HUNTING && z.TargetHumanID == i && std::hypot(z.X - h.X, z.Y - h.Y) <= NOTICE_HUNTED_METERS) rate = 1e9;
+                }
+            }
+            noticed = alreadyAlert || roll(t_rng) < 1.0 - std::exp(-rate * dtSeconds);
+        }
+        if (!h.IsPanicked && h.Evasion != EVADE_NONE && h.RefugeTimer <= 0.0) { h.Evasion = EVADE_NONE; h.EvadeRoute.clear(); h.EvadeTimer = 0; }   // Calm again
+        if (h.MoveOnSeconds > 0.0) {
+            // Moving on after hiding: zombies too far off to notice them don't stop them again.
+            h.MoveOnSeconds -= dtSeconds;
+            if (noticed && nearestSeen > m_Params.Config.ZombieDetect_Open * MOVE_ON_IGNORE_FRACTION && !alreadyAlert) noticed = false;
         }
         if (noticed) h.RefugeTimer = HUMAN_ALERT_SECONDS;
         else if (h.RefugeTimer > 0.0) h.RefugeTimer = (std::max)(0.0, h.RefugeTimer - dtSeconds);
@@ -196,6 +239,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         // Calm humans stop to rest when low and get going again once mostly recovered.
         if (h.RoadSearchCooldown > 0.0) h.RoadSearchCooldown -= dtSeconds;
         double effortMeters = 0.0;          // metres x terrain effort travelled this step
+        bool evadeMoved = false;
         double energyMultiplier = 1.0;      // FLEE_ENERGY_MULTIPLIER while running
         const bool armed = (h.NumGuns > 0 && h.AmmoCount > 0);
         bool resting = (h.State == STATE_RESTING);
@@ -243,7 +287,18 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             // Safer behind walls than outside: stay put (armed people above shoot from inside).
             h.State = STATE_HOME_STAY;
         }
+        else if (h.IsPanicked && los && protectee < 0 &&
+                 (effortMeters = Evade(h, i, seenIdx, nSeenIdx, currentSpeed, currentSpeed * HUMAN_WALK_FRACTION, dtSeconds, evadeMoved)) >= 0.0) {
+            // Took cover: keeping still where the zombies can't see them, slipping out of sight, or getting indoors.
+            energyMultiplier = EVADE_ENERGY_MULTIPLIER;
+        }
+        else if (h.IsPanicked && effortMeters <= -1.5) {
+            // Stopped hiding to move on (Evade returned -2): carry on with their goal this step.
+            effortMeters = PursueGoal(h, i, currentSpeed, dtSeconds, t_rng);
+        }
         else if (h.IsPanicked) {
+            effortMeters = 0.0;
+            h.Evasion = EVADE_NONE; h.EvadeRoute.clear();
             // Armed or not, people avoid a fight they can run from; zombies seen at a distance mean flee
             // (even from rest). Flee directly away from the zombies in sight, or keep running the same way.
             h.State = STATE_FLEEING;
@@ -669,14 +724,48 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         // don't move during this phase, so parallel slices can read it safely.
         int target = -1;
         double targetDist = detectRange;
-        m_HumanGrid.ForEachNear(z.X, z.Y, detectRange, [&](int hi) {
-            const Human& h = Humans[hi];
-            if (!h.IsActive) return;
-            double d = std::hypot(h.X - z.X, h.Y - z.Y);
-            // People sheltering indoors are hard to spot: only at close range.
-            if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return;
-            if (d <= targetDist) { targetDist = d; target = hi; }
-        });
+        if (!m_Params.UseLineOfSight) {
+            m_HumanGrid.ForEachNear(z.X, z.Y, detectRange, [&](int hi) {
+                const Human& h = Humans[hi];
+                if (!h.IsActive) return;
+                double d = std::hypot(h.X - z.X, h.Y - z.Y);
+                // People sheltering indoors are hard to spot: only at close range.
+                if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return;
+                if (d <= targetDist) { targetDist = d; target = hi; }
+            });
+        } else {
+            // Nearest people in range who are actually visible: buildings, terrain and forest block or
+            // shorten the sight line; people keeping still in cover are only seen up close.
+            const double range = m_Params.Config.ZombieDetect_Open;
+            std::pair<double, int> cand[16];
+            int nc = 0;
+            m_HumanGrid.ForEachNear(z.X, z.Y, range, [&](int hi) {
+                const Human& h = Humans[hi];
+                if (!h.IsActive) return;
+                const double d = std::hypot(h.X - z.X, h.Y - z.Y);
+                if (d > range) return;
+                if (nc < 16) cand[nc++] = { d, hi };
+                else {
+                    int far = 0;
+                    for (int q = 1; q < 16; ++q) if (cand[q].first > cand[far].first) far = q;
+                    if (d < cand[far].first) cand[far] = { d, hi };
+                }
+            });
+            std::sort(cand, cand + nc);
+            bool blocked = false;
+            for (int q = 0; q < nc && q < SIGHT_CHECKS_PER_ZOMBIE; ++q) {
+                const Human& h = Humans[cand[q].second];
+                const int inside = IntactBuildingAt(h.X, h.Y);
+                double limit = range;
+                if (h.State == STATE_HOME_STAY && inside >= 0) limit *= SHELTER_DETECT_FACTOR;   // Indoors: walls (as before)
+                else if (h.State == STATE_HIDING) limit *= HIDE_DETECT_FACTOR;
+                const double sd = SightDistance(z.X, z.Y, h.X, h.Y, -1, inside);
+                if (sd < 0 || sd > limit) { blocked = blocked || sd < 0 || h.State == STATE_HIDING; continue; }
+                target = cand[q].second; targetDist = cand[q].first;
+                break;
+            }
+            if (target < 0 && blocked) ++m_DetectionsAvoided;
+        }
 
         bool pursue = false;
         bool besieging = false;

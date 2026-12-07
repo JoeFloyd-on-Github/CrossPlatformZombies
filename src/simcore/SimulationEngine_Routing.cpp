@@ -69,7 +69,7 @@ double SimulationEngine::CellCost(int idx, int startBuilding, int goalBuilding) 
 }
 
 bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int maxExpansions, std::vector<SimPoint>& out,
-                                double& costOut, int& expansionsOut, const std::function<double(int)>* extraCost) const {
+                                double& costOut, int& expansionsOut, const std::function<double(int)>* extraCost, double marginMeters) const {
     out.clear(); costOut = 0; expansionsOut = 0;
     const int gs = m_CostGridSize;
     if (gs < 3) return false;
@@ -79,7 +79,7 @@ bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int 
     const int startB = WorldGrid[syC * gs + sxC].BuildingRefID, goalB = WorldGrid[tyC * gs + txC].BuildingRefID;
 
     // Search window: the start/goal box plus a margin, capped.
-    const int margin = (int)(ROUTE_GRID_WINDOW_MARGIN_METERS / cell);
+    const int margin = (int)(marginMeters / cell);
     int x0 = std::max(0, std::min(sxC, txC) - margin), x1 = std::min(gs - 1, std::max(sxC, txC) + margin);
     int y0 = std::max(0, std::min(syC, tyC) - margin), y1 = std::min(gs - 1, std::max(syC, tyC) + margin);
     if (x1 - x0 + 1 > ROUTE_GRID_MAX_WINDOW_CELLS || y1 - y0 + 1 > ROUTE_GRID_MAX_WINDOW_CELLS) return false;

@@ -113,7 +113,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -284,6 +284,8 @@ void SimController::UpdateStatus() {
             Row("Humans Armed", Count(s.HumansArmed), "Humans carrying a gun with ammo"),
             Row("Humans Fleeing", Count(s.HumansFleeing), "Humans currently running from zombies"),
             Row("Humans Resting", Count(s.HumansResting), "Humans stopped to recover energy"),
+            Row("Hiding / Taking Cover", QString("%1 / %2").arg(Count(s.HumansHiding)).arg(Count(s.HumansTakingCover)), "Keeping still out of a zombie's sight / moving to cover or indoors"),
+            Row("Detections Avoided", Count(s.DetectionsAvoided), "Times a zombie in range couldn't see anyone because buildings, terrain, forest or stillness hid them"),
             Row("Zombies Decayed", Count(s.ZombiesDecayed), "Zombies that collapsed from decay and wear"),
             Row("Avg Zombie Decay", Num(s.AvgZombieDecay * 100) + "%", "Mean degradation of active zombies (slows them down)") } } },
         QVariantMap{ { "title", "Infrastructure" }, { "rows", QVariantList{

@@ -265,6 +265,9 @@ private:
     std::mt19937 rng;
     ProgressCallback m_Callback;
     bool m_HasElevation = false;
+    int m_GridSide = 0;            // WorldGrid is m_GridSide x m_GridSide (set by UpdateGridGeometry)
+    double m_GridInvCell = 0.0;    // Cells per metre
+    void UpdateGridGeometry();
     // Region-pack extras (SimulationEngine_Data.cpp)
     std::vector<SimCensusBlock> m_CensusBlocks;
     std::vector<SimPoi> m_Pois;
@@ -289,9 +292,18 @@ private:
     void BuildCostGrid();
     double CellCost(int idx, int startBuilding, int goalBuilding) const;
     bool GridPath(double sx, double sy, double tx, double ty, int maxExpansions, std::vector<SimPoint>& out,
-                  double& costOut, int& expansionsOut, const std::function<double(int)>* extraCost = nullptr) const;
+                  double& costOut, int& expansionsOut, const std::function<double(int)>* extraCost = nullptr,
+                  double marginMeters = ROUTE_GRID_WINDOW_MARGIN_METERS) const;
     bool PlanTrip(Human& h, double gx, double gy, bool& deferred);
     bool ReplanLocally(Human& h, double gx, double gy);
+
+    // Cover and concealment (SimulationEngine_Cover.cpp)
+    std::atomic<long> m_DetectionsAvoided{ 0 };
+    // Sight distance from observer to target (forest counts extra), or < 0 when buildings or terrain block it.
+    // Cells of buildings `ignoreA` / `ignoreB` (where the two stand) don't block.
+    double SightDistance(double ax, double ay, double bx, double by, int ignoreA = -1, int ignoreB = -1) const;
+    // Picks and carries out an evasion for a panicked person; returns effort-metres moved, or < 0 to flee instead.
+    double Evade(Human& h, int self, const int* seenZombies, int nSeen, double sprint, double walk, double dtSeconds, bool& moved);
 
     // Homes and addresses (SimulationEngine_Homes.cpp)
     std::vector<SimHome> m_Homes;

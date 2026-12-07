@@ -258,6 +258,7 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     int gridSize = (int)((m_Params.RadiusMeters * 2) / DEFAULT_GRID_RES);
     if (gridSize < 100) gridSize = 100;
     WorldGrid.resize(gridSize * gridSize);
+    UpdateGridGeometry();
     for (int i = 0; i < WorldGrid.size(); i++) {
         WorldGrid[i].ID = i;
         WorldGrid[i].Terrain = FIELD;

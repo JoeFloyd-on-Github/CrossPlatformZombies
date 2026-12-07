@@ -17,6 +17,7 @@ const char* HumanStateName(int s) {
     case STATE_UNAWARE: return "Unaware"; case STATE_HOME_STAY: return "Home"; case STATE_SCAVENGING: return "Scavenge";
     case STATE_FLEEING: return "Fleeing"; case STATE_COMMUTING: return "Commute"; case STATE_RETURNING: return "Return";
     case STATE_COMBAT: return "Combat"; case STATE_ROAMING: return "Roam"; case STATE_RESTING: return "Resting";
+    case STATE_HIDING: return "Hiding";
     default: return "Unknown";
     }
 }
@@ -118,6 +119,16 @@ void OverlayItem::paint(QPainter* p) {
                 const QPointF barb(d.x() * std::cos(ang) - d.y() * std::sin(ang), d.x() * std::sin(ang) + d.y() * std::cos(ang));
                 p->drawLine(b, b + barb * 6);
             }
+        }
+        // Hiding: a green bracket around people keeping out of a zombie's sight.
+        p->setPen(QPen(QColor(40, 140, 60), 2)); p->setBrush(Qt::NoBrush);
+        for (const auto& h : snap->Humans) {
+            if (h.State != STATE_HIDING) continue;
+            float x, y; m_Timeline.Display(h, x, y);
+            QPointF a;
+            if (!toScreen(x, y, a) || !cull.contains(a)) continue;
+            p->drawArc(QRectF(a.x() - 8, a.y() - 8, 16, 16), 30 * 16, 120 * 16);
+            p->drawArc(QRectF(a.x() - 8, a.y() - 8, 16, 16), 210 * 16, 120 * 16);
         }
         // Engagements: solid red line and ring for an armed human firing at a zombie.
         p->setPen(QPen(QColor(220, 0, 0), 2)); p->setBrush(Qt::NoBrush);

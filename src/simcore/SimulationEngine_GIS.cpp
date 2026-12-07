@@ -108,14 +108,18 @@ void SimulationEngine::SpawnEntityOnRoad(double radius, double& outX, double& ou
     outDirY = std::sin(ang);
 }
 
+void SimulationEngine::UpdateGridGeometry() {
+    m_GridSide = WorldGrid.empty() ? 0 : (int)std::lround(std::sqrt((double)WorldGrid.size()));
+    m_GridInvCell = m_GridSide > 0 ? m_GridSide / (m_Params.RadiusMeters * 2.0) : 0.0;
+}
+
 int SimulationEngine::GetGridIdx(double x, double y) const {
-    if (WorldGrid.empty()) return -1;
-    double gridSize = std::sqrt((double)WorldGrid.size());
-    double cellSize = (m_Params.RadiusMeters * 2.0) / gridSize;
-    int gx = (int)((x + m_Params.RadiusMeters) / cellSize);
-    int gy = (int)((y + m_Params.RadiusMeters) / cellSize);
-    if (gx < 0 || gx >= gridSize || gy < 0 || gy >= gridSize) return -1;
-    return gy * (int)gridSize + gx;
+    // Side and cell size are cached when the grid is (re)built (UpdateGridGeometry); this runs millions of times a step.
+    if (m_GridSide <= 0) return -1;
+    const int gx = (int)((x + m_Params.RadiusMeters) * m_GridInvCell);
+    const int gy = (int)((y + m_Params.RadiusMeters) * m_GridInvCell);
+    if (gx < 0 || gx >= m_GridSide || gy < 0 || gy >= m_GridSide) return -1;
+    return gy * m_GridSide + gx;
 }
 
 double SimulationEngine::GetTerrainSpeed(int idx, bool isZombie) {
@@ -149,8 +153,8 @@ double SimulationEngine::GetTerrainEffort(int idx) const {
     else if (n.Terrain == ROCK) effort += TERRAIN_EFFORT_ROCK_EXTRA;
 
     // Slope from neighbouring cell elevations (all zero until an elevation source is loaded).
-    const int gs = (int)std::sqrt((double)WorldGrid.size());
-    const double cell = (m_Params.RadiusMeters * 2.0) / gs;
+    const int gs = m_GridSide;
+    const double cell = 1.0 / m_GridInvCell;
     const int gx = idx % gs, gy = idx / gs;
     if (gx > 0 && gx < gs - 1 && gy > 0 && gy < gs - 1) {
         double dzdx = (WorldGrid[idx + 1].Elevation - WorldGrid[idx - 1].Elevation) / (2.0 * cell);

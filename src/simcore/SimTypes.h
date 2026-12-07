@@ -31,8 +31,9 @@ enum Gender { GENDER_MALE = 0, GENDER_FEMALE = 1 };
 // What a calm human is trying to do (fleeing / fighting override this temporarily).
 enum HumanGoal { GOAL_NONE = 0, GOAL_GO_HOME, GOAL_AT_HOME, GOAL_FIND_FAMILY, GOAL_FOLLOW, GOAL_WAIT, GOAL_SCAVENGE, GOAL_GO_SHELTER };
 enum RoadType { LOCAL = 0, SERVICE, TERTIARY, SECONDARY, PRIMARY, TRUNK, INTERSTATE, PATH };   // PATH: footway, path, track, cycleway, steps
-enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEING, STATE_COMMUTING, STATE_RETURNING, STATE_COMBAT, STATE_DEAD, STATE_ROAMING, STATE_RESTING };
+enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEING, STATE_COMMUTING, STATE_RETURNING, STATE_COMBAT, STATE_DEAD, STATE_ROAMING, STATE_RESTING, STATE_HIDING };
 enum ZombieState { Z_WANDERING, Z_HUNTING, Z_FOLLOWING, Z_DORMANT, Z_WAITING };
+enum EvasionKind { EVADE_NONE = 0, EVADE_HIDING, EVADE_TO_COVER, EVADE_TO_BUILDING };
 enum OutingKind { OUTING_NONE = 0, OUTING_WORK, OUTING_SCHOOL, OUTING_SHOP };
 enum ResourceType { RES_GUN = 0, RES_WATER = 1, RES_FOOD = 2 };
 
@@ -77,7 +78,10 @@ struct SimStats {
     double DetourRatio = 0;          // Planned route length / straight distance (mean since the start)
     long PlansLastStep = 0, ReplansLastStep = 0;
     long StillAtWork = 0, StillAtSchool = 0;   // Haven't left the workplace / school yet
-    long CommutingHome = 0;          // Left work, school or a shop and on the way home   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
+    long CommutingHome = 0;          // Left work, school or a shop and on the way home
+    long HumansHiding = 0;           // Keeping still in cover from zombies they've seen
+    long HumansTakingCover = 0;      // Moving to a hiding spot or into a building
+    long DetectionsAvoided = 0;      // Zombie sightings blocked by buildings, terrain or forest (since the start)   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -276,6 +280,12 @@ struct Human {
     // Where they were when the outbreak began, until they get home (OUTING_*)
     unsigned char OutingKind = 0;
     int OutingBuilding = -1;
+    // Evading a zombie they have spotted (EVADE_*): heading for cover along EvadeRoute, or hiding there
+    unsigned char Evasion = 0;
+    std::vector<SimPoint> EvadeRoute;
+    int EvadeIndex = 0;
+    double EvadeTimer = 0;           // Seconds until a decision to run is reconsidered / hiding time left
+    double MoveOnSeconds = 0;        // Moving on after hiding: distant zombies are ignored while > 0
     double Loyalty = 0.7;           // Personality: 0 = treacherous, 1 = never betrays
     double HealthHP = 100.0;        // Injuries (betrayal violence) slow and can kill
 
@@ -376,6 +386,7 @@ struct SimParams {
     bool UsePoiSupplies = true;       // Food/water/guns stocked at real stores, police stations, hospitals...
     bool UseBuildingLevels = true;    // OSM levels/height set apartment capacity and building strength
     bool UsePackClimate = true;       // NOAA normals of the station nearest the region drive the weather
+    bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)
 
     SimParams() {
         CenterLat = DEFAULT_CENTER_LAT; CenterLon = DEFAULT_CENTER_LON;

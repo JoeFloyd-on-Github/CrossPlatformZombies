@@ -98,6 +98,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
         // Grid
         int gridSize; ar >> gridSize;
         WorldGrid.resize(gridSize);
+        UpdateGridGeometry();
         for (int i = 0; i < gridSize; i++) HelperSerializeGridNode(ar, WorldGrid[i]);
 
         // Buildings

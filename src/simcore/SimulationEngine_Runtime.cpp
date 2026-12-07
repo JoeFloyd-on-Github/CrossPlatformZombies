@@ -186,7 +186,7 @@ void SimulationEngine::PublishSnapshot() {
         long armed = 0, fleeing = 0, resting = 0;
         const unsigned slices = m_pWorkers ? m_pWorkers->Size() : 1u;
         std::vector<std::vector<RenderHuman>> parts(slices);
-        std::vector<long> armedP(slices, 0), fleeingP(slices, 0), restingP(slices, 0), workP(slices, 0), schoolP(slices, 0), commuteP(slices, 0);
+        std::vector<long> armedP(slices, 0), fleeingP(slices, 0), restingP(slices, 0), workP(slices, 0), schoolP(slices, 0), commuteP(slices, 0), hideP(slices, 0), coverP(slices, 0);
         ParallelFor((int)Humans.size(), [&](int begin, int end, unsigned s) {
             auto& out = parts[s];
             out.reserve(end - begin);
@@ -196,6 +196,8 @@ void SimulationEngine::PublishSnapshot() {
                 if (h.NumGuns > 0 && h.AmmoCount > 0) armedP[s]++;
                 if (h.State == STATE_FLEEING) fleeingP[s]++;
                 if (h.State == STATE_RESTING) restingP[s]++;
+                if (h.Evasion == EVADE_HIDING) hideP[s]++;
+                else if (h.Evasion == EVADE_TO_COVER || h.Evasion == EVADE_TO_BUILDING) coverP[s]++;
                 if (h.OutingKind != OUTING_NONE && h.OutingBuilding >= 0) {
                     const SimBuilding& ob = m_Buildings[h.OutingBuilding];
                     const bool there = std::hypot(ob.CenterX - h.X, ob.CenterY - h.Y) <= OUTING_NEAR_METERS + std::sqrt(ob.Area) * 0.5;
@@ -215,6 +217,10 @@ void SimulationEngine::PublishSnapshot() {
             total += parts[s].size(); armed += armedP[s]; fleeing += fleeingP[s]; resting += restingP[s];
             atWork += workP[s]; atSchool += schoolP[s]; commuting += commuteP[s];
         }
+        long hiding = 0, cover = 0;
+        for (unsigned s = 0; s < slices; ++s) { hiding += hideP[s]; cover += coverP[s]; }
+        m_Stats.HumansHiding = hiding; m_Stats.HumansTakingCover = cover;
+        m_Stats.DetectionsAvoided = m_DetectionsAvoided.load();
         m_Stats.StillAtWork = atWork; m_Stats.StillAtSchool = atSchool; m_Stats.CommutingHome = commuting;
         snap->Humans.reserve(total);
         for (auto& p : parts) snap->Humans.insert(snap->Humans.end(), p.begin(), p.end());

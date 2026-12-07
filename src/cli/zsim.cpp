@@ -24,7 +24,7 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
@@ -100,7 +100,8 @@ int main(int argc, char** argv) {
         else if (a == "--lon") { p.CenterLon = std::atof(next("--lon")); centerGiven = true; }
         else if (a == "--radius") { p.RadiusMeters = std::atof(next("--radius")); radiusGiven = true; }
         else if (a == "--humans") { std::string v = next("--humans"); p.HumanCount = v == "census" ? 0 : std::atoi(v.c_str()); }
-        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = false; }
+        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = false; }
+        else if (a == "--no-los") p.UseLineOfSight = false;
         else if (a == "--no-census") p.UseCensusPopulation = false;
         else if (a == "--no-jobs") p.UseJobs = false;
         else if (a == "--no-poi") p.UsePoiSupplies = false;
@@ -175,18 +176,19 @@ int main(int argc, char** argv) {
     const double startDays = elapsedDays();
 
     std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
-                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting\n");
+                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware\n");
     auto report = [&] {
         auto s = engine.GetSnapshot();
         if (!s) return;
         const SimStats& st = s->Stats;
         const SimParams& cur = engine.GetParams();
         double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
-        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld\n",
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld\n",
                     elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
                     st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
                     st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall,
-                    st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep, st.StillAtWork, st.StillAtSchool, st.CommutingHome);
+                    st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep, st.StillAtWork, st.StillAtSchool, st.CommutingHome, st.HumansHiding, st.HumansTakingCover, st.DetectionsAvoided,
+                    st.GridsMs, st.HumansMs, st.ZombiesMs, st.CombatMs, st.SocialMs, st.FineEntities, st.HotEntities);
         std::fflush(stdout);
     };
 
