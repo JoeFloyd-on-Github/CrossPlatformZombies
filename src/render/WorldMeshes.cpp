@@ -296,6 +296,40 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
         w.roads = chunks.Finish();
     }
 
+    // ---- Road-name anchors.
+    {
+        w.labelGrid = std::max(1, (int)std::ceil(2 * w.radius / kChunkMeters));
+        w.labelCells.assign((size_t)w.labelGrid * w.labelGrid, {});
+        for (const SimRoad& r : engine.GetRoads()) {
+            if (r.name.empty() || r.type == PATH || r.type == SERVICE) continue;
+            const bool major = r.type == SECONDARY || r.type == PRIMARY || r.type == TRUNK || r.type == INTERSTATE;
+            const double spacing = major ? 700.0 : 220.0;
+            const auto& g = r.geometry;
+            double length = 0;
+            for (size_t i = 0; i + 1 < g.size(); ++i) length += std::hypot(g[i + 1].x - g[i].x, g[i + 1].y - g[i].y);
+            if (length < (major ? 80.0 : 40.0)) continue;
+            // First anchor halfway along short roads, else every `spacing` from spacing/2.
+            double next = length < spacing ? length * 0.5 : spacing * 0.5, along = 0;
+            for (size_t i = 0; i + 1 < g.size(); ++i) {
+                const double sx = g[i + 1].x - g[i].x, sy = g[i + 1].y - g[i].y, seg = std::hypot(sx, sy);
+                if (seg < 1e-6) continue;
+                while (next <= along + seg) {
+                    const double t = (next - along) / seg;
+                    RoadLabel l;
+                    l.name = r.name; l.major = major ? 1 : 0;
+                    l.x = (float)(g[i].x + sx * t); l.y = (float)(g[i].y + sy * t);
+                    l.dx = (float)(sx / seg); l.dy = (float)(sy / seg);
+                    const int cx = std::clamp((int)((l.x + w.radius) / kChunkMeters), 0, w.labelGrid - 1);
+                    const int cy = std::clamp((int)((l.y + w.radius) / kChunkMeters), 0, w.labelGrid - 1);
+                    w.labelCells[(size_t)cy * w.labelGrid + cx].push_back((int)w.roadLabels.size());
+                    w.roadLabels.push_back(std::move(l));
+                    next += spacing;
+                }
+                along += seg;
+            }
+        }
+    }
+
     // ---- Paint roads into the land-cover texture for the far view.
     {
         const int ts = w.landTexSize;

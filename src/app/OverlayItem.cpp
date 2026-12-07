@@ -2,6 +2,7 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QTransform>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -41,13 +42,17 @@ OverlayItem::OverlayItem(QQuickItem* parent) : QQuickPaintedItem(parent) {
 void OverlayItem::setMap(MapItem* m) {
     if (m == m_Map) return;
     m_Map = m;
+    if (m) connect(m, &MapItem::cameraChanged, this, [this] { update(); });   // Road names follow the camera
+    connect(this, &OverlayItem::optionsChanged, this, [this] { update(); });
     emit mapChanged();
 }
 
 void OverlayItem::Tick() {
     SimulationEngine* eng = m_Map && m_Map->controller() ? m_Map->controller()->engine() : nullptr;
     if (!eng) { if (m_Timeline.Current()) { m_Timeline.Reset(); m_Fx.clear(); m_LastFxStep = 0; update(); } return; }
+    bool fresh = false;
     if (m_Timeline.Update(eng->GetSnapshot())) {
+        fresh = true;
         const RenderSnapshot* s = m_Timeline.Current();
         if (s->StepNumber < m_LastFxStep) { m_Fx.clear(); m_LastFxStep = 0; }   // New world
         const qint64 now = m_Clock.elapsed();
@@ -59,20 +64,101 @@ void OverlayItem::Tick() {
     // Repaint only when there is (or just was) something to show.
     const bool zoomedIn = m_Map->viewWidthMeters() <= COMBAT_FOCUS_MAX_VIEW_METERS;
     const bool selected = m_Map->controller()->selectedHumanId() >= 0 || m_Map->controller()->selectedZombieId() >= 0;
-    if (zoomedIn || selected || m_DrewSomething) update();
+    if (zoomedIn || selected || m_DrewSomething || fresh) update();
+}
+
+// Road names along the roads: major roads (secondary and up) at any zoom, minor streets once the view is under
+// kMinorNamesViewMeters across. Names are kept upright, drawn with a halo, never overlap, and a name isn't
+// repeated within kRepeatPx of itself on screen.
+void OverlayItem::DrawRoadNames(QPainter* p, const ViewSetup& view) {
+    constexpr double kMinorNamesViewMeters = 2000.0, kMajorNamesViewMeters = 40000.0;
+    constexpr int kMaxNames = 140;
+    constexpr double kRepeatPx = 260.0;
+    auto world = m_Map->controller() ? m_Map->controller()->meshes() : nullptr;
+    if (!world || world->roadLabels.empty()) return;
+    const double viewW = m_Map->viewWidthMeters();
+    if (viewW > kMajorNamesViewMeters) return;
+    const bool minor = viewW <= kMinorNamesViewMeters;
+
+    // Candidate chunks: around the camera target, out to a few view widths (tilted views see far).
+    const OrbitCamera& cam = m_Map->camera();
+    const double reach = viewW * (cam.pitchDeg > 70 ? 0.8 : 2.0);
+    const int g = world->labelGrid;
+    const float R = world->radius;
+    auto cellOf = [&](double v) { return std::clamp((int)((v + R) / render::kChunkMeters), 0, g - 1); };
+    struct Cand { const render::RoadLabel* l; QPointF at; double dist; };
+    std::vector<Cand> cands;
+    const QRectF screen = boundingRect().adjusted(20, 20, -20, -20);
+    for (int cy = cellOf(cam.targetY - reach); cy <= cellOf(cam.targetY + reach); ++cy)
+        for (int cx = cellOf(cam.targetX - reach); cx <= cellOf(cam.targetX + reach); ++cx)
+            for (int idx : world->labelCells[(size_t)cy * g + cx]) {
+                const render::RoadLabel& l = world->roadLabels[idx];
+                if (!l.major && !minor) continue;
+                QPointF s;
+                if (!view.Project(QVector3D(l.x, l.y, world->height.At(l.x, l.y) + 0.5f), s) || !screen.contains(s)) continue;
+                cands.push_back({ &l, s, std::hypot(l.x - cam.targetX, l.y - cam.targetY) });
+            }
+    // Major roads first, then nearest to the centre of the view.
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+        return a.l->major != b.l->major ? a.l->major > b.l->major : a.dist < b.dist;
+    });
+
+    QFont majorFont = p->font(); majorFont.setPixelSize(13); majorFont.setBold(true);
+    QFont minorFont = p->font(); minorFont.setPixelSize(11);
+    std::vector<QPolygonF> placed;
+    std::vector<std::pair<QString, QPointF>> named;
+    int drawn = 0;
+    for (const Cand& c : cands) {
+        if (drawn >= kMaxNames) break;
+        const QString name = QString::fromStdString(c.l->name);
+        bool repeat = false;
+        for (const auto& [n, at] : named) if (n == name && QLineF(at, c.at).length() < kRepeatPx) { repeat = true; break; }
+        if (repeat) continue;
+        // Screen direction of the road at the anchor, flipped to keep text upright.
+        QPointF ahead;
+        if (!view.Project(QVector3D(c.l->x + c.l->dx * 20.0f, c.l->y + c.l->dy * 20.0f, world->height.At(c.l->x, c.l->y) + 0.5f), ahead)) continue;
+        double ang = std::atan2(ahead.y() - c.at.y(), ahead.x() - c.at.x()) * 180.0 / PI;
+        if (ang > 90) ang -= 180; else if (ang < -90) ang += 180;
+        const QFont& font = c.l->major ? majorFont : minorFont;
+        const QFontMetricsF fm(font);
+        const double w = fm.horizontalAdvance(name) + 6, h = fm.height() + 2;
+        QTransform t;
+        t.translate(c.at.x(), c.at.y()); t.rotate(ang);
+        const QPolygonF box = t.map(QPolygonF(QRectF(-w / 2, -h / 2, w, h)));
+        const QRectF bb = box.boundingRect();
+        if (std::any_of(placed.begin(), placed.end(), [&](const QPolygonF& o) {
+                return o.boundingRect().intersects(bb) && !o.intersected(box).isEmpty(); })) continue;
+        placed.push_back(box);
+        named.push_back({ name, c.at });
+        ++drawn;
+
+        p->save();
+        p->setTransform(t, true);
+        QPainterPath path;
+        path.addText(-fm.horizontalAdvance(name) / 2, fm.ascent() / 2 - 1, font, name);
+        p->setPen(QPen(QColor(255, 255, 255, 230), c.l->major ? 3.5 : 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p->setBrush(Qt::NoBrush);
+        p->drawPath(path);                                        // Halo
+        p->setPen(Qt::NoPen);
+        p->setBrush(c.l->major ? QColor(70, 50, 20) : QColor(55, 55, 65));
+        p->drawPath(path);
+        p->restore();
+    }
 }
 
 void OverlayItem::paint(QPainter* p) {
     m_DrewSomething = false;
-    const RenderSnapshot* snap = m_Timeline.Current();
-    if (!m_Map || !snap) return;
-    SimController* ctl = m_Map->controller();
+    if (!m_Map || !m_Map->controller() || !m_Map->controller()->loaded()) return;
     const ViewSetup view = m_Map->guiView();
+    p->setRenderHint(QPainter::Antialiasing);
+    if (m_ShowRoadNames) DrawRoadNames(p, view);   // Needs only the world, not a snapshot
+    const RenderSnapshot* snap = m_Timeline.Current();
+    if (!snap) return;
+    SimController* ctl = m_Map->controller();
     const QRectF cull = boundingRect().adjusted(-40, -40, 40, 40);
     auto toScreen = [&](float x, float y, QPointF& out, float lift = 1.5f) {
         return view.Project(QVector3D(x, y, m_Map->TerrainZ(x, y) + lift), out);
     };
-    p->setRenderHint(QPainter::Antialiasing);
     const bool zoomedIn = m_Map->viewWidthMeters() <= COMBAT_FOCUS_MAX_VIEW_METERS;
 
     // Selection marker (any zoom).

@@ -54,6 +54,7 @@ ApplicationWindow {
             MenuItem { text: "Slow Down for Combat in View"; checkable: true; checked: sim.slowMo; onTriggered: sim.slowMo = checked }
             MenuItem { text: "Highlight Combat"; checkable: true; checked: overlay.highlightCombat; onTriggered: overlay.highlightCombat = checked }
             MenuItem { text: "Show Labels"; checkable: true; checked: overlay.showLabels; onTriggered: overlay.showLabels = checked }
+            MenuItem { text: "Show Road Names"; checkable: true; checked: overlay.showRoadNames; onTriggered: overlay.showRoadNames = checked }
         }
         Menu {
             title: "&View"

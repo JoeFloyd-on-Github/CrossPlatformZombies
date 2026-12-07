@@ -15,6 +15,7 @@ class OverlayItem : public QQuickPaintedItem {
     Q_PROPERTY(MapItem* map READ map WRITE setMap NOTIFY mapChanged)
     Q_PROPERTY(bool highlightCombat MEMBER m_HighlightCombat NOTIFY optionsChanged)
     Q_PROPERTY(bool showLabels MEMBER m_ShowLabels NOTIFY optionsChanged)
+    Q_PROPERTY(bool showRoadNames MEMBER m_ShowRoadNames NOTIFY optionsChanged)
 public:
     explicit OverlayItem(QQuickItem* parent = nullptr);
     void paint(QPainter* p) override;
@@ -30,11 +31,12 @@ private:
     struct Fx { CombatEvent event; qint64 start; };
 
     void Tick();
+    void DrawRoadNames(QPainter* p, const ViewSetup& view);
 
     MapItem* m_Map = nullptr;
     SnapshotTimeline m_Timeline;
     std::deque<Fx> m_Fx;
     unsigned long long m_LastFxStep = 0;
     QElapsedTimer m_Clock;
-    bool m_HighlightCombat = true, m_ShowLabels = true, m_DrewSomething = false;
+    bool m_HighlightCombat = true, m_ShowLabels = true, m_ShowRoadNames = true, m_DrewSomething = false;
 };

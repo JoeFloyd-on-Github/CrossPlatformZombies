@@ -47,3 +47,19 @@ upload path are untouched. **Problem:** with depth writes on, a translucent shad
 to head height so they no longer cover the figures.
 
 ![Zombie figures besieging a house](img/agents-figures.png)
+
+## 3. Road names
+
+- `render::BuildWorldMeshes` computes label anchors once per world: on every named road (not service roads or
+  footpaths), every ~700 m on major roads (secondary, primary, trunk, motorway) and ~220 m on minor streets, with
+  the road's direction there; anchors are bucketed by 1 km chunk (`WorldMeshes::roadLabels`, `labelCells`).
+- `OverlayItem::DrawRoadNames` shows **major names at any zoom up to 40 km across** (bold, brown) and **minor street
+  names once the view is under 2 km across** (regular, grey). Names follow the road's on-screen direction, are
+  flipped to stay upright, get a white halo, never overlap (rotated boxes), aren't repeated within 260 px, and are
+  capped at 140 per frame (major roads first, then nearest the centre). View → Show Road Names toggles them.
+- **Problem:** zoomed out, no names appeared. The overlay only repaints continuously when zoomed in, and its first
+  paint happened before the first snapshot arrived (it returned early). **Workaround:** road names are drawn
+  before the snapshot check, the overlay repaints whenever the camera moves, and once when a new snapshot arrives.
+
+![Major road names, 6 km view](img/roadnames-major.png)
+![Street names, 900 m view](img/roadnames-minor.png)

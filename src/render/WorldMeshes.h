@@ -3,6 +3,7 @@
 // calls). The renderer uploads it as-is. Coordinates are simulation metres: x east, y north, z up, with
 // z = 0 at the lowest terrain point so floats keep millimetre precision.
 #include <cstdint>
+#include <string>
 #include <vector>
 
 class SimulationEngine;
@@ -40,6 +41,14 @@ struct HeightField {
     float At(float x, float y) const;   // Bilinear; clamps at the edges
 };
 
+// A place to write a road's name: anchor point on the road, its direction, and how important the road is.
+struct RoadLabel {
+    std::string name;
+    float x = 0, y = 0;      // Anchor (metres)
+    float dx = 1, dy = 0;    // Road direction at the anchor (unit vector)
+    unsigned char major = 0; // 1 = secondary road or bigger (shown when zoomed out)
+};
+
 struct WorldMeshes {
     float radius = 0;           // World half-width in metres
     float minElevation = 0;     // Absolute elevation of z = 0
@@ -54,6 +63,12 @@ struct WorldMeshes {
     // in too, so the far view (where road and building chunks are culled) still shows the street network.
     int landTexSize = 0;
     std::vector<std::uint8_t> landTex;
+
+    // Road-name anchors, every ~700 m on major roads and ~220 m on minor streets, bucketed by 1 km chunk
+    // (labelCells[cy * labelGrid + cx] lists indices into roadLabels).
+    std::vector<RoadLabel> roadLabels;
+    int labelGrid = 0;
+    std::vector<std::vector<int>> labelCells;
 
     size_t TriangleCount() const { return (terrain.indices.size() + buildings.indices.size() + roads.indices.size()) / 3; }
 };
