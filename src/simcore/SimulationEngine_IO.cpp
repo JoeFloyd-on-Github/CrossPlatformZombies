@@ -79,7 +79,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
         for (auto& b : m_Buildings) ar << b.HouseNumber << b.Street << b.Households;
         ar << (std::uint64_t)m_Homes.size();
         for (auto& hm : m_Homes) ar << hm.Building << hm.X << hm.Y << hm.Address << hm.GeneratedAddress;
-        for (auto& h : Humans) ar << h.HomeID;
+        for (auto& h : Humans) ar << h.HomeID << h.OutingKind << h.OutingBuilding;
 
     }
     else {
@@ -203,7 +203,11 @@ void SimulationEngine::Serialize(SimArchive& ar)
             if (nh > (1ull << 26)) throw std::runtime_error("Corrupt save (homes)");
             m_Homes.resize((size_t)nh);
             for (auto& hm : m_Homes) ar >> hm.Building >> hm.X >> hm.Y >> hm.Address >> hm.GeneratedAddress;
-            for (auto& h : Humans) { ar >> h.HomeID; if (h.HomeID >= (int)m_Homes.size()) h.HomeID = -1; }
+            for (auto& h : Humans) {
+                ar >> h.HomeID >> h.OutingKind >> h.OutingBuilding;
+                if (h.HomeID >= (int)m_Homes.size()) h.HomeID = -1;
+                if (h.OutingBuilding >= (int)m_Buildings.size()) { h.OutingBuilding = -1; h.OutingKind = OUTING_NONE; }
+            }
         } else {
             for (auto& h : Humans) h.HomeID = -1;   // Older saves: home is the building centre, no address
         }

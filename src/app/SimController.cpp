@@ -310,6 +310,11 @@ void SimController::UpdateStatus() {
             Row("Violent Betrayals", Count(s.ViolentBetrayals), "Group members shot by another member"),
             Row("Killed by Humans", Count(s.KilledByHumans), "Deaths from violent betrayal"),
             Row("Abandoning Now", Count(s.Abandonments), "People leaving a group member unprotected this step"),
+            Row("Still at Work / School", QString("%1 / %2").arg(Count(s.StillAtWork)).arg(Count(s.StillAtSchool)), "People who haven't left their workplace or school yet"),
+            Row("Commuting Home", Count(s.CommutingHome), "Left work, school or a shop and on the way home"),
+            Row("Road Share", Num(s.RoadShare * 100) + "%", "Share of goal-directed walking on roads and paths"),
+            Row("Detour Ratio", Num(s.DetourRatio, 2), "Planned route length / straight-line distance"),
+            Row("Plans / Re-plans", QString("%1 / %2 per step").arg(s.PlansLastStep).arg(s.ReplansLastStep), "Trips planned, and local re-plans around obstacles, in the last step"),
             Row("Sub-stepped", QString("%1 fine / %2 aware").arg(Count(s.FineEntities)).arg(Count(s.HotEntities)), "Entities on the 0.5 s / 5 s step levels (peak in the last step)") } } },
         QVariantMap{ { "title", "Data Sources" }, { "rows", [this] {
             QVariantList rows;

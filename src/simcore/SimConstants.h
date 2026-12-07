@@ -315,3 +315,10 @@ const int ROUTE_ACCESS_CANDIDATES = 4;             // Road nodes considered for 
 const double ROUTE_STUCK_SECONDS = 300.0;          // No progress for this long: re-plan around the obstacle
 const double ROUTE_LOCAL_REPLAN_METERS = 200.0;    // A local re-plan aims this far along the route
 const long long ROUTE_PLAN_BUDGET_PER_STEP = 3000000;   // Search expansions per step, all people together (spreads the start-up burst)
+
+// --- GETTING HOME FROM WORK AND SCHOOL ---
+const double SCHOOL_END_HOUR = 15.0;               // Under-10s wait for a parent until school lets out
+const double CLASSMATE_GATHER_METERS = 80.0;       // Waiting children this close form walking groups
+const double CLASSMATE_BEARING_DEGREES = 35.0;     // ...with those whose homes lie in about the same direction
+const double CLASSMATE_PEEL_OFF_METERS = 150.0;    // A child following a classmate goes alone this close to home
+const double OUTING_NEAR_METERS = 50.0;            // "Still at work/school": within this of the building

@@ -336,6 +336,31 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 std::hypot(o.X - h.X, o.Y - h.Y) <= REUNITE_METERS) rescuer = j;
         });
         if (rescuer >= 0) { setGoal(GOAL_FOLLOW, rescuer); return 0.0; }
+        if (h.OutingKind == OUTING_SCHOOL && h.OutingBuilding >= 0) {
+            // At school: wait for a parent until school lets out, then walk home with classmates going the same
+            // way. Each group follows the child whose home is farthest; the others peel off near their homes.
+            const bool schoolOut = m_Params.TotalSimDays >= 1.0 || m_Params.CurrentTimeOfDay >= SCHOOL_END_HOUR;
+            if (!schoolOut) return stayInside();
+            const SimBuilding& school = m_Buildings[h.OutingBuilding];
+            const double myAng = std::atan2(h.HomeY - school.CenterY, h.HomeX - school.CenterX);
+            const double myDist = std::hypot(h.HomeX - school.CenterX, h.HomeY - school.CenterY);
+            const double maxDiff = CLASSMATE_BEARING_DEGREES * PI / 180.0;
+            int leader = self; double leaderDist = myDist;
+            m_HumanGrid.ForEachNear(h.X, h.Y, CLASSMATE_GATHER_METERS, [&](int j) {
+                const HumanBrief& o = m_Brief[j];
+                if (j == self || !(o.Flags & HB_ACTIVE) || o.Goal != GOAL_WAIT) return;
+                const Human& c = Humans[j];   // Read-only: home and school never change during a step
+                if (c.OutingBuilding != h.OutingBuilding || c.OutingKind != OUTING_SCHOOL) return;
+                double diff = std::abs(std::atan2(c.HomeY - school.CenterY, c.HomeX - school.CenterX) - myAng);
+                if (diff > PI) diff = 2 * PI - diff;
+                if (diff > maxDiff) return;
+                const double dist = std::hypot(c.HomeX - school.CenterX, c.HomeY - school.CenterY);
+                if (dist > leaderDist + 1e-6 || (std::abs(dist - leaderDist) <= 1e-6 && j < leader)) { leader = j; leaderDist = dist; }
+            });
+            if (leader == self) setGoal(GOAL_GO_HOME, -1);   // Leads this group (or walks alone)
+            else setGoal(GOAL_FOLLOW, leader);
+            return 0.0;
+        }
         h.GoalStuckSeconds += dtSeconds;
         if (h.GoalStuckSeconds > 4.0 * SECONDS_PER_HOUR) setGoal(GOAL_GO_HOME, -1);   // Nobody came: try to walk home
         return stayInside();
@@ -348,6 +373,8 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         const double d = std::hypot(o.X - h.X, o.Y - h.Y);
         if (!comms && d > sight) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Lost sight of them and can't call
         if (o.FamilyID != h.FamilyID || h.FamilyID < 0) {
+            // Children walking home behind a classmate go the rest of the way alone once close to home.
+            if (h.Age < 18 && h.OutingKind == OUTING_SCHOOL && toBase <= CLASSMATE_PEEL_OFF_METERS) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
             // Following a group leader (escort or travelling together): stop once they're done or off on other business.
             if (o.Goal == GOAL_AT_HOME || (o.Goal != GOAL_SCAVENGE && o.Goal != GOAL_GO_HOME && o.Goal != GOAL_GO_SHELTER)) {
                 setGoal(GOAL_GO_HOME, -1); return 0.0;
@@ -438,7 +465,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     case GOAL_GO_HOME:
     case GOAL_GO_SHELTER:
     default: {
-        if (toBase <= GOAL_ARRIVE_METERS) { setGoal(GOAL_AT_HOME, -1); return stayInside(); }
+        if (toBase <= GOAL_ARRIVE_METERS) { h.OutingKind = OUTING_NONE; h.OutingBuilding = -1; setGoal(GOAL_AT_HOME, -1); return stayInside(); }
         if (h.Goal != GOAL_GO_HOME && h.Goal != GOAL_GO_SHELTER) setGoal(GOAL_GO_HOME, -1);
         // Travel as a unit: join a group leader nearby who is heading to the same shelter.
         if (baseIdx >= 0) {

@@ -33,6 +33,7 @@ enum HumanGoal { GOAL_NONE = 0, GOAL_GO_HOME, GOAL_AT_HOME, GOAL_FIND_FAMILY, GO
 enum RoadType { LOCAL = 0, SERVICE, TERTIARY, SECONDARY, PRIMARY, TRUNK, INTERSTATE, PATH };   // PATH: footway, path, track, cycleway, steps
 enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEING, STATE_COMMUTING, STATE_RETURNING, STATE_COMBAT, STATE_DEAD, STATE_ROAMING, STATE_RESTING };
 enum ZombieState { Z_WANDERING, Z_HUNTING, Z_FOLLOWING, Z_DORMANT, Z_WAITING };
+enum OutingKind { OUTING_NONE = 0, OUTING_WORK, OUTING_SCHOOL, OUTING_SHOP };
 enum ResourceType { RES_GUN = 0, RES_WATER = 1, RES_FOOD = 2 };
 
 struct SimIntersection { 
@@ -74,7 +75,9 @@ struct SimStats {
     long MaxPeoplePerHomePoint = 0;
     double RoadShare = 0;            // Share of goal-directed walking on roads/paths (since the start)
     double DetourRatio = 0;          // Planned route length / straight distance (mean since the start)
-    long PlansLastStep = 0, ReplansLastStep = 0;   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
+    long PlansLastStep = 0, ReplansLastStep = 0;
+    long StillAtWork = 0, StillAtSchool = 0;   // Haven't left the workplace / school yet
+    long CommutingHome = 0;          // Left work, school or a shop and on the way home   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -270,6 +273,9 @@ struct Human {
     int FamilyID = -1;              // Everyone sharing a home address; the bond only ends at death
     int HomeBuildingID = -1;        // Home building
     int HomeID = -1;                // Index into the engine's homes (HomeX/HomeY is that home's point); -1 = none
+    // Where they were when the outbreak began, until they get home (OUTING_*)
+    unsigned char OutingKind = 0;
+    int OutingBuilding = -1;
     double Loyalty = 0.7;           // Personality: 0 = treacherous, 1 = never betrays
     double HealthHP = 100.0;        // Injuries (betrayal violence) slow and can kill
 

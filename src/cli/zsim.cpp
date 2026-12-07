@@ -175,18 +175,18 @@ int main(int argc, char** argv) {
     const double startDays = elapsedDays();
 
     std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
-                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans\n");
+                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting\n");
     auto report = [&] {
         auto s = engine.GetSnapshot();
         if (!s) return;
         const SimStats& st = s->Stats;
         const SimParams& cur = engine.GetParams();
         double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
-        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld\n",
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld\n",
                     elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
                     st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
                     st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall,
-                    st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep);
+                    st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep, st.StillAtWork, st.StillAtSchool, st.CommutingHome);
         std::fflush(stdout);
     };
 

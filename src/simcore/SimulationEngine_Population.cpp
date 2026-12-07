@@ -209,6 +209,7 @@ void SimulationEngine::GeneratePopulation() {
         for (const Person& p : people) {
             // --- Where is this person right now? ---
             int at = homeIdx;
+            int workAt = -1;   // Worker's workplace (they may be at a shop instead)
             if (p.Role == ROLE_CHILD) {
                 if (p.Age < 5) {
                     if (schoolHours && !homemakerPresent) at = NearestSchool(SCHOOL_PRESCHOOL, home.CenterX, home.CenterY);
@@ -226,6 +227,7 @@ void SimulationEngine::GeneratePopulation() {
             }
             else if (p.Role == ROLE_WORKER) {
                 const int work = PickWorkplace(home.CenterX, home.CenterY);
+                workAt = work;
                 if (night) { if (unit(rng) < NIGHT_SHIFT_RATE) at = work; }
                 else if (weekday && hour >= 8.0 && hour < 17.0) at = (unit(rng) < 0.92) ? work : PickNearby(m_ShopBuildings, home.CenterX, home.CenterY, SHOP_MAX_METERS);
                 else if (!weekday && hour >= 9.0 && hour < 17.0 && unit(rng) < WEEKEND_WORK_RATE) at = work;
@@ -235,6 +237,12 @@ void SimulationEngine::GeneratePopulation() {
                 if (!night && hour >= 9.0 && hour < 20.0 && unit(rng) < 0.35) at = PickNearby(m_ShopBuildings, home.CenterX, home.CenterY, SHOP_MAX_METERS);
             }
             if (at < 0) at = homeIdx;
+            unsigned char outing = OUTING_NONE;
+            if (at != homeIdx) {
+                if (m_Buildings[at].type == SCHOOL && (p.Role == ROLE_CHILD || p.Role == ROLE_STUDENT)) outing = OUTING_SCHOOL;
+                else if (p.Role == ROLE_WORKER && at == workAt) outing = OUTING_WORK;
+                else outing = OUTING_SHOP;
+            }
 
             Human h;
             h.ID = (int)Humans.size();
@@ -243,6 +251,8 @@ void SimulationEngine::GeneratePopulation() {
             h.FamilyID = family.ID;
             h.HomeBuildingID = homeIdx;
             h.HomeID = homeId;
+            h.OutingKind = outing;
+            h.OutingBuilding = at != homeIdx ? at : -1;
             h.HomeX = myHome.X; h.HomeY = myHome.Y; h.HasHome = true;
             h.Loyalty = (std::min)(1.0, (std::max)(0.0, std::normal_distribution<double>(0.75, 0.15)(rng)));
             const SimBuilding& place = m_Buildings[at];

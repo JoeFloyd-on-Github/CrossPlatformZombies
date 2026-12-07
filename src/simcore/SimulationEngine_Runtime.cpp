@@ -186,7 +186,7 @@ void SimulationEngine::PublishSnapshot() {
         long armed = 0, fleeing = 0, resting = 0;
         const unsigned slices = m_pWorkers ? m_pWorkers->Size() : 1u;
         std::vector<std::vector<RenderHuman>> parts(slices);
-        std::vector<long> armedP(slices, 0), fleeingP(slices, 0), restingP(slices, 0);
+        std::vector<long> armedP(slices, 0), fleeingP(slices, 0), restingP(slices, 0), workP(slices, 0), schoolP(slices, 0), commuteP(slices, 0);
         ParallelFor((int)Humans.size(), [&](int begin, int end, unsigned s) {
             auto& out = parts[s];
             out.reserve(end - begin);
@@ -196,6 +196,13 @@ void SimulationEngine::PublishSnapshot() {
                 if (h.NumGuns > 0 && h.AmmoCount > 0) armedP[s]++;
                 if (h.State == STATE_FLEEING) fleeingP[s]++;
                 if (h.State == STATE_RESTING) restingP[s]++;
+                if (h.OutingKind != OUTING_NONE && h.OutingBuilding >= 0) {
+                    const SimBuilding& ob = m_Buildings[h.OutingBuilding];
+                    const bool there = std::hypot(ob.CenterX - h.X, ob.CenterY - h.Y) <= OUTING_NEAR_METERS + std::sqrt(ob.Area) * 0.5;
+                    if (there && h.OutingKind == OUTING_WORK) workP[s]++;
+                    else if (there && h.OutingKind == OUTING_SCHOOL) schoolP[s]++;
+                    else if (!there) commuteP[s]++;
+                }
                 out.push_back({ h.ID, (float)h.X, (float)h.Y, (float)h.FoodDays, (float)h.WaterDays, (unsigned char)h.State,
                                 (float)h.MoveDirX, (float)h.MoveDirY, (float)h.Energy,
                                 (unsigned char)(std::min)(h.Age, 255), (unsigned char)h.Sex, (unsigned char)h.Goal,
@@ -203,7 +210,12 @@ void SimulationEngine::PublishSnapshot() {
             }
         });
         size_t total = 0;
-        for (unsigned s = 0; s < slices; ++s) { total += parts[s].size(); armed += armedP[s]; fleeing += fleeingP[s]; resting += restingP[s]; }
+        long atWork = 0, atSchool = 0, commuting = 0;
+        for (unsigned s = 0; s < slices; ++s) {
+            total += parts[s].size(); armed += armedP[s]; fleeing += fleeingP[s]; resting += restingP[s];
+            atWork += workP[s]; atSchool += schoolP[s]; commuting += commuteP[s];
+        }
+        m_Stats.StillAtWork = atWork; m_Stats.StillAtSchool = atSchool; m_Stats.CommutingHome = commuting;
         snap->Humans.reserve(total);
         for (auto& p : parts) snap->Humans.insert(snap->Humans.end(), p.begin(), p.end());
         snap->Zombies.reserve(Zombies.size());
