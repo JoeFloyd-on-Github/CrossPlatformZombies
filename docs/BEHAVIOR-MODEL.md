@@ -240,9 +240,14 @@ Each person's traits come from a per-person RNG seeded by (run seed, person inde
    - balance runs (two or more per variant, 100k and 1M);
    - documentation.
 
-## 9. Open questions for review
-- Physical tables: US adult norms (NHANES) by age and sex — fine to approximate?
-- Should children ever receive orders (e.g. fetch water) or only follow family?
-- How violent should leaders be by default? The current betrayal violence share (10%) gives the scale.
-- Should groups ever merge peacefully, e.g. when they share a shelter and the leaders trust each other?
-- Should people outside any group (loners) act on the same decisions, with no leader term?
+## 9. Decisions (answered 2026-12-07)
+- **Body norms:** US norms by age and sex (NHANES-like distributions with random spread).
+- **Children:** any age may receive orders, chosen by capability (fitness, skills). Leaders with low empathy may
+  give risky tasks to young children; the child's own decision still weighs risk and trust.
+- **Leader violence:** driven by traits and rare. Only aggressive, armed, low-empathy leaders under pressure use
+  force. Most punishment is withheld rations or expulsion, about the same scale as today's 10% betrayal violence share.
+- **Groups and loners:**
+  - Groups may merge peacefully when they share a shelter or area and their leaders trust each other. The
+    higher-scoring leader leads.
+  - Loners use the same decisions (theft, cooperation, risk) without the leader and order terms.
+  - A dominant loner can found a group by attracting followers.
