@@ -63,3 +63,14 @@ to head height so they no longer cover the figures.
 
 ![Major road names, 6 km view](img/roadnames-major.png)
 ![Street names, 900 m view](img/roadnames-minor.png)
+
+### LODES jobs were silently undercounted (fixed)
+
+**Problem:** for the 20 km packs, GDAL logged `decompression failed with z_err = -5` while reading several LODES
+files (Maryland, Virginia, New York); the reader stopped part-way and Fairfax got 0 Maryland and 1,195 Virginia
+blocks with jobs (184k jobs). Retrying didn't help: the downloads were the advertised size every time, and
+`gzip -t` showed the files are valid. The fault is GDAL's `/vsigzip/` reader over an in-memory buffer.
+**Workaround:** decompress with zlib directly (`inflateInit2` with automatic gzip detection, multi-member
+support); a file that doesn't decompress completely is retried, never half-used. Fairfax 20 km now has 1.27M
+jobs (8,313 Virginia + 1,167 Maryland + 652 DC blocks), Manhattan 5.8M (was 4.9M). The earlier 3 km and 8 km
+packs were affected too and were refreshed.

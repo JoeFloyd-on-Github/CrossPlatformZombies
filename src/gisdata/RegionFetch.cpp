@@ -1,6 +1,7 @@
 #include "RegionFetch.h"
 
 #include <cpl_http.h>
+#include <zlib.h>
 #include <cpl_json.h>
 #include <cstring>
 #include <cpl_string.h>
@@ -384,28 +385,50 @@ bool FetchJobs(const FetchOptions& opt, const BBox&, Manifest& man, const FetchL
         if (!st) { log("Jobs: no LODES data for state FIPS " + fips); continue; }
         bool got = false;
         for (int year = 2024; year >= 2019 && !got; --year) {
-            const std::string url = Fmt("https://lehd.ces.census.gov/data/lodes/LODES8/%s/wac/%s_wac_S000_JT00_%d.csv.gz", st, st, year);
+          const std::string url = Fmt("https://lehd.ces.census.gov/data/lodes/LODES8/%s/wac/%s_wac_S000_JT00_%d.csv.gz", st, st, year);
+          // Downloads of these files sometimes arrive truncated (the gzip stream ends early); retry those.
+          for (int attempt = 1; attempt <= 3 && !got; ++attempt) {
             auto r = HttpFetch(url);
-            if (!r.ok || r.body.size() < 2 || r.body[0] != 0x1f || r.body[1] != 0x8b) continue;   // Not gzip: no such year
-            const std::string mem = "/vsimem/wac.csv.gz";
-            VSILFILE* mf = VSIFileFromMemBuffer(mem.c_str(), r.body.data(), r.body.size(), FALSE);
-            VSIFCloseL(mf);
-            VSILFILE* f = VSIFOpenL(("/vsigzip/" + mem).c_str(), "rb");
-            long long matched = 0;
-            if (f) {
-                const char* line = CPLReadLineL(f);   // Header: w_geocode,C000,...
-                while ((line = CPLReadLineL(f)) != nullptr) {
-                    const char* comma = std::strchr(line, ',');
-                    if (!comma) continue;
-                    auto it = jobs.find(std::string(line, comma - line));
-                    if (it != jobs.end()) { it->second = std::atoll(comma + 1); ++matched; }
+            if (!r.ok || r.body.size() < 2 || r.body[0] != 0x1f || r.body[1] != 0x8b) break;   // Not gzip: no such year
+            std::map<std::string, long long> found;
+            // Decompress with zlib directly: GDAL's /vsigzip/ over /vsimem/ reports Z_BUF_ERROR part-way through
+            // these (valid) files and stops early, silently losing most blocks.
+            std::string text;
+            bool inflated = false;
+            {
+                z_stream zs{};
+                if (inflateInit2(&zs, 15 + 32) == Z_OK) {   // 15 + 32: gzip or zlib header, auto-detected
+                    zs.next_in = r.body.data(); zs.avail_in = (uInt)r.body.size();
+                    char buf[1 << 16];
+                    int rc = Z_OK;
+                    while (rc == Z_OK) {
+                        zs.next_out = (Bytef*)buf; zs.avail_out = sizeof buf;
+                        rc = inflate(&zs, Z_NO_FLUSH);
+                        text.append(buf, sizeof buf - zs.avail_out);
+                        if (rc == Z_STREAM_END && zs.avail_in > 0) { inflateReset(&zs); rc = Z_OK; }   // Multi-member gzip
+                    }
+                    inflated = rc == Z_STREAM_END;
+                    inflateEnd(&zs);
                 }
-                VSIFCloseL(f);
             }
-            VSIUnlink(mem.c_str());
+            long long matched = 0;
+            for (size_t pos = text.find('\n'); inflated && pos != std::string::npos && pos + 1 < text.size();) {   // Skip the header
+                const size_t start = pos + 1, end = text.find('\n', start), comma = text.find(',', start);
+                if (comma != std::string::npos && (end == std::string::npos || comma < end)) {
+                    const std::string geoid = text.substr(start, comma - start);
+                    if (jobs.count(geoid)) { found[geoid] = std::atoll(text.c_str() + comma + 1); ++matched; }
+                }
+                pos = end;
+            }
+            if (!inflated) {
+                log(Fmt("Jobs: LODES %s %d could not be decompressed (%zu bytes), retrying (%d/3)", st, year, r.body.size(), attempt));
+                continue;
+            }
+            for (const auto& [g, n] : found) jobs[g] = n;
             log(Fmt("Jobs: LODES %s %d, %lld blocks with jobs in the region", st, year, matched));
             usedUrls += (usedUrls.empty() ? "" : " ") + url;
             got = true;
+          }
         }
         if (!got) log(std::string("Jobs: no LODES WAC file found for ") + st);
     }
