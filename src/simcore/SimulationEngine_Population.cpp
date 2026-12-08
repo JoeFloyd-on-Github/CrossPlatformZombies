@@ -267,7 +267,9 @@ void SimulationEngine::GeneratePopulation() {
             h.MoveDirX = std::cos(ang); h.MoveDirY = std::sin(ang);
             h.State = (at == homeIdx) ? STATE_HOME_STAY : STATE_ROAMING;
             if (m_Params.UseBuildingAccess) {   // Indoors at home, work, school or a shop
-                if (IntactBuildingAt(h.X, h.Y) != at) { h.X = place.CenterX; h.Y = place.CenterY; }
+                // Keep their spot in the building; if the 10 m grid doesn't give that spot to the building (narrow,
+                // L-shaped or courtyard buildings), move to its nearest own cell rather than piling onto the centroid.
+                if (IntactBuildingAt(h.X, h.Y) != at) MoveToOwnCell(at, h.X, h.Y, h.X, h.Y);
                 h.InsideBuilding = IntactBuildingAt(h.X, h.Y) == at ? at : -1;
             }
             h.EnergyCapacity = (std::min)(1.4, (std::max)(0.6, std::normal_distribution<double>(1.0, ENERGY_CAPACITY_STDDEV)(rng)));

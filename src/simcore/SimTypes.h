@@ -85,7 +85,10 @@ struct SimStats {
     long BarricadedBuildings = 0;    // Businesses barricaded by a family or group
     long BreakIns = 0;               // Doors forced (since the start)
     long RunningToShelter = 0;       // Fleeing towards a building they can get into
-    long Indoors = 0;                // People inside a building (sheltered by its walls)      // Zombie sightings blocked by buildings, terrain or forest (since the start)   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
+    long Indoors = 0;                // People inside a building (sheltered by its walls)
+    long OverlapsResolved = 0;       // Body overlaps pushed apart in the last step
+    long TravellingTogether = 0;     // People pacing themselves with family/group members in the last step
+    double ZombieSpacing = 0;        // Mean distance from a wandering zombie to its nearest wandering neighbour (m)      // Zombie sightings blocked by buildings, terrain or forest (since the start)   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -406,6 +409,7 @@ struct SimParams {
     bool UseSightMask = false;        // Line of sight from a precomputed per-cell sight mask (off = trace every sight line)
     bool UseLight = false;
     bool UseArmedContactRange = false; // Only armed people get the 0.5 s contact step out to gun range (off = everyone)            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
+    bool UseCrowdDynamics = true;     // No overlapping bodies, zombies spread out, families/groups move together
     bool UseBuildingAccess = true;    // Locked houses, break-ins, barricades; walls protect only people who went in
     bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)
 

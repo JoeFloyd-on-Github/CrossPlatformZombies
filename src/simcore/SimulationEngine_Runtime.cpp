@@ -221,6 +221,7 @@ void SimulationEngine::PublishSnapshot() {
         }
         long hiding = 0, cover = 0, running = 0, indoors = 0;
         for (unsigned s = 0; s < slices; ++s) { hiding += hideP[s]; cover += coverP[s]; running += runP[s]; indoors += indoorP[s]; }
+        UpdateZombieSpacing();
         m_Stats.RunningToShelter = running; m_Stats.Indoors = indoors; m_Stats.BreakIns = m_BreakIns.load();
         m_Stats.HumansHiding = hiding; m_Stats.HumansTakingCover = cover;
         m_Stats.DetectionsAvoided = m_DetectionsAvoided.load();

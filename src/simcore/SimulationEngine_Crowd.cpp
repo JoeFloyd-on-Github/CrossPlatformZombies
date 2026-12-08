@@ -1,0 +1,218 @@
+#include "SimulationEngine.h"
+
+#include <algorithm>
+#include <cmath>
+
+// --- CROWD DYNAMICS ---
+// - Bodies don't overlap: after each tick's movement, people (outdoors) and zombies closer than their minimum
+//   separation are pushed apart, half each, never into buildings or water.
+// - Wandering zombies spread out like a diffusing gas: a correlated random walk plus a gentle push away from
+//   zombies nearby.
+// - Families and groups move together: travelling home, the one in front waits and the one behind catches up;
+//   fleeing, they steer back towards each other and run at the slowest one's pace.
+
+template <class Fn>
+void SimulationEngine::ForEachCompanion(const Human& h, int self, double maxMeters, Fn&& fn) const {
+    auto visit = [&](int j) {
+        if (j == self || j < 0 || j >= (int)m_Brief.size()) return;
+        const HumanBrief& o = m_Brief[j];
+        if (!(o.Flags & HB_ACTIVE)) return;
+        const double d = std::hypot(o.X - h.X, o.Y - h.Y);
+        if (d <= maxMeters) fn(j, o, d);
+    };
+    if (h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size())
+        for (int j : m_Families[h.FamilyID].Members) visit(j);
+    // Strongest group, if loyal enough to look out for its members (family members are skipped: already visited).
+    int top = -1; double best = 0;
+    for (int g = 0; g < h.NumGroups; ++g) if (h.Groups[g].Allegiance > best) { best = h.Groups[g].Allegiance; top = h.Groups[g].GroupID; }
+    if (top >= 0 && top < (int)m_Groups.size() && m_Groups[top].Active && best >= PROTECT_MIN_ALLEGIANCE)
+        for (int j : m_Groups[top].Members) if (j >= 0 && j < (int)m_Brief.size() && (m_Brief[j].FamilyID != h.FamilyID || h.FamilyID < 0)) visit(j);
+}
+
+double SimulationEngine::CompanionPace(const Human& h, int self, double gx, double gy, double walk) {
+    if (!m_Params.UseCrowdDynamics) return walk;
+    // Companions heading the same way (home or to the shelter) nearby.
+    double cx = 0, cy = 0, slowest = 1e9;
+    int n = 0;
+    ForEachCompanion(h, self, TRAVEL_COMPANION_METERS, [&](int, const HumanBrief& o, double) {
+        if (o.Goal != GOAL_GO_HOME && o.Goal != GOAL_GO_SHELTER && o.Goal != GOAL_FOLLOW) return;
+        cx += o.X; cy += o.Y; slowest = std::min(slowest, (double)o.SpeedFactor); ++n;
+    });
+    if (n == 0) return walk;
+    ++m_TogetherThisStep;
+    cx /= n; cy /= n;
+    // Where am I relative to the companions, along the way to the goal?
+    const double gl = std::hypot(gx - h.X, gy - h.Y);
+    if (gl < 1e-6) return walk;
+    const double ahead = ((h.X - cx) * (gx - h.X) + (h.Y - cy) * (gy - h.Y)) / gl;
+    const double mine = std::max(0.05, HumanSpeedFactor(h));
+    const double together = walk * std::min(1.0, slowest / mine);      // The group's pace
+    if (ahead > TRAVEL_LEAD_METERS) return 0.0;                         // Wait for them
+    if (ahead < -TRAVEL_LEAD_METERS) return walk * TRAVEL_CATCH_UP;     // Catch up
+    return together;
+}
+
+void SimulationEngine::FleeTogether(const Human& h, int self, double& dirX, double& dirY, double& dist, double sprint) {
+    if (!m_Params.UseCrowdDynamics) return;
+    double cx = 0, cy = 0, slowest = 1e9;
+    int n = 0;
+    ForEachCompanion(h, self, FLEE_COMPANION_METERS, [&](int, const HumanBrief& o, double) {
+        cx += o.X; cy += o.Y; slowest = std::min(slowest, (double)o.SpeedFactor); ++n;
+    });
+    if (n == 0) return;
+    ++m_TogetherThisStep;
+    cx /= n; cy /= n;
+    // Run at the slowest companion's pace, and steer back towards the others when drifting apart.
+    const double mine = std::max(0.05, HumanSpeedFactor(h));
+    dist = std::min(dist, sprint / mine * slowest);
+    const double gap = std::hypot(cx - h.X, cy - h.Y);
+    if (gap > FLEE_REGROUP_METERS) {
+        const double w = std::min(2.0, gap / FLEE_REGROUP_METERS - 1.0 + 0.5);
+        const double bx = dirX + w * (cx - h.X) / gap, by = dirY + w * (cy - h.Y) / gap, bl = std::hypot(bx, by);
+        if (bl > 1e-9) { dirX = bx / bl; dirY = by / bl; }
+    }
+}
+
+void SimulationEngine::RebuildZombieFineGrid(const std::vector<int>* visZ) {
+    m_ZombieFineGrid.Reset(ZOMBIE_SPREAD_METERS * 1.25);
+    const int n = visZ ? (int)visZ->size() : (int)Zombies.size();
+    for (int k = 0; k < n; ++k) {
+        const int j = visZ ? (*visZ)[k] : k;
+        const Zombie& z = Zombies[j];
+        if (z.IsActive) m_ZombieFineGrid.Insert(j, z.PrevX, z.PrevY);
+    }
+    m_ZombieFineGrid.Finalize();
+}
+
+void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::mt19937& rng) {
+    // Keep a heading (RoadDirX/Y) and turn a little each step; zombies nearby push it away from them. Other
+    // zombies are read at their start-of-tick positions (PrevX/PrevY), which don't change during this phase.
+    double hx = z.RoadDirX, hy = z.RoadDirY, hl = std::hypot(hx, hy);
+    std::uniform_real_distribution<double> ang(0.0, 2.0 * PI);
+    double a = hl > 1e-9 ? std::atan2(hy, hx) : ang(rng);
+    a += std::normal_distribution<double>(0.0, ZOMBIE_WANDER_TURN_SD)(rng);
+    double dx = std::cos(a), dy = std::sin(a), rx = 0, ry = 0;
+    m_ZombieFineGrid.ForEachNear(z.PrevX, z.PrevY, ZOMBIE_SPREAD_METERS, [&](int j) {
+        if (j == self) return;
+        const Zombie& o = Zombies[j];
+        const double ox = z.PrevX - o.PrevX, oy = z.PrevY - o.PrevY, d = std::hypot(ox, oy);
+        if (d >= ZOMBIE_SPREAD_METERS) return;
+        const double w = 1.0 - d / ZOMBIE_SPREAD_METERS;
+        if (d > 1e-6) { rx += w * ox / d; ry += w * oy / d; }
+        else { rx += w * std::cos(self * 2.39996); ry += w * std::sin(self * 2.39996); }
+    });
+    dx += ZOMBIE_SPREAD_WEIGHT * rx; dy += ZOMBIE_SPREAD_WEIGHT * ry;
+    const double l = std::hypot(dx, dy);
+    if (l < 1e-9) return;
+    dx /= l; dy /= l;
+    z.RoadDirX = dx; z.RoadDirY = dy;
+    z.X += dx * distance; z.Y += dy * distance;
+}
+
+void SimulationEngine::SeparateBodies(const std::vector<int>* visH, const std::vector<int>* visZ, double dtSeconds) {
+    if (!m_Params.UseCrowdDynamics) return;
+    if ((m_SeparationClock += dtSeconds) < SEPARATION_INTERVAL_SECONDS) return;
+    m_SeparationClock = 0.0;
+    // One fine grid of everyone outdoors: humans by index, zombies offset by Humans.size().
+    const int nH = (int)Humans.size();
+    std::vector<int> ids;
+    const int ch = visH ? (int)visH->size() : nH, cz = visZ ? (int)visZ->size() : (int)Zombies.size();
+    ids.reserve(ch + cz);
+    m_SeparationGrid.Reset(SEPARATION_CELL_METERS);
+    for (int k = 0; k < ch; ++k) {
+        const int i = visH ? (*visH)[k] : k;
+        const Human& h = Humans[i];
+        if (!h.IsActive || h.IsInfected || IsInside(h)) continue;
+        m_SeparationGrid.Insert(i, h.X, h.Y); ids.push_back(i);
+    }
+    for (int k = 0; k < cz; ++k) {
+        const int j = visZ ? (*visZ)[k] : k;
+        const Zombie& z = Zombies[j];
+        if (!z.IsActive) continue;
+        m_SeparationGrid.Insert(nH + j, z.X, z.Y); ids.push_back(nH + j);
+    }
+    m_SeparationGrid.Finalize();
+
+    // Corrections from current positions (read only), then applied together.
+    const double maxR = std::max({ SEPARATION_HUMAN_METERS, SEPARATION_ZOMBIE_METERS, SEPARATION_MIXED_METERS });
+    std::vector<float> push(ids.size() * 2, 0.0f);
+    std::vector<long> overlapsP(m_pWorkers ? m_pWorkers->Size() : 1u, 0);
+    auto posOf = [&](int id, double& x, double& y) {
+        if (id < nH) { x = Humans[id].X; y = Humans[id].Y; } else { x = Zombies[id - nH].X; y = Zombies[id - nH].Y; }
+    };
+    ParallelFor((int)ids.size(), [&](int b, int e, unsigned s) {
+        for (int k = b; k < e; ++k) {
+            const int id = ids[k];
+            double x, y;
+            posOf(id, x, y);
+            double px = 0, py = 0;
+            int handled = 0;
+            m_SeparationGrid.ForEachNear(x, y, maxR, [&](int other) {
+                if (other == id || handled >= SEPARATION_MAX_NEIGHBOURS) return;
+                double ox, oy;
+                posOf(other, ox, oy);
+                const bool zA = id >= nH, zB = other >= nH;
+                const double minD = zA && zB ? SEPARATION_ZOMBIE_METERS : (zA || zB ? SEPARATION_MIXED_METERS : SEPARATION_HUMAN_METERS);
+                double dx = x - ox, dy = y - oy, d = std::hypot(dx, dy);
+                if (d >= minD) return;
+                if (id < other) overlapsP[s]++;
+                ++handled;
+                if (d < 1e-6) {   // Same spot: split along a direction fixed by the pair
+                    const double a = (std::min(id, other) * 7919 + std::max(id, other)) * 2.39996;
+                    dx = std::cos(a) * (id < other ? 1 : -1); dy = std::sin(a) * (id < other ? 1 : -1); d = 1.0;
+                    px += dx * minD * 0.5; py += dy * minD * 0.5;
+                    return;
+                }
+                const double share = 0.5 * (minD - d);   // Each moves half the overlap
+                px += dx / d * share; py += dy / d * share;
+            });
+            const double pl = std::hypot(px, py);
+            if (pl > SEPARATION_MAX_PUSH_METERS) { px *= SEPARATION_MAX_PUSH_METERS / pl; py *= SEPARATION_MAX_PUSH_METERS / pl; }
+            push[k * 2] = (float)px; push[k * 2 + 1] = (float)py;
+        }
+    });
+    long overlaps = 0;
+    for (long o : overlapsP) overlaps += o;
+    m_OverlapsThisStep += overlaps;
+
+    // Apply, but never into a building or water (a blocked cell on the cost grid).
+    ParallelFor((int)ids.size(), [&](int b, int e, unsigned) {
+        for (int k = b; k < e; ++k) {
+            const double px = push[k * 2], py = push[k * 2 + 1];
+            if (px == 0.0 && py == 0.0) continue;
+            const int id = ids[k];
+            double& x = id < nH ? Humans[id].X : Zombies[id - nH].X;
+            double& y = id < nH ? Humans[id].Y : Zombies[id - nH].Y;
+            const int to = GetGridIdx(x + px, y + py);
+            if (to < 0 || m_CostGrid.empty() || CellCost(to, -1, -1) < 0) {
+                const int from = GetGridIdx(x, y);
+                if (to == from || to < 0) continue;   // Stay put rather than step into a wall or the water
+                if (!m_CostGrid.empty() && from >= 0 && CellCost(from, -1, -1) >= 0) continue;
+            }
+            x += px; y += py;
+            ClampToWorld(x, y);   // Never pushed off the map
+        }
+    });
+}
+
+// Mean distance from each wandering zombie to its nearest wandering neighbour (diffusion check, for the stats).
+void SimulationEngine::UpdateZombieSpacing() {
+    std::vector<int> wanderers;
+    for (int j = 0; j < (int)Zombies.size(); ++j) if (Zombies[j].IsActive && Zombies[j].State == Z_WANDERING) wanderers.push_back(j);
+    if (wanderers.size() < 2) { m_Stats.ZombieSpacing = 0; return; }
+    SimSpatialGrid g;
+    g.Reset(100.0);
+    for (int j : wanderers) g.Insert(j, Zombies[j].X, Zombies[j].Y);
+    g.Finalize();
+    double sum = 0; int n = 0;
+    for (int j : wanderers) {
+        double best = 1e300;
+        for (double r = 100.0; r <= 3200.0 && best > r; r *= 2.0)
+            g.ForEachNear(Zombies[j].X, Zombies[j].Y, r, [&](int o) {
+                if (o == j || Zombies[o].State != Z_WANDERING) return;
+                best = std::min(best, std::hypot(Zombies[o].X - Zombies[j].X, Zombies[o].Y - Zombies[j].Y));
+            });
+        if (best < 1e299) { sum += best; ++n; }
+    }
+    m_Stats.ZombieSpacing = n ? sum / n : 0;
+}

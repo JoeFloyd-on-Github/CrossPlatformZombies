@@ -385,3 +385,27 @@ const double FLEE_HOME_PREFER_METERS = 400.0;
 const double FLEE_OPEN_SEARCH_METERS = 200.0;
 const double FLEE_FORCE_DANGER_METERS = 200.0;
 const double HIDE_SIGHTING_WINDOW_SECONDS = 900.0; // People hide only if they've seen a zombie within this time
+
+// --- CROWD DYNAMICS (SimulationEngine_Crowd.cpp) ---
+// Bodies don't overlap outdoors: after each tick's movement, people and zombies closer than these are pushed apart.
+// (Indoors floor space isn't modelled, so people inside buildings are left alone.)
+const double SEPARATION_HUMAN_METERS = 0.6;        // Centre-to-centre minimum, person-person
+const double SEPARATION_ZOMBIE_METERS = 0.7;       // zombie-zombie
+const double SEPARATION_MIXED_METERS = 0.65;       // person-zombie (bites reach 1 m, so contact still bites)
+const double SEPARATION_MAX_PUSH_METERS = 0.5;     // Largest correction per tick
+const double SEPARATION_CELL_METERS = 8.0;           // Grid cell for overlap checks (the grid is dense over the occupied area, so not too small)
+const int SEPARATION_MAX_NEIGHBOURS = 16;
+const double SEPARATION_INTERVAL_SECONDS = 2.0;    // Overlaps are resolved at most this often (sim time; fine ticks are 0.5 s)
+const double FLEE_EDGE_METERS = 50.0;              // Fleeing this close to the map edge: run along it, not into it          // Overlaps handled per body per tick (bounds the cost of dense piles)
+// Wandering zombies: a correlated random walk with a gentle push away from zombies nearby, so a crowd spreads out
+// like a diffusing gas instead of drifting as a clump.
+const double ZOMBIE_WANDER_TURN_SD = 0.5;          // Heading change per step (radians, normal)
+const double ZOMBIE_SPREAD_METERS = 12.0;          // Zombies closer than this push each other apart...
+const double ZOMBIE_SPREAD_WEIGHT = 1.5;           // ...this strongly (relative to the random heading)
+// Families and groups move together: companions are family members, and members of their strongest group if
+// loyal enough (PROTECT_MIN_ALLEGIANCE), within these distances.
+const double TRAVEL_COMPANION_METERS = 30.0;       // Travelling to the same home/shelter: keep together
+const double TRAVEL_LEAD_METERS = 6.0;             // Someone this far ahead of the companions' centre waits
+const double TRAVEL_CATCH_UP = 1.3;                // ...someone this far behind walks this much faster
+const double FLEE_COMPANION_METERS = 25.0;         // Fleeing: keep with companions this close...
+const double FLEE_REGROUP_METERS = 8.0;            // ...steering back towards them when more than this from their centre

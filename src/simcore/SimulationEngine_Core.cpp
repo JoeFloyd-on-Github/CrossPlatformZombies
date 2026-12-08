@@ -383,6 +383,7 @@ void SimulationEngine::Step(double dtSeconds) {
     m_ZombiesDecayedThisStep = 0;
     m_PlanBudget = ROUTE_PLAN_BUDGET_PER_STEP;
     m_PlansThisStep = 0; m_ReplansThisStep = 0;
+    m_OverlapsThisStep = 0; m_TogetherThisStep = 0;
     if (dtSeconds <= FINE_STEP_SECONDS + 1e-9) {
         RunPhases(dtSeconds, nullptr, nullptr, nullptr, nullptr);
         m_Stats.HotEntities = 0; m_Stats.FineEntities = 0;
@@ -392,6 +393,8 @@ void SimulationEngine::Step(double dtSeconds) {
     }
     m_Stats.Abandonments = m_AbandonsThisStep.load();   // People abandoning someone right now (not cumulative)
     m_Stats.PlansLastStep = m_PlansThisStep.load();
+    m_Stats.OverlapsResolved = m_OverlapsThisStep.load();
+    m_Stats.TravellingTogether = m_TogetherThisStep.load();
     m_Stats.ReplansLastStep = m_ReplansThisStep.load();
     if (m_TravelCm.load() > 0) m_Stats.RoadShare = (double)m_RoadCm.load() / m_TravelCm.load();
     if (m_DetourCount.load() > 0) m_Stats.DetourRatio = m_DetourSumMilli.load() / 1000.0 / m_DetourCount.load();
@@ -481,12 +484,14 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     const auto t2 = clock::now();
 
     RebuildHumanGrid(visH);
+    if (m_Params.UseCrowdDynamics) RebuildZombieFineGrid(visZ);   // For wandering zombies spreading out
     const auto t3 = clock::now();
     m_pZombieList = zombies;
     runSlices(zombies ? (int)zombies->size() : (int)Zombies.size(), &SimulationEngine::UpdateZombieSlice);
     m_pHumanList = nullptr; m_pZombieList = nullptr;
     const auto t4 = clock::now();
 
+    SeparateBodies(visH, visZ, dtSeconds);   // Bodies don't overlap outdoors
     RebuildZombieGrid(visZ);
     ResolveCombat(dtSeconds, humans);
     const auto t5 = clock::now();

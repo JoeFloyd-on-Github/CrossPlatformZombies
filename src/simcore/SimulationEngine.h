@@ -337,6 +337,19 @@ private:
     // Picks and carries out an evasion for a panicked person; returns effort-metres moved, or < 0 to flee instead.
     double Evade(Human& h, int self, const int* seenZombies, int nSeen, double sprint, double walk, double dtSeconds, bool& moved);
 
+    // Crowd dynamics (SimulationEngine_Crowd.cpp)
+    SimSpatialGrid m_SeparationGrid, m_ZombieFineGrid;
+    std::atomic<long> m_OverlapsThisStep{ 0 }, m_TogetherThisStep{ 0 };
+    double m_SeparationClock = 0.0;
+    void SeparateBodies(const std::vector<int>* visH, const std::vector<int>* visZ, double dtSeconds);
+    void RebuildZombieFineGrid(const std::vector<int>* visZ);   // Start-of-tick positions, 15 m cells
+    void ZombieWander(Zombie& z, int self, double distance, std::mt19937& rng);
+    // Companions moving with h: family, and their strongest group's members if loyal enough; within maxMeters.
+    template <class Fn> void ForEachCompanion(const Human& h, int self, double maxMeters, Fn&& fn) const;
+    double CompanionPace(const Human& h, int self, double gx, double gy, double walk);   // Travelling together
+    void FleeTogether(const Human& h, int self, double& dirX, double& dirY, double& dist, double sprint);
+    void UpdateZombieSpacing();
+
     // Building access (SimulationEngine_Access.cpp)
     enum AccessResult { ACCESS_NO = 0, ACCESS_YES, ACCESS_BREAK_IN };
     std::atomic<long> m_BreakIns{ 0 };
@@ -345,7 +358,8 @@ private:
     AccessResult AccessFor(const Human& h, int b) const;
     bool IsInside(const Human& h) const;                     // Entered a standing building and still in it
     int ShelterBuildingOf(const Human& h) const { return IsInside(h) ? h.InsideBuilding : -1; }
-    void EnterBuilding(Human& h, int b);                     // Step in at the door (or own home point)
+    void EnterBuilding(Human& h, int b);
+    bool MoveToOwnCell(int bi, double nearX, double nearY, double& x, double& y) const;                     // Step in at the door (or own home point)
     // At the door of b: enter if allowed, else force it (houses) over BREAK_IN_SECONDS. True once inside.
     bool TryEnter(Human& h, int b, double dtSeconds, bool allowBreakIn);
     // Nearest building whose door is within maxMeters, that h may enter (or break into), not towards the zombies.

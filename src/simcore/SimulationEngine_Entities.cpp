@@ -320,6 +320,16 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             const double sprint = currentSpeed, walk = currentSpeed * HUMAN_WALK_FRACTION;
             const double fresh = (std::min)(1.0, (std::max)(0.0, h.Energy / EXHAUSTED_FLEE_ENERGY));
             double dist = walk + (sprint - walk) * fresh;
+            FleeTogether(h, i, h.MoveDirX, h.MoveDirY, dist, sprint);   // Families and groups run together
+            if (m_Params.UseCrowdDynamics) {
+                // At the map edge: drop the outward part of the direction and run along the edge instead of piling up.
+                const double R = m_Params.RadiusMeters - FLEE_EDGE_METERS;
+                if ((h.X > R && h.MoveDirX > 0) || (h.X < -R && h.MoveDirX < 0)) h.MoveDirX = 0;
+                if ((h.Y > R && h.MoveDirY > 0) || (h.Y < -R && h.MoveDirY < 0)) h.MoveDirY = 0;
+                double l = std::hypot(h.MoveDirX, h.MoveDirY);
+                if (l < 1e-6) { h.MoveDirX = h.Y >= 0 ? -1.0 : 1.0; h.MoveDirY = 0; l = 1; if (std::abs(h.X) > R) { h.MoveDirX = 0; h.MoveDirY = h.X >= 0 ? 1.0 : -1.0; } }
+                h.MoveDirX /= l; h.MoveDirY /= l;
+            }
             if (protectee >= 0) {
                 // Stay with the person being protected: their pace, and close the gap first.
                 const double mine = (std::max)(0.05, HumanSpeedFactor(h));
@@ -566,7 +576,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             if (L >= 0) { setGoal(GOAL_FOLLOW, L); return 0.0; }
         }
         h.GoalX = baseX; h.GoalY = baseY;
-        return walkTo(baseX, baseY, walk);
+        return walkTo(baseX, baseY, CompanionPace(h, self, baseX, baseY, walk));   // Together with family/group
     }
     }
 }
@@ -849,7 +859,8 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         else {
             std::uniform_real_distribution<double> r(-1.0, 1.0);
             const double shamble = currentSpeed * ZOMBIE_WANDER_SPEED_FRACTION;
-            z.X += r(t_rng) * shamble; z.Y += r(t_rng) * shamble;
+            if (m_Params.UseCrowdDynamics) ZombieWander(z, i, shamble, t_rng);   // Spread out like a diffusing gas
+            else { z.X += r(t_rng) * shamble; z.Y += r(t_rng) * shamble; }
         }
         ClampToWorld(z.X, z.Y);
 

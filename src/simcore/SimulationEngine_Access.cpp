@@ -53,9 +53,24 @@ void SimulationEngine::EnterBuilding(Human& h, int bi) {
     if (bi == h.HomeBuildingID && h.HomeID >= 0) { h.X = h.HomeX; h.Y = h.HomeY; }
     else if (IntactBuildingAt(h.X, h.Y) != bi) { h.X = b.DoorX; h.Y = b.DoorY; }
     if (IntactBuildingAt(h.X, h.Y) != bi) { h.X = b.CenterX; h.Y = b.CenterY; }
+    if (IntactBuildingAt(h.X, h.Y) != bi && !ClaimBuildingCell(bi, h.X, h.Y)) MoveToOwnCell(bi, b.DoorX, b.DoorY, h.X, h.Y);
     h.InsideBuilding = bi;
     h.BreakInBuilding = -1; h.BreakInSeconds = 0;
     h.Route.clear(); h.RouteIndex = 0;
+}
+
+// The point of building bi's own grid cells nearest (nearX, nearY), written to (x, y); false if it has none nearby.
+bool SimulationEngine::MoveToOwnCell(int bi, double nearX, double nearY, double& x, double& y) const {
+    const SimBuilding& b = m_Buildings[bi];
+    double best = 1e300;
+    const double step = m_CostGridCell;
+    for (int ry = -8; ry <= 8; ++ry) for (int rx = -8; rx <= 8; ++rx) {
+        const double cx = b.CenterX + rx * step, cy = b.CenterY + ry * step;
+        if (IntactBuildingAt(cx, cy) != bi) continue;
+        const double d = std::hypot(cx - nearX, cy - nearY);
+        if (d < best) { best = d; x = cx; y = cy; }
+    }
+    return best < 1e299;
 }
 
 bool SimulationEngine::TryEnter(Human& h, int bi, double dtSeconds, bool allowBreakIn) {
