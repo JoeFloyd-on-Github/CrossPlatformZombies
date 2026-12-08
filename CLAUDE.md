@@ -56,7 +56,7 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
 - `zsim` CSV has columns for every stat these add; `docs/ARCHITECTURE.md` §11 has the before/after numbers.
 - `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only;
   `--no-access` turns off building access (anyone standing in a building counts as sheltered, as in MFC);
-  `--no-crowd` turns off crowd dynamics.
+  `--no-crowd` turns off crowd dynamics; `--no-armed-contact` gives everyone the 0.5 s contact step out to gun range (old default).
 
 ## Efficiency (docs/ARCHITECTURE.md §12)
 - `zsim --profile` prints per-step checks (queries, cells, candidates per query site), phase timers and update-section CPU; `CPZ_OVERLAPS=1` adds overlapping-body samples.

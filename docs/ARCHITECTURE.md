@@ -588,11 +588,20 @@ Overlapping bodies outdoors (`CPZ_OVERLAPS`, 10 k people, 100 zombies, 2.4 h, tw
 pairs on average, after 34 and 33. Movers-only separation is no worse, and it varies less from run to run.
 
 ### 12.4 What is left, by size
-- **The number of entity updates.** It is now the cost: 23 updates per person per sim minute. About 60 % are fine
-  (0.5 s) updates, because by default everyone within gun range plus 60 m of a zombie (~121 m) counts as being in
-  contact. `--armed-contact` (`UseArmedContactRange`) keeps that range for armed people only; unarmed people only
-  need bite range, which the swept bite test already covers. In the 3 km outbreak it cut updates per step from
-  341 k to 218 k. It changes results, so it stays off by default.
+- **The number of entity updates.** About 60 % were fine (0.5 s) updates, because everyone within gun range plus
+  60 m of a zombie (~121 m) counted as in contact. **Armed contact is now the default** (`UseArmedContactRange`;
+  `--no-armed-contact` and `--legacy` turn it off): only armed people get the fine step out to gun range, and unarmed
+  people only near bite range, which the swept bite test covers. Balance runs (3 km pack, `data/runs/armed/`, two each):
+
+  | case | armed contact | humans left | infected | indoors at 14:00 | peak fine | mean step ms |
+  |---|---|---|---|---|---|---|
+  | 10 k people, 10 zombies, 1 day | off | 9,999 / 9,999 | 1 / 1 | 8,915 / 8,605 | 356 / 517 | 178 / 195 |
+  | | on | 10,000 / 9,995 | 0 / 5 | 8,970 / 8,543 | 90 / 126 | 120 / 233 |
+  | 10 k people, 100 zombies, 6 h | off | 9,987 / 9,991 | 13 / 9 | 5,484 / 5,119 | 2,945 / 3,129 | 898 / 897 |
+  | | on | 9,997 / 9,992 | 3 / 8 | 5,266 / 5,152 | 1,341 / 1,053 | 719 / 686 |
+
+  Outcomes are within run-to-run variation. The outbreak runs about 20 % faster, with less than half the
+  entities on the fine level. In the standard day the pairs ran side by side, so their step times vary with load.
 - Zombie detection scans 300 m cells for a 300 m radius (~400 candidates). The 32 m human grid would cut that by about 3×.
 - Level classification (~240 ms) queries every near entity every 10 s sync interval. A finer distance field could
   replace most of those queries.

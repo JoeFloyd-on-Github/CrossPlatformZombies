@@ -407,8 +407,8 @@ struct SimParams {
     bool UseBuildingLevels = true;    // OSM levels/height set apartment capacity and building strength
     bool UsePackClimate = true;       // NOAA normals of the station nearest the region drive the weather
     bool UseSightMask = false;        // Line of sight from a precomputed per-cell sight mask (off = trace every sight line)
-    bool UseLight = false;
-    bool UseArmedContactRange = false; // Only armed people get the 0.5 s contact step out to gun range (off = everyone)            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
+    bool UseLight = false;            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
+    bool UseArmedContactRange = true;  // Only armed people get the 0.5 s contact step out to gun range; unarmed only at bite range (off = everyone)
     bool UseCrowdDynamics = true;     // No overlapping bodies, zombies spread out, families/groups move together
     bool UseBuildingAccess = true;    // Locked houses, break-ins, barricades; walls protect only people who went in
     bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)

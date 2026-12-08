@@ -113,7 +113,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;

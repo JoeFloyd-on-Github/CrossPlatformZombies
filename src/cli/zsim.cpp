@@ -25,7 +25,7 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--armed-contact] [--profile]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--no-armed-contact] [--profile]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
@@ -141,7 +141,8 @@ int main(int argc, char** argv) {
         else if (a == "--profile") SimProfile::Get().Enabled = true;
         else if (a == "--sight-mask") p.UseSightMask = true;
         else if (a == "--light") p.UseLight = true;
-        else if (a == "--armed-contact") p.UseArmedContactRange = true;
+        else if (a == "--armed-contact") p.UseArmedContactRange = true;     // The default; kept for old scripts
+        else if (a == "--no-armed-contact") p.UseArmedContactRange = false;
         else if (a == "--no-census") p.UseCensusPopulation = false;
         else if (a == "--no-jobs") p.UseJobs = false;
         else if (a == "--no-poi") p.UsePoiSupplies = false;
