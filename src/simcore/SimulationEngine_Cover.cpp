@@ -11,6 +11,13 @@
 // already concealed, slip out of sight, get into a nearby standing building, or run.
 
 double SimulationEngine::SightDistance(double ax, double ay, double bx, double by, int ignoreA, int ignoreB) const {
+    // The mask treats the viewer's own building as see-through (as ignoreA does); a target inside a building
+    // needs that building ignored too, which only the exact trace can do.
+    if (m_Params.UseSightMask && m_SightChunks && ignoreB < 0) return SightDistanceMask(ax, ay, bx, by);
+    return SightDistanceExact(ax, ay, bx, by, ignoreA, ignoreB);
+}
+
+double SimulationEngine::SightDistanceExact(double ax, double ay, double bx, double by, int ignoreA, int ignoreB) const {
     const double len = std::hypot(bx - ax, by - ay);
     if (len < SIGHT_SAMPLE_METERS) return len;
     // Direct cell arithmetic (GetGridIdx recomputes the grid size each call; this runs millions of times a step).
@@ -66,7 +73,7 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
         for (int k = 0; k < nSeen; ++k) {
             const Zombie& z = Zombies[seen[k]];
             const double sd = SightDistance(z.X, z.Y, x, y, -1, bAt);
-            if (sd >= 0 && sd <= zombieRange * HIDE_DETECT_FACTOR) return false;
+            if (sd >= 0 && sd <= (std::min)(zombieRange, LightRange(x, y)) * HIDE_DETECT_FACTOR) return false;
         }
         return true;
     };

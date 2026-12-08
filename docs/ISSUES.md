@@ -68,3 +68,13 @@ Collected from the work log in `docs/ARCHITECTURE.md` (§10–§11) and from tes
 - Steps 1 and 2 of the behaviour work share one commit (`c340fa9`).
 - Tests: only `world_cache_test` and `homes_test`, both needing a local region pack; no CI tests run.
 - `GetSmartRoadDir` and the legacy stats getters are unused leftovers from MFC.
+
+## Sight, light and step cost (measured 2026-12-07)
+- `--light` (sun, moon, rain, street lights until power fails at day 3) limits sight and shrinks the 5 s-step
+  set at night: 8 km, 100k people + 2k zombies, 30 night steps: 307 s → 212 s; 1M + 20k zombies on 20 km:
+  ~122 s → ~106 s per step. Off by default until balance runs are done.
+- `--sight-mask` (per-cell directional sight distances, `sight_test`) agrees with the exact trace 87% of the time
+  and is no faster in real runs (the exact trace is ~0.5 µs per check); off by default, candidate for removal.
+- The real cost is the 0.5 s contact step: with line of sight ~30% of people hide near zombies and stay on it
+  (day, 8 km: 852 s vs 500 s without line of sight; 1M at night: 160k people on it). Options: keep unseen,
+  still, hiding people on the 5 s step; or a 1–2 s contact step (the bite test is already swept).

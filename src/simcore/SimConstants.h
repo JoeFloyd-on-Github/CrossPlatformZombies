@@ -328,6 +328,20 @@ const double OUTING_NEAR_METERS = 50.0;            // "Still at work/school": wi
 const double SIGHT_EYE_HEIGHT_METERS = 1.7;        // Terrain blocks sight below the line between eye heights
 const double SIGHT_FOREST_COST = 3.0;              // A metre of dense forest counts as this many metres of sight range
 const double SIGHT_SAMPLE_METERS = 10.0;           // Sight lines are tested once per 10 m cell
+// Sight mask (UseSightMask)
+const int SIGHT_MASK_DIRS = 16;                    // Compass sectors per cell
+const int SIGHT_MASK_RAYS = 3;                     // Rays per sector (centre and +-1/3 sector); the shortest wins
+const int SIGHT_MASK_CHUNK_CELLS = 100;            // 1 km chunks of 10 m cells, built on first use
+// Light (UseLight): how far a person can be made out
+const double LIGHT_TWILIGHT_SUN_DEG = -6.0;        // Civil twilight: full daylight range fades to night below this
+const double LIGHT_DAY_SIGHT_METERS = 1e9;         // Daylight: only the configured ranges limit sight
+const double LIGHT_SUNSET_SIGHT_METERS = 500.0;    // Sun on the horizon; fades (geometrically) to the night range at -6 deg
+const double LIGHT_STARLIGHT_SIGHT_METERS = 12.0;  // Moonless, clear night
+const double LIGHT_FULL_MOON_SIGHT_METERS = 80.0;  // Full moon high in a clear sky
+const double LIGHT_RAIN_FACTOR = 0.4;              // Overcast and rain cut natural light at night
+const double LIGHT_STREET_SIGHT_METERS = 60.0;     // Under street lighting (road cells) while the power is on
+const double LIGHT_COMMERCIAL_SIGHT_METERS = 45.0; // Lit commercial / industrial / parking areas while the power is on
+const double POWER_FAIL_DAYS = 3.0;                // Grid power (street lights) fails this long after the outbreak
 const int SIGHT_CHECKS_PER_ZOMBIE = 4;             // Nearest candidates a zombie tests for line of sight per step
 const int SIGHT_CHECKS_PER_HUMAN = 3;              // Nearest zombies a person tests for line of sight per step
 const double HIDE_DETECT_FACTOR = 0.5;             // Someone keeping still in cover is spotted only within this share of the range

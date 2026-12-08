@@ -387,6 +387,8 @@ struct SimParams {
     bool UsePoiSupplies = true;       // Food/water/guns stocked at real stores, police stations, hospitals...
     bool UseBuildingLevels = true;    // OSM levels/height set apartment capacity and building strength
     bool UsePackClimate = true;       // NOAA normals of the station nearest the region drive the weather
+    bool UseSightMask = false;        // Line of sight from a precomputed per-cell sight mask (off = trace every sight line)
+    bool UseLight = false;            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
     bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)
 
     SimParams() {

@@ -53,6 +53,8 @@ void SimulationEngine::BuildCostGrid() {
         }
     m_CostGridSize = gs;
     m_CostGridCell = cell;
+    InitSightMask();
+    UpdateAmbientLight();
 }
 
 // Cost per metre of cell idx (< 0 = impassable). Destroyed buildings are rubble; the start and goal buildings

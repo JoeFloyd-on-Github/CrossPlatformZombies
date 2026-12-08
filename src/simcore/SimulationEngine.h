@@ -302,6 +302,35 @@ private:
     // Sight distance from observer to target (forest counts extra), or < 0 when buildings or terrain block it.
     // Cells of buildings `ignoreA` / `ignoreB` (where the two stand) don't block.
     double SightDistance(double ax, double ay, double bx, double by, int ignoreA = -1, int ignoreB = -1) const;
+    double SightDistanceExact(double ax, double ay, double bx, double by, int ignoreA, int ignoreB) const;
+
+    // Sight mask and light (SimulationEngine_Sight.cpp)
+    // Per 10 m cell and SIGHT_MASK_DIRS directions: how far an eye-height viewer sees (walls, terrain) and the
+    // mean forest penalty on the way. Built lazily per 1 km chunk on first use; terrain and buildings don't change.
+    struct SightChunk { std::once_flag Once; std::unique_ptr<uint16_t[]> Data; };
+    mutable std::unique_ptr<SightChunk[]> m_SightChunks;
+    int m_SightChunkCount = 0;            // Chunks per side
+    double m_SightMaskRange = 0.0;        // Furthest distance the mask was built for
+    void InitSightMask();
+    void BuildSightChunk(int chunk) const;
+    double SightDistanceMask(double ax, double ay, double bx, double by) const;
+    double m_AmbientSightMeters = 1e9;    // Natural light limit on sight now (sun, moon, rain); set each step
+    double m_SunAltitudeDeg = 0.0, m_MoonLight = 0.0; bool m_PowerUp = true;
+    void UpdateAmbientLight();
+    // How far away a person standing at (x, y) can be seen, given natural and artificial light there.
+    double LightRange(double x, double y) const;
+    // The furthest anyone can be seen anywhere right now (daylight: unlimited).
+    double MaxLightRange() const { return (std::max)(m_AmbientSightMeters, m_PowerUp ? (std::max)(LIGHT_STREET_SIGHT_METERS, LIGHT_COMMERCIAL_SIGHT_METERS) : 0.0); }
+public:
+    size_t SightMaskBytes() const;
+    // For tests: sight distance from the mask or the exact trace (< 0 blocked).
+    double SightCheck(double ax, double ay, double bx, double by, bool mask) const {
+        return mask && m_SightChunks ? SightDistanceMask(ax, ay, bx, by) : SightDistanceExact(ax, ay, bx, by, -1, -1);
+    }
+    int IntactBuildingAtPublic(double x, double y) const { return IntactBuildingAt(x, y); }
+    double SunAltitudeDeg() const { return m_SunAltitudeDeg; }
+    double AmbientSightMeters() const { return m_AmbientSightMeters; }
+private:
     // Picks and carries out an evasion for a panicked person; returns effort-metres moved, or < 0 to flee instead.
     double Evade(Human& h, int self, const int* seenZombies, int nSeen, double sprint, double walk, double dtSeconds, bool& moved);
 

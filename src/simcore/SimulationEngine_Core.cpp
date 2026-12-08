@@ -361,6 +361,7 @@ void SimulationEngine::Step(double dtSeconds) {
     }
     m_Stats.StepSize = dtSeconds;
     m_Weather.Advance(m_Params.TotalSimDays, m_Params.CurrentTimeOfDay, dtSeconds);  // Read by the phases below
+    UpdateAmbientLight();
 
     {
         std::lock_guard<std::mutex> sLock(m_SoundMutex);
@@ -506,7 +507,9 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
 void SimulationEngine::RunAdaptive(double dt) {
     const SimConfig& c = m_Params.Config;
     const double V = (c.HumanSpeedMPS + c.ZombieSpeedMPS) * ADAPTIVE_SPEED_MARGIN;
-    const double Rdet = (std::max)(c.ZombieDetect_Open, (std::max)(c.HumanDetect_Open_Day, c.HumanDetect_Open_Night));
+    double Rdet = (std::max)(c.ZombieDetect_Open, (std::max)(c.HumanDetect_Open_Day, c.HumanDetect_Open_Night));
+    // In the dark nobody sees further than the light allows, so far fewer entities need the short aware step.
+    if (m_Params.UseLight) Rdet = (std::min)(Rdet, MaxLightRange());
     const double Rcon = (std::max)(c.GunKillRange, 1.0) + 1.0;
     const double R = m_Params.RadiusMeters;
     const double inf = std::numeric_limits<double>::infinity();

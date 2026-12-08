@@ -187,7 +187,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             if (los) {
                 if (q >= SIGHT_CHECKS_PER_HUMAN) break;
                 const double sd = SightDistance(h.X, h.Y, z.X, z.Y, myBuildingNow, -1);
-                if (sd < 0 || sd > detectRange) continue;
+                if (sd < 0 || sd > (std::min)(detectRange, LightRange(z.X, z.Y))) continue;
                 seenIdx[nSeenIdx++] = inRange[q].second;
             }
             ++seen;
@@ -759,6 +759,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
                 double limit = range;
                 if (h.State == STATE_HOME_STAY && inside >= 0) limit *= SHELTER_DETECT_FACTOR;   // Indoors: walls (as before)
                 else if (h.State == STATE_HIDING) limit *= HIDE_DETECT_FACTOR;
+                limit = (std::min)(limit, LightRange(h.X, h.Y));
                 const double sd = SightDistance(z.X, z.Y, h.X, h.Y, -1, inside);
                 if (sd < 0 || sd > limit) { blocked = blocked || sd < 0 || h.State == STATE_HIDING; continue; }
                 target = cand[q].second; targetDist = cand[q].first;
