@@ -584,9 +584,8 @@ The 3 km balance cases (`data/runs/eff/`) ran both engines side by side, sharing
 | | after | 9,990 / 9,997 | 10 / 3 | 5,017 / 5,137 | 850 / 860 |
 
 Outcomes stay within run-to-run variation. With 10 zombies one run in four sets off a small outbreak, as before.
-Overlapping bodies outdoors (`CPZ_OVERLAPS`, 10 k people, 100 zombies, 2.4 h, two runs each): before ~25 pairs on
-average, after ~33. Out of several thousand people outdoors that is comparable; a few more pairs survive because
-bodies that stand still are now only pushed by movers.
+Overlapping bodies outdoors (`CPZ_OVERLAPS`, 10 k people, 100 zombies, 2.4 h, two runs each): before 25 and 92
+pairs on average, after 34 and 33. Movers-only separation is no worse, and it varies less from run to run.
 
 ### 12.4 What is left, by size
 - **The number of entity updates.** It is now the cost: 23 updates per person per sim minute. About 60 % are fine
