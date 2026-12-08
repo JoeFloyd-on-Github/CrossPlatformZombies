@@ -9,6 +9,7 @@ Pane {
     required property SimController sim
     property alias currentIndex: tabs.currentIndex
     signal flyTo(real x, real y)
+    property var map: null           // For the Follow button
     padding: 0
 
     ColumnLayout {
@@ -71,8 +72,15 @@ Pane {
                         ColumnLayout {
                             Layout.fillWidth: true
                             RowLayout {
-                                Label { text: modelData.name; font.bold: true; font.pixelSize: 15; Layout.fillWidth: true }
+                                Label { text: modelData.name; font.bold: true; font.pixelSize: 15; Layout.fillWidth: true; elide: Text.ElideRight }
                                 Button { text: "Go to"; flat: true; onClicked: panel.flyTo(modelData.x, modelData.y) }
+                                Button {
+                                    visible: panel.map !== null && (modelData.kind === "Human" || modelData.kind === "Zombie")
+                                    text: "Follow (F)"; flat: true; checkable: true
+                                    checked: panel.map !== null && panel.map.following
+                                    onToggled: panel.map.following = checked
+                                    ToolTip.visible: hovered; ToolTip.text: "Keep them in view: the map re-centres when they leave it"
+                                }
                                 Button { text: "Clear"; flat: true; onClicked: panel.sim.clearSelection() }
                             }
                             Label { text: modelData.kind + "  at  " + modelData.x.toFixed(0) + ", " + modelData.y.toFixed(0) + " m"; opacity: 0.7 }

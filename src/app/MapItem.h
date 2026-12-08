@@ -30,6 +30,8 @@ class MapItem : public QQuickRhiItem {
     Q_PROPERTY(double pitchDeg READ pitchDeg NOTIFY cameraChanged)           // Overhead: 90 = straight down; street: look up/down
     Q_PROPERTY(double viewHeight READ viewHeight NOTIFY cameraChanged)       // Camera height above the ground (m)
     Q_PROPERTY(bool streetView READ streetView WRITE setStreetView NOTIFY cameraChanged)
+    // Follow the selected person or zombie: the view re-centres on them once they leave it.
+    Q_PROPERTY(bool following READ following WRITE setFollowing NOTIFY followingChanged)
 public:
     MapItem();
     QQuickRhiItemRenderer* createRenderer() override;
@@ -48,6 +50,8 @@ public:
     Q_INVOKABLE void rotateBy(double degrees);       // Turn the view (both modes)
     Q_INVOKABLE void tiltBy(double degrees);         // Overhead: towards the horizon (-) / straight down (+); street: look up/down
     Q_INVOKABLE void zoomBy(double factor);          // Overhead: distance x factor; street: eye height x factor
+    bool following() const { return m_Following; }
+    void setFollowing(bool on);
     Q_INVOKABLE void faceNorth() { m_Camera.yawDeg = 0; CameraMoved(); }
 
     // yaw/pitch in degrees, distance in metres; negative values keep the current setting.
@@ -66,6 +70,7 @@ signals:
     void controllerChanged();
     void statsChanged();
     void cameraChanged();
+    void followingChanged();
     // Left click without dragging: world point and a pick radius matching ~10 px on screen.
     void clicked(double worldX, double worldY, double radiusMeters);
     // Right click without dragging.
@@ -81,6 +86,10 @@ protected:
 private:
     void CameraMoved();
     void ClampTarget();
+    bool FollowedPosition(float& x, float& y);     // Latest position of the selected person / zombie
+    void FollowTick(bool force);
+    bool m_Following = false;
+    int m_FollowFrame = 0, m_FollowHint = -1;
     void MoveStreet(float forward, float right);   // Street view: walk (metres)
     OrbitCamera m_SavedOrbit;                       // Overhead camera to return to from street view
 

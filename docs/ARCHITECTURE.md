@@ -237,6 +237,10 @@ Moved to M5: NOAA climate normals; using Census, NLCD and POIs in the simulation
     5° (Shift: 15°). Dragging looks around, and the wheel or PgUp/PgDn raise or lower the eye (1.7–400 m). A heading
     strip shows heading, look pitch and eye height. Labels and markers are drawn only for what the viewer could
     see: the simulation's sight line near eye level, a 1.5 km limit from higher up.
+  - **Follow (F):** the Selection tab's Follow button, View → Follow Selection, or F keeps the selected person or
+    zombie in view. Overhead, the view re-centres on them once they leave the middle 80% of the screen. In street
+    view it turns to face them, and walks to ~25 m behind them if they get more than 150 m away. Following stops
+    when they die or turn, or when something else is selected.
   - **On-map buttons** (below the compass): turn, tilt, zoom / eye height, street view on/off.
   - **Editing:** the Selection tab edits the selected entity:
     - a person's health, energy, food, water, guns, ammunition, loyalty, age and infection;

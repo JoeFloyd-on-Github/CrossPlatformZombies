@@ -81,7 +81,11 @@ MapItem::MapItem() {
     // Redraw continuously while a world is shown (agents move between steps), and keep the engine's
     // combat-focus rectangle in step with the camera.
     auto* t = new QTimer(this);
-    connect(t, &QTimer::timeout, this, [this] { if (m_Controller && m_Controller->loaded()) update(); });
+    connect(t, &QTimer::timeout, this, [this] {
+        if (!m_Controller || !m_Controller->loaded()) return;
+        if (m_Following && ++m_FollowFrame % 6 == 0) FollowTick(false);   // ~10 times a second
+        update();
+    });
     t->start(16);
 }
 
@@ -205,6 +209,55 @@ void MapItem::MoveStreet(float forward, float right) {
     CameraMoved();
 }
 
+bool MapItem::FollowedPosition(float& x, float& y) {
+    if (!m_Controller || !m_Controller->engine()) return false;
+    auto snap = m_Controller->engine()->GetSnapshot();
+    if (!snap) return false;
+    auto find = [&](const auto& list, int id) {
+        // The previous index is usually still right (lists only shrink before it as others die).
+        if (m_FollowHint >= 0 && m_FollowHint < (int)list.size() && list[m_FollowHint].ID == id) { x = list[m_FollowHint].X; y = list[m_FollowHint].Y; return true; }
+        for (int i = 0; i < (int)list.size(); ++i)
+            if (list[i].ID == id) { m_FollowHint = i; x = list[i].X; y = list[i].Y; return true; }
+        return false;
+    };
+    const int hid = m_Controller->selectedHumanId(), zid = m_Controller->selectedZombieId();
+    if (hid >= 0) return find(snap->Humans, hid);
+    if (zid >= 0) return find(snap->Zombies, zid);
+    return false;
+}
+
+void MapItem::setFollowing(bool on) {
+    if (on == m_Following) return;
+    m_Following = on;
+    m_FollowHint = -1;
+    emit followingChanged();
+    if (on) FollowTick(true);
+}
+
+void MapItem::FollowTick(bool force) {
+    float x, y;
+    if (!FollowedPosition(x, y)) { setFollowing(false); return; }   // Nothing selected, or they died / turned
+    const ViewSetup v = guiView();
+    QPointF s;
+    const QRectF inner(width() * 0.1, height() * 0.1, width() * 0.8, height() * 0.8);
+    const bool inView = v.Project(QVector3D(x, y, TerrainZ(x, y) + 1.0f), s) && inner.contains(s);
+    if (!force && inView) return;
+    if (m_Camera.street) {
+        // Turn to face them; walk up to ~25 m behind them if they are far off.
+        const float dx = x - m_Camera.targetX, dy = y - m_Camera.targetY, d = std::hypot(dx, dy);
+        if (d > 1e-3f) m_Camera.yawDeg = std::fmod(std::atan2(dx, dy) / kDegToRad + 360.0f, 360.0f);
+        if (d > 150.0f || force) {
+            const float keep = std::min(d, 25.0f);
+            m_Camera.targetX = x - dx / std::max(d, 1e-3f) * keep;
+            m_Camera.targetY = y - dy / std::max(d, 1e-3f) * keep;
+        }
+    } else {
+        m_Camera.targetX = x; m_Camera.targetY = y;
+    }
+    ClampTarget();
+    CameraMoved();
+}
+
 void MapItem::setCamera(double yaw, double pitch, double distance) {
     if (yaw >= 0) m_Camera.yawDeg = (float)std::fmod(yaw, 360.0);
     if (pitch >= 0) m_Camera.pitchDeg = std::clamp((float)pitch, 2.0f, 89.5f);
@@ -301,6 +354,7 @@ void MapItem::keyPressEvent(QKeyEvent* e) {
     case Qt::Key_Home: resetCamera(); break;
     case Qt::Key_T: if (!m_Camera.street) setCamera(-1, m_Camera.pitchDeg > 80 ? 50 : 89.5, -1); break;
     case Qt::Key_V: toggleStreetView(); break;
+    case Qt::Key_F: setFollowing(!m_Following); break;
     case Qt::Key_N: faceNorth(); break;
     case Qt::Key_Q: rotateBy(-15); break;
     case Qt::Key_E: rotateBy(15); break;

@@ -63,6 +63,8 @@ ApplicationWindow {
             MenuItem { text: "Reset View (Home)"; onTriggered: map.resetCamera() }
             MenuItem { text: "Street View (V)"; checkable: true; checked: map.streetView; onTriggered: map.streetView = checked }
             MenuItem { text: "Face North (N)"; onTriggered: map.faceNorth() }
+            MenuItem { text: "Follow Selection (F)"; checkable: true; checked: map.following; enabled: win.sim.selectedHumanId >= 0 || win.sim.selectedZombieId >= 0
+                       onTriggered: map.following = checked }
             MenuItem { text: "Turn Left 15° (Q)"; onTriggered: map.rotateBy(-15) }
             MenuItem { text: "Turn Right 15° (E)"; onTriggered: map.rotateBy(15) }
             MenuSeparator {}
@@ -182,6 +184,7 @@ ApplicationWindow {
             SplitView.preferredWidth: 380
             SplitView.minimumWidth: 260
             sim: win.sim
+            map: map
             onFlyTo: (x, y) => map.flyTo(x, y, 600)
         }
     }

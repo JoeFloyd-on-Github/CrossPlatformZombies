@@ -41,7 +41,7 @@ cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && c
 ```
 `build/src/app/CrossPlatformZombies --pack data/fairfax-3km-pack --run --camera 30,40,350 --screenshot out.png`
 loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks). Test aids:
-`--street EYE[,PITCH]`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`. Slow-motion holds the clock while
+`--street EYE[,PITCH]`, `--follow human|zombie`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`. Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
 
