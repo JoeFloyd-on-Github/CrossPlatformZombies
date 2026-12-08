@@ -444,10 +444,19 @@ inside a building. Any building could be entered by anyone, and fleeing never lo
 | `--no-access` | 0, 1 | 9,148, 9,441 | 4,990, 5,654 | 5,348, 5,818 | - | - | 192, 129 |
 | Building access | 0, 0 | 9,201, 8,764 | 9,144, 8,738 | 9,687, 9,537 | 829, 738 | 14, 24 | 168, 231 |
 
+| Tuned (below) | 0, 0 | 8,493, 9,012 | 8,527, 9,035 | 9,590, 9,686 | 3, 3 | 21, 3 | 207, 152 |
+
 Without access rules about 40% of the people counted as home are standing outside their walls; with them, "home"
-and "indoors" agree. Break-ins (~800 a day) come mostly from people fleeing through streets where 90% of houses are
-locked; that is the next thing to tune if it looks too high (e.g. prefer running home or to an open shop over
-forcing a nearer door). With 10 zombies and almost no outbreak, these runs test movement and shelter, not survival.
+and "indoors" agree. With 10 zombies and almost no outbreak, these runs test movement and shelter, not survival.
+
+**Tuning break-ins.** The first version forced ~800 doors a day. Counting by cause showed they were all scavengers
+(calm people out for supplies when their home stock ran low) picking locked houses; fleeing caused none. Now:
+- Scavengers choose buildings they can open; they force a locked door only after
+  `SCAVENGE_FORCE_AFTER_DAYS` (half a day) without food or water.
+- Fleeing people try, in order: their own home or group shelter within `FLEE_HOME_PREFER_METERS` (400 m), an open
+  building within `FLEE_OPEN_SEARCH_METERS` (200 m), and only then a locked door, while a zombie is between
+  `BREAK_IN_SAFE_METERS` and `FLEE_FORCE_DANGER_METERS` (80-200 m) away.
+Break-ins fell to 3 a day.
 
 ### 11.6 Versions
 Save format V8 (V7: homes, per-person home and outing data; V8: building access and who is indoors); world cache v4

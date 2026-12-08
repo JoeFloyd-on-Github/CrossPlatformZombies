@@ -471,9 +471,11 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         const double d = std::hypot(h.GoalX - h.X, h.GoalY - h.Y);
         // With building access, supplies are only found indoors: get in through the door (forcing a locked house).
         const int target = m_Params.UseBuildingAccess ? IntactBuildingAt(h.GoalX, h.GoalY) : -1;
+        // Looters force a locked door only when desperate (no food or water for a while).
+        const bool desperate = h.TimeWithoutFood >= SCAVENGE_FORCE_AFTER_DAYS || h.TimeWithoutWater >= SCAVENGE_FORCE_AFTER_DAYS;
         if (target >= 0 && h.InsideBuilding != target) {
             if (d > DOOR_ENTER_METERS) return walkTo(h.GoalX, h.GoalY, walk);
-            if (!TryEnter(h, target, dtSeconds, true)) {
+            if (!TryEnter(h, target, dtSeconds, desperate)) {
                 if (h.BreakInBuilding == target) { h.State = STATE_SCAVENGING; return 0.0; }   // Still forcing the door
                 setGoal(GOAL_GO_HOME, -1);                                                     // Barricaded: try elsewhere later
                 return 0.0;
@@ -531,7 +533,10 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                     if (gi < 0) continue;
                     int bi = WorldGrid[gi].BuildingRefID;
                     if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
-                    if (AccessFor(h, bi) == ACCESS_NO) continue;   // Barricaded by others
+                    const AccessResult acc = AccessFor(h, bi);
+                    if (acc == ACCESS_NO) continue;   // Barricaded by others
+                    if (acc == ACCESS_BREAK_IN && h.TimeWithoutFood < SCAVENGE_FORCE_AFTER_DAYS &&
+                        h.TimeWithoutWater < SCAVENGE_FORCE_AFTER_DAYS) continue;   // Locked: only worth forcing when desperate
                     h.GoalX = m_Buildings[bi].DoorX; h.GoalY = m_Buildings[bi].DoorY;   // In through the front door
                     setGoal(GOAL_SCAVENGE, -1);
                     return 0.0;

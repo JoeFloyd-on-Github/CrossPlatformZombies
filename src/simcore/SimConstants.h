@@ -377,4 +377,11 @@ const double BROKEN_DOOR_DETECT_FACTOR = 0.6;      // ...and notice people insid
 const double BARRICADE_PERSON_MINUTES = 60.0;      // Person-minutes of sheltering for a family/group to barricade a business
 const double FLEE_SHELTER_SEARCH_METERS = 120.0;   // People running from zombies look for a way in this far around
 const double FLEE_SHELTER_RECHECK_SECONDS = 10.0;  // ...this often
+// Order of preference when fleeing: own home / group shelter within FLEE_HOME_PREFER_METERS, then an open building
+// within FLEE_OPEN_SEARCH_METERS, and only then forcing a locked door - and that only while a zombie is between
+// BREAK_IN_SAFE_METERS and FLEE_FORCE_DANGER_METERS away (real danger, but time to work the door).
+const double SCAVENGE_FORCE_AFTER_DAYS = 0.5;     // Scavengers force locked doors only after this long without food or water
+const double FLEE_HOME_PREFER_METERS = 400.0;
+const double FLEE_OPEN_SEARCH_METERS = 200.0;
+const double FLEE_FORCE_DANGER_METERS = 200.0;
 const double HIDE_SIGHTING_WINDOW_SECONDS = 900.0; // People hide only if they've seen a zombie within this time

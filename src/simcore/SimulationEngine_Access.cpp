@@ -121,11 +121,26 @@ double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double
     if (h.Evasion != EVADE_RUN_TO_SHELTER || h.ShelterTarget < 0) {
         if ((h.ShelterRecheck -= dtSeconds) > 0.0) return -1.0;
         h.ShelterRecheck = FLEE_SHELTER_RECHECK_SECONDS;
-        const int b = FindShelter(h, FLEE_SHELTER_SEARCH_METERS, seen, nSeen, mayForce);
+        // 1. Home (or the group shelter), if near and not towards the zombies.
+        int b = -1;
+        double tx = 0, ty = 0;
+        {
+            const int base = h.ShelterBuildingID >= 0 ? h.ShelterBuildingID : h.HomeBuildingID;
+            double bx, by;
+            BasePoint(h, bx, by);
+            double zNear = 1e300;
+            for (int k = 0; k < nSeen; ++k) zNear = std::min(zNear, std::hypot(Zombies[seen[k]].X - bx, Zombies[seen[k]].Y - by));
+            if (base >= 0 && AccessFor(h, base) == ACCESS_YES && std::hypot(bx - h.X, by - h.Y) <= FLEE_HOME_PREFER_METERS &&
+                zNear >= nearest - 5.0) { b = base; tx = bx; ty = by; }
+        }
+        // 2. An open building; 3. a locked one, forced, only with a zombie near enough to be a real danger.
+        if (b < 0) b = FindShelter(h, FLEE_OPEN_SEARCH_METERS, seen, nSeen, false);
+        if (b < 0 && mayForce && nearest <= FLEE_FORCE_DANGER_METERS) b = FindShelter(h, FLEE_SHELTER_SEARCH_METERS, seen, nSeen, true);
         if (b < 0) return -1.0;
+        if (b != h.HomeBuildingID && b != h.ShelterBuildingID) { tx = m_Buildings[b].DoorX; ty = m_Buildings[b].DoorY; }
         std::vector<SimPoint> route;
         double cost; int ex = 0;
-        if (!GridPath(h.X, h.Y, m_Buildings[b].DoorX, m_Buildings[b].DoorY, 4000, route, cost, ex, nullptr, 40.0)) return -1.0;
+        if (!GridPath(h.X, h.Y, tx, ty, 20000, route, cost, ex, nullptr, 60.0)) return -1.0;
         h.Evasion = EVADE_RUN_TO_SHELTER;
         h.ShelterTarget = b;
         h.EvadeRoute = std::move(route);
