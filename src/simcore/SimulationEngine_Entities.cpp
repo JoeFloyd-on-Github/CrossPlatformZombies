@@ -980,9 +980,12 @@ void SimulationEngine::SyncZombieGrids(const std::vector<int>* moved, bool all) 
         m_ZombieOcc.Place(j, z.X, z.Y, z.IsActive);
         if (sep) m_SepZombies.Place(j, z.X, z.Y, z.IsActive);
     };
-    if (all) { for (int j = 0; j < (int)Zombies.size(); ++j) place(j); return; }
-    for (int j = (int)m_ZombieOcc.Tracked(); j < (int)Zombies.size(); ++j) place(j);
-    if (moved) for (int j : *moved) place(j);
+    if (all) { for (int j = 0; j < (int)Zombies.size(); ++j) place(j); }
+    else {
+        for (int j = (int)m_ZombieOcc.Tracked(); j < (int)Zombies.size(); ++j) place(j);
+        if (moved) for (int j : *moved) place(j);
+    }
+    m_ZombieOcc.Commit();
 }
 
 void SimulationEngine::RebuildZombieGrid(const std::vector<int>* subset) {

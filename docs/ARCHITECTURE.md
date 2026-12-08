@@ -680,6 +680,36 @@ Because few entities move per tick, it would be re-sorted once per sync interval
 their stored position in place, and queries widen by the largest distance moved since. It replaces the linked-list
 grids, `m_Brief` lookups for positions, and the rebuilt zombie grids with one structure per kind.
 
+### 13.5 Linear quadtree: built, and used for zombies only
+
+`SimLinearQuadtree.h` holds one Morton-sorted structure of arrays (key, index, x, y). Moves are batched: an entry
+whose cell is unchanged is updated in place; the rest are sorted and merged in one pass at `Commit()`. A dense offset
+table at the 64 m level splits any node at or above it in O(1). Radius queries walk the 64 m table nodes covering the
+square directly, emit whole nodes that lie inside it, and filter slices of up to 96 entries.
+
+`spatial_bench`, ms per tick (update / radius 50 m / 16-NN / 32-NN zombies / total):
+
+| N | sorted grid 32 m | linear quadtree |
+|---|---|---|
+| 120k | 3.4 / 13.6 / 5.1 / 8.6 / **30.7** | 3.8 / 18.4 / 1.2 / 3.6 / **27.1** |
+| 480k | 21.1 / 101 / 70.6 / 36.3 / **229** | 35.9 / 106 / 6.8 / 38.8 / **187** |
+
+In the engine (8 km Fairfax, 60k people, 300 zombies, 0.25 day, `--profile`, ms per step):
+
+| variant | human grid sync | human update | combat | sum of phases | wall |
+|---|---|---|---|---|---|
+| linked grids (before) | 257 | 669 | 282 | 1676 | 644 s |
+| quadtree for people and zombies (8 m cells) | 680 | 567 | 248 | 1994 | 759 s |
+| same, 32 m cells for people | 739 | 618 | 315 | 2190 | 831 s |
+| **quadtree for zombies only** | 275 | 523 | 238 | **1482** | **576 s** |
+
+Queries get faster everywhere: a person's look for zombies drops from 4.65 to 2.95 µs. But merging 60k people on
+every sync costs O(n). That happens about twice per tick, 139 ticks per step. It cost more than the faster queries saved,
+while the linked grid pays only for movers. Zombies are few and are queried about a million times per step, so
+`m_ZombieOcc` is now a `SimLinearQuadtree` (8 m finest cell). The human grids stay linked lists. To move people onto it
+too, Commit would have to run less often than every sync (with queries widened by the distance moved since) or be
+parallelised.
+
 Other GIS-side candidates:
 - an R-tree, or a packed Hilbert R-tree, over building footprints and road segments for nearest-shelter and
   snapping queries;

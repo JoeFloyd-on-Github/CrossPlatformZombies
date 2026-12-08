@@ -3,6 +3,7 @@
 // as a brute-force scan of everyone. Covers SimSpatialGrid in its dense and sparse layouts and
 // SimOccupancyGrid through random moves, removals and additions.
 #include "SimOccupancyGrid.h"
+#include "SimLinearQuadtree.h"
 #include "SimSpatialGrid.h"
 
 #include <algorithm>
@@ -132,6 +133,62 @@ static void TestNearest()
     }
 }
 
+// The linear quadtree through the same churn, checked with radius and k-nearest queries after each commit.
+static void TestLinearQuadtree()
+{
+    std::mt19937 rng(123);
+    const double extent = 5000.0;
+    std::uniform_real_distribution<double> pos(-extent, extent), step(-40.0, 40.0), u(0.0, 1.0);
+    std::normal_distribution<double> blob(0.0, 20.0);
+    for (double cell : { 1.0, 2.0, 16.0 }) {
+        SimLinearQuadtree t;
+        t.Init(cell, -extent - 100, extent + 100);
+        std::vector<Pt> pts(5000);
+        for (int i = 0; i < (int)pts.size(); ++i) {
+            if (i % 3 == 0) { const double cx = std::round(pos(rng) / 700) * 700, cy = std::round(pos(rng) / 700) * 700; pts[i] = { std::clamp(cx + blob(rng), -extent, extent), std::clamp(cy + blob(rng), -extent, extent), true }; }
+            else pts[i] = { pos(rng), pos(rng), true };
+            t.Place(i, pts[i].X, pts[i].Y, true);
+        }
+        t.Commit();
+        char what[64];
+        std::snprintf(what, sizeof what, "SimLinearQuadtree cell %.0f", cell);
+        for (int round = 0; round < 15; ++round) {
+            for (int i = 0; i < (int)pts.size(); ++i) {
+                const double r = u(rng);
+                if (r < 0.3) { pts[i].X = std::clamp(pts[i].X + step(rng), -extent, extent); pts[i].Y = std::clamp(pts[i].Y + step(rng), -extent, extent); }
+                else if (r < 0.33) pts[i].Present = !pts[i].Present;
+                else if (r < 0.34) { /* placed twice before a commit: the later one wins */ t.Place(i, 0, 0, true); }
+                else continue;
+                t.Place(i, pts[i].X, pts[i].Y, pts[i].Present);
+            }
+            for (int k = 0; k < 20; ++k) { pts.push_back({ pos(rng), pos(rng), true }); t.Place((int)pts.size() - 1, pts.back().X, pts.back().Y, true); }
+            t.Commit();
+            size_t present = 0;
+            for (const Pt& p : pts) present += p.Present;
+            CHECK(t.Count() == present, "%s: count %zu, expected %zu", what, t.Count(), present);
+            CompareQueries(t, pts, rng, extent, what);
+            for (int q = 0; q < 200; ++q) {
+                const double x = pos(rng), y = pos(rng), maxR = 10.0 + u(rng) * 800.0;
+                const int k = 1 + (int)(u(rng) * 32);
+                std::vector<std::pair<double, int>> heap;
+                t.ForEachNearest(x, y, maxR, [&](int i, double d) {
+                    if ((int)heap.size() < k) { heap.push_back({ d, i }); std::push_heap(heap.begin(), heap.end()); }
+                    else if (d < heap.front().first) { std::pop_heap(heap.begin(), heap.end()); heap.back() = { d, i }; std::push_heap(heap.begin(), heap.end()); }
+                    return (int)heap.size() < k ? maxR : heap.front().first;
+                });
+                std::vector<double> got, want;
+                for (auto& p : heap) got.push_back(p.first);
+                for (const Pt& p : pts) if (p.Present) { const double d = std::hypot(p.X - x, p.Y - y); if (d <= maxR) want.push_back(d); }
+                std::sort(got.begin(), got.end()); std::sort(want.begin(), want.end());
+                if ((int)want.size() > k) want.resize(k);
+                bool same = got.size() == want.size();
+                for (size_t i = 0; same && i < got.size(); ++i) same = std::abs(got[i] - want[i]) < 0.01;
+                CHECK(same, "%s nearest k %d r %.0f: got %zu, want %zu", what, k, maxR, got.size(), want.size());
+            }
+        }
+    }
+}
+
 int main()
 {
     TestSpatialGrid(300.0, 5000, 8000.0, false);    // Dense: big cells
@@ -140,6 +197,7 @@ int main()
     TestSpatialGrid(32.0, 3000, 500.0, true);       // Dense, crowded
     TestOccupancyGrid();
     TestNearest();
+    TestLinearQuadtree();
     if (g_Failures) { std::fprintf(stderr, "%d failure(s)\n", g_Failures); return 1; }
     std::printf("grid tests passed\n");
     return 0;

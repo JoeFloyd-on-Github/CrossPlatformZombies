@@ -9,6 +9,7 @@
 // Run: build/tests/spatial_bench [N]
 #include "SimOccupancyGrid.h"
 #include "SimSpatialGrid.h"
+#include "SimLinearQuadtree.h"
 
 #include <algorithm>
 #include <chrono>
@@ -193,13 +194,20 @@ int main(int argc, char** argv)
 
     // Each structure gets the same starting points and moves.
     const std::vector<P> start = people;
-    for (int which = 0; which < 5; ++which) {
+    for (int which = 0; which < 6; ++which) {
         people = start;
         rng.seed(7);
-        Row r{ which == 0 ? "grid 32 m (+blocks)" : which == 1 ? "grid 300 m" : which == 2 ? "k-d tree (rebuild)" : which == 3 ? "quadtree (incremental)" : "sorted grid 32m (rebuild)", 0, 0, 0, 0, 0 };
+        Row r{ which == 0 ? "grid 32 m (+blocks)" : which == 1 ? "grid 300 m" : which == 2 ? "k-d tree (rebuild)" : which == 3 ? "quadtree (incremental)" : which == 4 ? "sorted grid 32m (rebuild)" : "linear quadtree (merge)", 0, 0, 0, 0, 0 };
         SimOccupancyGrid g, gz;
         KdTree kd, kdz;
         SimSpatialGrid sg, sgz;   // Cell-sorted contiguous arrays, rebuilt each tick
+        SimLinearQuadtree lq, lqz;
+        if (which == 5) {
+            lq.Init(2.0, -W - 1, W + 1); lqz.Init(2.0, -W - 1, W + 1);
+            for (int i = 0; i < N; ++i) lq.Place(i, people[i].X, people[i].Y, true);
+            for (int i = 0; i < (int)zombies.size(); ++i) lqz.Place(i, zombies[i].X, zombies[i].Y, true);
+            lq.Commit(); lqz.Commit();
+        }
         std::unique_ptr<QuadTree> qt, qz;
         const double cell = which == 1 ? 300.0 : 32.0;
         if (which <= 1) {
@@ -220,6 +228,7 @@ int main(int argc, char** argv)
             moveSome(people);
             if (which <= 1) for (int i : movers) g.Place(i, people[i].X, people[i].Y, true);
             else if (which == 2) kd.Build(people);
+            else if (which == 5) { for (int i : movers) lq.Place(i, people[i].X, people[i].Y, true); lq.Commit(); }
             else if (which == 4) { sg.Reset(32.0); sg.StageResize(N); for (int i = 0; i < N; ++i) sg.StageAt(i, i, people[i].X, people[i].Y); sg.Finalize(); }
             else for (int i : movers) qt->Insert(i, people);
             r.Update += Ms(t0);
@@ -230,6 +239,7 @@ int main(int argc, char** argv)
                 const float x = people[i].X, y = people[i].Y;
                 if (which <= 1) g.ForEachNear(x, y, 50.0, [&](int j) { const float dx = g.X(j) - x, dy = g.Y(j) - y; found += dx * dx + dy * dy <= 2500.0f; });
                 else if (which == 2) kd.Radius(x, y, 50.0f, [&](int) { ++found; });
+                else if (which == 5) lq.ForEachNear(x, y, 50.0, [&](int j) { const float dx = lq.X(j) - x, dy = lq.Y(j) - y; found += dx * dx + dy * dy <= 2500.0f; });
                 else if (which == 4) sg.ForEachNear(x, y, 50.0, [&](int j) { const float dx = people[j].X - x, dy = people[j].Y - y; found += dx * dx + dy * dy <= 2500.0f; });
                 else qt->Radius(x, y, 50.0f, people, [&](int) { ++found; });
             }
@@ -247,6 +257,10 @@ int main(int argc, char** argv)
                         return heap.size() < 16 ? 300.0 : (double)heap.front().first;
                     });
                 } else if (which == 2) kd.Nearest(x, y, 300.0f, 16, heap);
+                else if (which == 5) { heap.clear(); lq.ForEachNearest(x, y, 300.0, [&](int j, double d) {
+                        if ((int)heap.size() < 16) { heap.push_back({ (float)d, j }); std::push_heap(heap.begin(), heap.end()); }
+                        else if (d < heap.front().first) { std::pop_heap(heap.begin(), heap.end()); heap.back() = { (float)d, j }; std::push_heap(heap.begin(), heap.end()); }
+                        return heap.size() < 16 ? 300.0 : (double)heap.front().first; }); }
                 else if (which == 4) { heap.clear(); sg.ForEachNear(x, y, 300.0, [&](int j) { const float d = std::hypot(people[j].X - x, people[j].Y - y); if (d > 300) return;
                         if ((int)heap.size() < 16) { heap.push_back({ d, j }); std::push_heap(heap.begin(), heap.end()); }
                         else if (d < heap.front().first) { std::pop_heap(heap.begin(), heap.end()); heap.back() = { d, j }; std::push_heap(heap.begin(), heap.end()); } }); }
@@ -265,6 +279,10 @@ int main(int argc, char** argv)
                         return heap.size() < 32 ? 500.0 : (double)heap.front().first;
                     });
                 } else if (which == 2) kdz.Nearest(x, y, 500.0f, 32, heap);
+                else if (which == 5) { heap.clear(); lqz.ForEachNearest(x, y, 500.0, [&](int j, double d) {
+                        if ((int)heap.size() < 32) { heap.push_back({ (float)d, j }); std::push_heap(heap.begin(), heap.end()); }
+                        else if (d < heap.front().first) { std::pop_heap(heap.begin(), heap.end()); heap.back() = { (float)d, j }; std::push_heap(heap.begin(), heap.end()); }
+                        return heap.size() < 32 ? 500.0 : (double)heap.front().first; }); }
                 else if (which == 4) { heap.clear(); sgz.ForEachNear(x, y, 500.0, [&](int j) { const float d = std::hypot(zombies[j].X - x, zombies[j].Y - y); if (d > 500) return;
                         if ((int)heap.size() < 32) { heap.push_back({ d, j }); std::push_heap(heap.begin(), heap.end()); }
                         else if (d < heap.front().first) { std::pop_heap(heap.begin(), heap.end()); heap.back() = { d, j }; std::push_heap(heap.begin(), heap.end()); } }); }

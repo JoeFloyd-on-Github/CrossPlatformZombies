@@ -17,6 +17,7 @@
 #include "SimWorkerPool.h"
 #include "SimSpatialGrid.h"
 #include "SimOccupancyGrid.h"
+#include "SimLinearQuadtree.h"
 #include "SimRoadGraph.h"
 #include "SimDistanceField.h"
 
@@ -277,7 +278,7 @@ private:
     std::vector<int> m_SyncList, m_SyncCells;
     std::vector<double> m_SyncPos;
     void SyncZombieGrids(const std::vector<int>* moved, bool all = false);
-    SimOccupancyGrid m_ZombieOcc;   // All zombies, ZOMBIE_OCC_CELL_METERS cells: nearest-first searches by people
+    SimLinearQuadtree m_ZombieOcc;   // Few entries, many nearest-first queries: a Morton-sorted quadtree   // All zombies, ZOMBIE_OCC_CELL_METERS cells: nearest-first searches by people
     SimSpatialGrid m_ZombieGrid;     // Active zombies, rebuilt before the human phase and before combat
     SimWeather m_Weather;            // Advanced at the start of each step; read-only during the parallel phases
     std::atomic<long> m_ZombiesDecayedThisStep{ 0 };
