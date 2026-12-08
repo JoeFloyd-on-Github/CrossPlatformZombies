@@ -212,12 +212,43 @@ void SimController::selectAt(double x, double y, double radius) {
     }
     m_SelHuman = m_SelType == SEL_HUMAN ? m_SelId : -1;
     m_SelZombie = m_SelType == SEL_ZOMBIE ? m_SelId : -1;
+    RefreshEditFields();
+    emit selectionChanged();
+}
+
+void SimController::RefreshEditFields() {
+    m_EditFields.clear();
+    if (!m_Loaded || m_SelType < 0) return;
+    for (const EditField& f : m_Engine->GetEditFields(m_SelType, m_SelId))
+        m_EditFields << QVariantMap{ { "key", QString::fromStdString(f.Key) }, { "label", QString::fromStdString(f.Label) },
+                                     { "value", f.Value }, { "min", f.Min }, { "max", f.Max }, { "step", f.Step }, { "kind", f.Kind } };
+}
+
+void SimController::setField(const QString& key, double value) {
+    if (!m_Loaded || m_SelType < 0) return;
+    if (!m_Engine->SetEditField(m_SelType, m_SelId, key.toStdString(), value)) return;
+    // Re-read: attributes and fields reflect the change (or that the entity is gone).
+    if (m_SelType == SEL_HUMAN || m_SelType == SEL_ZOMBIE) RefreshSelection();
+    else if (!m_Selection.isEmpty()) {
+        QVariantMap m = m_Selection[0].toMap();
+        const double x = m["x"].toDouble(), y = m["y"].toDouble(), r = std::max(5.0, m_SelRadius);
+        for (const auto& e : m_Engine->GetSelectionInRect(x - r, y - r, x + r, y + r)) {
+            if (e.Type != m_SelType || e.ID != m_SelId) continue;
+            QVariantList attrs;
+            for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+            m["attributes"] = attrs;
+            m_Selection = { m };
+            break;
+        }
+    }
+    RefreshEditFields();
     emit selectionChanged();
 }
 
 void SimController::clearSelection() {
     m_Selection.clear();
     m_SelType = m_SelId = m_SelHuman = m_SelZombie = -1;
+    m_EditFields.clear();
     emit selectionChanged();
 }
 
@@ -236,6 +267,8 @@ void SimController::RefreshSelection() {
             if (!m["name"].toString().endsWith(" (gone)")) { m["name"] = m["name"].toString() + " (gone)"; m_Selection[0] = m; emit selectionChanged(); }
         }
         m_SelHuman = m_SelZombie = -1;
+        m_EditFields.clear();
+        emit selectionChanged();
         return;
     }
     const int type = m_SelType, id = m_SelId;
@@ -247,7 +280,7 @@ void SimController::RefreshSelection() {
         QVariantMap m = m_Selection.isEmpty() ? QVariantMap() : m_Selection[0].toMap();
         m["x"] = e.X; m["y"] = e.Y; m["attributes"] = attrs; m["name"] = QString::fromStdString(e.Name);
         m_Selection = { m };
-        emit selectionChanged();
+        emit selectionChanged();   // Edit fields aren't refreshed here: it would reset a field being typed in
         return;
     }
 }

@@ -61,6 +61,10 @@ ApplicationWindow {
             MenuItem { text: "Top-down (T)"; onTriggered: map.setCamera(-1, 89.5, -1) }
             MenuItem { text: "Perspective"; onTriggered: map.setCamera(-1, 50, -1) }
             MenuItem { text: "Reset View (Home)"; onTriggered: map.resetCamera() }
+            MenuItem { text: "Street View (V)"; checkable: true; checked: map.streetView; onTriggered: map.streetView = checked }
+            MenuItem { text: "Face North (N)"; onTriggered: map.faceNorth() }
+            MenuItem { text: "Turn Left 15° (Q)"; onTriggered: map.rotateBy(-15) }
+            MenuItem { text: "Turn Right 15° (E)"; onTriggered: map.rotateBy(15) }
             MenuSeparator {}
             MenuItem { text: "Side Panel"; checkable: true; checked: sidePanel.visible; onTriggered: sidePanel.visible = checked }
         }
@@ -116,9 +120,28 @@ ApplicationWindow {
             }
             OverlayItem { id: overlay; anchors.fill: parent; map: map }
 
+            // Orientation: compass rose overhead, heading tape in street view; camera buttons below the rose.
+            Compass {
+                visible: win.sim.loaded && !map.streetView
+                anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12
+                heading: map.headingDeg
+                onClickedNorth: map.faceNorth()
+            }
+            HeadingTape {
+                visible: win.sim.loaded && map.streetView
+                anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.topMargin: 8
+                heading: map.headingDeg; pitch: map.pitchDeg; eyeHeight: map.viewHeight
+            }
+            NavPad {
+                visible: win.sim.loaded
+                map: map
+                anchors.right: parent.right; anchors.rightMargin: 12
+                y: 124
+            }
+
             Rectangle {   // COMBAT IN VIEW banner
                 visible: win.sim.combatInFocus && map.viewWidthMeters <= 3000
-                anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.topMargin: 8
+                anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.topMargin: map.streetView ? 60 : 8
                 width: bannerLabel.implicitWidth + 24; height: bannerLabel.implicitHeight + 10
                 color: "#b40000"; radius: 4
                 Label {

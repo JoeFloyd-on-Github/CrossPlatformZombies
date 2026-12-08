@@ -23,6 +23,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption runOpt("run", "Start running as soon as the world is loaded.");
     QCommandLineOption speedOpt("speed", "Simulated seconds per real second (0 = unlimited).", "x");
     QCommandLineOption targetOpt("target", "Initial camera target in world metres: x,y.", "x,y");
+    QCommandLineOption streetOpt("street", "Start in street view: eye height in metres, optionally ,lookPitch degrees (default 1.7,-3).", "metres[,pitch]", "1.7");
     QCommandLineOption cameraOpt("camera", "Initial camera: yaw,pitch,distance (degrees, degrees, metres).", "yaw,pitch,dist");
     QCommandLineOption shotOpt("screenshot", "Save the window to FILE after the world loads, then quit.", "file");
     QCommandLineOption shotDelayOpt("screenshot-delay", "Milliseconds to wait after loading before the screenshot (default 3000).", "ms", "3000");
@@ -33,7 +34,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
     QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
     QCommandLineOption noSlowMoOpt("no-slowmo", "Don't slow down for combat in view.");
-    cli.addOptions({ targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    cli.addOptions({ streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -63,6 +64,13 @@ int main(int argc, char* argv[]) {
                 QMetaObject::invokeMethod(map, "setCamera", Q_ARG(double, c.value(0, "-1").toDouble()),
                                           Q_ARG(double, c.value(1, "-1").toDouble()), Q_ARG(double, c.value(2, "-1").toDouble()));
         }
+        if (cli.isSet(streetOpt))
+            if (auto* map = window->findChild<MapItem*>("map")) {
+                const QStringList v = cli.value(streetOpt).split(',');
+                map->setStreetView(true);
+                map->zoomBy(v.value(0, "1.7").toDouble() / 1.7);
+                if (v.size() > 1) map->tiltBy(v[1].toDouble() + 3.0);
+            }
         if (cli.isSet(noSlowMoOpt)) controller.setSlowMo(false);
         if (cli.isSet(runOpt)) controller.run();
         // --screenshot FILE: wait for the world (and a few frames of motion), save the window and quit.

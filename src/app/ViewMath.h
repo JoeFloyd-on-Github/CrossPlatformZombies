@@ -13,6 +13,10 @@ struct OrbitCamera {
     float pitchDeg = 50;             // 90 = straight down
     float distance = 2500;           // Metres from target
     float fovDeg = 40;
+    // Street view: eye at (targetX, targetY) eyeHeight above the ground, looking along yawDeg, tilted by lookPitchDeg.
+    bool street = false;
+    float eyeHeight = 1.7f;          // Metres above the ground
+    float lookPitchDeg = 0;          // + up, - down
 };
 
 struct ViewSetup {
@@ -45,9 +49,17 @@ inline ViewSetup ComputeView(const OrbitCamera& cam, QSize size, float targetZ, 
     ViewSetup v;
     v.size = size;
     const float yaw = cam.yawDeg * kDeg, pitch = cam.pitchDeg * kDeg;
-    v.target = QVector3D(cam.targetX, cam.targetY, targetZ);
-    v.eye = v.target + cam.distance * QVector3D(-std::cos(pitch) * std::sin(yaw), -std::cos(pitch) * std::cos(yaw), std::sin(pitch));
-    const float nearZ = std::max(0.5f, cam.distance * 0.02f), farZ = cam.distance * 4.0f + worldRadius * 3.0f;
+    float nearZ, farZ;
+    if (cam.street) {
+        const float lp = cam.lookPitchDeg * kDeg;
+        v.eye = QVector3D(cam.targetX, cam.targetY, targetZ + cam.eyeHeight);
+        v.target = v.eye + 100.0f * QVector3D(std::cos(lp) * std::sin(yaw), std::cos(lp) * std::cos(yaw), std::sin(lp));
+        nearZ = std::max(0.2f, cam.eyeHeight * 0.1f); farZ = worldRadius * 3.0f + cam.eyeHeight * 4.0f;
+    } else {
+        v.target = QVector3D(cam.targetX, cam.targetY, targetZ);
+        v.eye = v.target + cam.distance * QVector3D(-std::cos(pitch) * std::sin(yaw), -std::cos(pitch) * std::cos(yaw), std::sin(pitch));
+        nearZ = std::max(0.5f, cam.distance * 0.02f); farZ = cam.distance * 4.0f + worldRadius * 3.0f;
+    }
     QMatrix4x4 persp;
     persp.perspective(cam.fovDeg, size.width() / float(std::max(1, size.height())), nearZ, farZ);
     v.view.lookAt(v.eye, v.target, QVector3D(0, 0, 1));

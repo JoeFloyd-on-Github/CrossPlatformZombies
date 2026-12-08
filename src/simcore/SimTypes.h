@@ -388,7 +388,8 @@ struct SimParams {
     bool UseBuildingLevels = true;    // OSM levels/height set apartment capacity and building strength
     bool UsePackClimate = true;       // NOAA normals of the station nearest the region drive the weather
     bool UseSightMask = false;        // Line of sight from a precomputed per-cell sight mask (off = trace every sight line)
-    bool UseLight = false;            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
+    bool UseLight = false;
+    bool UseArmedContactRange = false; // Only armed people get the 0.5 s contact step out to gun range (off = everyone)            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
     bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)
 
     SimParams() {
@@ -408,6 +409,12 @@ struct SimParams {
 };
 
 enum SelectableType { SEL_HUMAN, SEL_ZOMBIE, SEL_BUILDING, SEL_ROAD, SEL_RESOURCE };
+// One editable attribute of the selected entity (SimulationEngine::GetEditFields).
+struct EditField {
+    enum { REAL = 0, INT = 1, BOOL = 2 };
+    std::string Key, Label; double Value = 0, Min = 0, Max = 1, Step = 1; int Kind = REAL;
+};
+
 struct SelectedEntity {
     SelectableType Type; int ID; double X, Y; std::string Name;
     std::map<std::string, std::string> Attributes;

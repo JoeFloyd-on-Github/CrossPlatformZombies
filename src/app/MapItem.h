@@ -26,6 +26,10 @@ class MapItem : public QQuickRhiItem {
     Q_PROPERTY(QString backendName READ backendName NOTIFY statsChanged)
     Q_PROPERTY(QString renderStats READ renderStats NOTIFY statsChanged)
     Q_PROPERTY(double viewWidthMeters READ viewWidthMeters NOTIFY cameraChanged)
+    Q_PROPERTY(double headingDeg READ headingDeg NOTIFY cameraChanged)       // Direction the view faces, 0 = north
+    Q_PROPERTY(double pitchDeg READ pitchDeg NOTIFY cameraChanged)           // Overhead: 90 = straight down; street: look up/down
+    Q_PROPERTY(double viewHeight READ viewHeight NOTIFY cameraChanged)       // Camera height above the ground (m)
+    Q_PROPERTY(bool streetView READ streetView WRITE setStreetView NOTIFY cameraChanged)
 public:
     MapItem();
     QQuickRhiItemRenderer* createRenderer() override;
@@ -35,6 +39,16 @@ public:
     QString backendName() const { return m_Backend; }
     QString renderStats() const { return m_RenderStats; }
     double viewWidthMeters() const;
+    double headingDeg() const { return m_Camera.yawDeg; }
+    double pitchDeg() const { return m_Camera.street ? m_Camera.lookPitchDeg : m_Camera.pitchDeg; }
+    double viewHeight() const;
+    bool streetView() const { return m_Camera.street; }
+    void setStreetView(bool on);
+    Q_INVOKABLE void toggleStreetView() { setStreetView(!m_Camera.street); }
+    Q_INVOKABLE void rotateBy(double degrees);       // Turn the view (both modes)
+    Q_INVOKABLE void tiltBy(double degrees);         // Overhead: towards the horizon (-) / straight down (+); street: look up/down
+    Q_INVOKABLE void zoomBy(double factor);          // Overhead: distance x factor; street: eye height x factor
+    Q_INVOKABLE void faceNorth() { m_Camera.yawDeg = 0; CameraMoved(); }
 
     // yaw/pitch in degrees, distance in metres; negative values keep the current setting.
     Q_INVOKABLE void setCamera(double yawDeg, double pitchDeg, double distance);
@@ -66,6 +80,9 @@ protected:
 
 private:
     void CameraMoved();
+    void ClampTarget();
+    void MoveStreet(float forward, float right);   // Street view: walk (metres)
+    OrbitCamera m_SavedOrbit;                       // Overhead camera to return to from street view
 
     SimController* m_Controller = nullptr;
     OrbitCamera m_Camera;

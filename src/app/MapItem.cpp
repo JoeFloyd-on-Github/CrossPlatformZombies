@@ -107,6 +107,7 @@ ViewSetup MapItem::guiView() const {
 }
 
 double MapItem::viewWidthMeters() const {
+    if (m_Camera.street) return 150.0 + m_Camera.eyeHeight * 4.0;   // Roughly the street around the viewer
     return 2.0 * m_Camera.distance * std::tan(m_Camera.fovDeg * 0.5 * kDegToRad) * std::max(1.0, width() / std::max(1.0, height()));
 }
 
@@ -115,8 +116,8 @@ bool MapItem::GroundAt(const QPointF& px, float& x, float& y) const {
     QVector3D o, d;
     v.Ray(px, o, d);
     // March along the ray until it passes below the terrain, then refine by bisection.
-    const float maxT = m_Camera.distance * 8.0f;
-    float step = std::max(2.0f, m_Camera.distance / 200.0f), t0 = 0;
+    const float maxT = m_Camera.street ? 5000.0f : m_Camera.distance * 8.0f;
+    float step = m_Camera.street ? 0.5f : std::max(2.0f, m_Camera.distance / 200.0f), t0 = 0;
     for (float t = step; t < maxT; t0 = t, t += step) {
         const QVector3D p = o + d * t;
         if (p.z() <= TerrainZ(p.x(), p.y())) {
@@ -147,9 +148,66 @@ void MapItem::CameraMoved() {
     update();
 }
 
+double MapItem::viewHeight() const {
+    return m_Camera.street ? m_Camera.eyeHeight : m_Camera.distance * std::sin(m_Camera.pitchDeg * kDegToRad);
+}
+
+void MapItem::ClampTarget() {
+    if (m_Controller && m_Controller->meshes()) {
+        const float r = m_Controller->meshes()->radius;
+        m_Camera.targetX = std::clamp(m_Camera.targetX, -r, r);
+        m_Camera.targetY = std::clamp(m_Camera.targetY, -r, r);
+    }
+}
+
+void MapItem::setStreetView(bool on) {
+    if (on == m_Camera.street) return;
+    if (on) {
+        m_SavedOrbit = m_Camera;
+        m_Camera.street = true;
+        m_Camera.eyeHeight = 1.7f;
+        m_Camera.lookPitchDeg = -3.0f;
+    } else {
+        const float x = m_Camera.targetX, y = m_Camera.targetY, yaw = m_Camera.yawDeg;
+        m_Camera = m_SavedOrbit;
+        m_Camera.street = false;
+        m_Camera.targetX = x; m_Camera.targetY = y; m_Camera.yawDeg = yaw;
+        if (m_Camera.distance > 2000.0f) m_Camera.distance = 600.0f;   // Come back near where we were walking
+    }
+    CameraMoved();
+}
+
+void MapItem::rotateBy(double degrees) {
+    m_Camera.yawDeg = (float)std::fmod(m_Camera.yawDeg + degrees + 360.0, 360.0);
+    CameraMoved();
+}
+
+void MapItem::tiltBy(double degrees) {
+    if (m_Camera.street) m_Camera.lookPitchDeg = std::clamp(m_Camera.lookPitchDeg + (float)degrees, -85.0f, 85.0f);
+    else m_Camera.pitchDeg = std::clamp(m_Camera.pitchDeg + (float)degrees, 2.0f, 89.5f);
+    CameraMoved();
+}
+
+void MapItem::zoomBy(double factor) {
+    if (m_Camera.street) m_Camera.eyeHeight = std::clamp(m_Camera.eyeHeight * (float)factor, 1.7f, 400.0f);
+    else {
+        const float maxDist = m_Controller && m_Controller->meshes() ? m_Controller->meshes()->radius * 4.0f : 100000.0f;
+        m_Camera.distance = std::clamp(m_Camera.distance * (float)factor, 15.0f, maxDist);
+    }
+    CameraMoved();
+}
+
+void MapItem::MoveStreet(float forward, float right) {
+    const float yaw = m_Camera.yawDeg * kDegToRad;
+    m_Camera.targetX += forward * std::sin(yaw) + right * std::cos(yaw);
+    m_Camera.targetY += forward * std::cos(yaw) - right * std::sin(yaw);
+    ClampTarget();
+    CameraMoved();
+}
+
 void MapItem::setCamera(double yaw, double pitch, double distance) {
     if (yaw >= 0) m_Camera.yawDeg = (float)std::fmod(yaw, 360.0);
-    if (pitch >= 0) m_Camera.pitchDeg = std::clamp((float)pitch, 5.0f, 89.5f);
+    if (pitch >= 0) m_Camera.pitchDeg = std::clamp((float)pitch, 2.0f, 89.5f);
     if (distance > 0) m_Camera.distance = (float)distance;
     CameraMoved();
 }
@@ -188,9 +246,13 @@ void MapItem::mouseMoveEvent(QMouseEvent* e) {
     if ((e->position() - m_PressPos).manhattanLength() > 4) m_Dragged = true;
     if (!m_Dragged) { e->accept(); return; }
     const bool rotate = (m_DragButtons & (Qt::RightButton | Qt::MiddleButton)) || (e->modifiers() & Qt::ControlModifier);
-    if (rotate) {
+    if (m_Camera.street) {
+        // Street view: any drag looks around (the view follows the hand, like turning your head).
+        m_Camera.yawDeg = std::fmod(m_Camera.yawDeg - (float)d.x() * 0.2f + 360.0f, 360.0f);
+        m_Camera.lookPitchDeg = std::clamp(m_Camera.lookPitchDeg + (float)d.y() * 0.2f, -85.0f, 85.0f);
+    } else if (rotate) {
         m_Camera.yawDeg = std::fmod(m_Camera.yawDeg - (float)d.x() * 0.3f + 360.0f, 360.0f);
-        m_Camera.pitchDeg = std::clamp(m_Camera.pitchDeg + (float)d.y() * 0.25f, 5.0f, 89.5f);
+        m_Camera.pitchDeg = std::clamp(m_Camera.pitchDeg + (float)d.y() * 0.25f, 2.0f, 89.5f);
     } else {
         // Pan: drag the ground under the cursor.
         const float mpp = 2.0f * m_Camera.distance * std::tan(m_Camera.fovDeg * 0.5f * kDegToRad) / std::max(1.0, height());
@@ -200,11 +262,7 @@ void MapItem::mouseMoveEvent(QMouseEvent* e) {
         const float fwdScale = 1.0f / std::max(0.3f, std::sin(m_Camera.pitchDeg * kDegToRad));
         m_Camera.targetX += (-(float)d.x() * rx + (float)d.y() * fx * fwdScale) * mpp;
         m_Camera.targetY += (-(float)d.x() * ry + (float)d.y() * fy * fwdScale) * mpp;
-        if (m_Controller && m_Controller->meshes()) {
-            const float r = m_Controller->meshes()->radius;
-            m_Camera.targetX = std::clamp(m_Camera.targetX, -r, r);
-            m_Camera.targetY = std::clamp(m_Camera.targetY, -r, r);
-        }
+        ClampTarget();
     }
     CameraMoved();
     e->accept();
@@ -227,9 +285,7 @@ void MapItem::mouseReleaseEvent(QMouseEvent* e) {
 }
 
 void MapItem::wheelEvent(QWheelEvent* e) {
-    const float maxDist = m_Controller && m_Controller->meshes() ? m_Controller->meshes()->radius * 4.0f : 100000.0f;
-    m_Camera.distance = std::clamp(m_Camera.distance * std::pow(0.9985f, (float)e->angleDelta().y()), 15.0f, maxDist);
-    CameraMoved();
+    zoomBy(std::pow(0.9985, (double)e->angleDelta().y()));   // Overhead: zoom; street: raise / lower the eye
     e->accept();
 }
 
@@ -243,7 +299,43 @@ void MapItem::keyPressEvent(QKeyEvent* e) {
     case Qt::Key_BracketLeft: m_Controller->stepSizeDown(); break;
     case Qt::Key_BracketRight: m_Controller->stepSizeUp(); break;
     case Qt::Key_Home: resetCamera(); break;
-    case Qt::Key_T: setCamera(-1, m_Camera.pitchDeg > 80 ? 50 : 89.5, -1); break;
+    case Qt::Key_T: if (!m_Camera.street) setCamera(-1, m_Camera.pitchDeg > 80 ? 50 : 89.5, -1); break;
+    case Qt::Key_V: toggleStreetView(); break;
+    case Qt::Key_N: faceNorth(); break;
+    case Qt::Key_Q: rotateBy(-15); break;
+    case Qt::Key_E: rotateBy(15); break;
+    case Qt::Key_PageUp: zoomBy(1.0 / 1.25); break;    // Closer / lower
+    case Qt::Key_PageDown: zoomBy(1.25); break;        // Further / higher
+    case Qt::Key_Plus: case Qt::Key_Equal: zoomBy(1.0 / 1.25); break;
+    case Qt::Key_Minus: zoomBy(1.25); break;
+    case Qt::Key_Up: case Qt::Key_Down: case Qt::Key_Left: case Qt::Key_Right: {
+        const bool shift = e->modifiers() & Qt::ShiftModifier;
+        const int k = e->key();
+        if (m_Camera.street) {
+            // Walk forward / back (2 m a press, 10 m with Shift; held keys repeat) and turn.
+            const float stepM = shift ? 10.0f : 2.0f, turn = shift ? 15.0f : 5.0f;
+            if (k == Qt::Key_Up) MoveStreet(stepM, 0);
+            else if (k == Qt::Key_Down) MoveStreet(-stepM, 0);
+            else rotateBy(k == Qt::Key_Left ? -turn : turn);
+        } else if (shift) {
+            // Shift: rotate (left / right) and tilt (up / down).
+            if (k == Qt::Key_Left) rotateBy(-5);
+            else if (k == Qt::Key_Right) rotateBy(5);
+            else tiltBy(k == Qt::Key_Up ? -3 : 3);
+        } else {
+            // Pan a tenth of the view, in screen directions.
+            const float stepM = float(viewWidthMeters() * 0.1);
+            const float yaw = m_Camera.yawDeg * kDegToRad;
+            float f = 0, r = 0;
+            if (k == Qt::Key_Up) f = stepM; else if (k == Qt::Key_Down) f = -stepM;
+            else if (k == Qt::Key_Left) r = -stepM; else r = stepM;
+            m_Camera.targetX += f * std::sin(yaw) + r * std::cos(yaw);
+            m_Camera.targetY += f * std::cos(yaw) - r * std::sin(yaw);
+            ClampTarget();
+            CameraMoved();
+        }
+        break;
+    }
     default: QQuickRhiItem::keyPressEvent(e); return;
     }
     e->accept();

@@ -84,6 +84,50 @@ Pane {
                                     Label { text: modelData.value; Layout.fillWidth: true; wrapMode: Text.Wrap }
                                 }
                             }
+                            // ---- Editing: quick actions, then every editable field
+                            Label { visible: panel.sim.editFields.length > 0; text: "Edit (values as of selection or last change)"; font.bold: true; topPadding: 10; color: palette.highlight }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                visible: panel.sim.editFields.length > 0
+                                property string kind: modelData.kind
+                                Button { visible: parent.kind === "Human"; text: "Heal"; onClicked: { panel.sim.setField("health", 100); panel.sim.setField("energy", 1) } }
+                                Button { visible: parent.kind === "Human"; text: "Supply"; onClicked: { panel.sim.setField("food", 7); panel.sim.setField("water", 7) } }
+                                Button { visible: parent.kind === "Human"; text: "Arm"; onClicked: { panel.sim.setField("guns", 1); panel.sim.setField("ammo", 50) } }
+                                Button { visible: parent.kind === "Human"; text: "Infect"; onClicked: panel.sim.setField("infected", 1) }
+                                Button { visible: parent.kind === "Human"; text: "Kill"; onClicked: panel.sim.setField("health", 0) }
+                                Button { visible: parent.kind === "Zombie"; text: "Destroy"; onClicked: panel.sim.setField("health", 0) }
+                                Button { visible: parent.kind === "Building"; text: "Repair"; onClicked: panel.sim.setField("destroyed", 0) }
+                                Button { visible: parent.kind === "Building"; text: "Destroy"; onClicked: panel.sim.setField("destroyed", 1) }
+                                Button { visible: parent.kind === "Building"; text: "Empty stores"
+                                         onClicked: { for (const k of ["food", "water", "guns", "ammo"]) panel.sim.setField(k, 0) } }
+                            }
+                            Repeater {
+                                model: panel.sim.editFields
+                                RowLayout {
+                                    id: editRow
+                                    Layout.fillWidth: true
+                                    required property var modelData
+                                    readonly property bool isBool: modelData.kind === 2
+                                    readonly property int decimals: modelData.kind === 1 ? 0 : (modelData.max <= 1 ? 2 : 1)
+                                    function commit(v) { panel.sim.setField(modelData.key, Math.max(modelData.min, Math.min(modelData.max, v))) }
+                                    Label { text: editRow.modelData.label; Layout.preferredWidth: 130; opacity: 0.8 }
+                                    Switch { visible: editRow.isBool; checked: editRow.modelData.value >= 0.5
+                                             onToggled: editRow.commit(checked ? 1 : 0) }
+                                    Button { visible: !editRow.isBool; text: "\u2212"; flat: true; implicitWidth: 28
+                                             onClicked: editRow.commit(editRow.modelData.value - editRow.modelData.step) }
+                                    TextField {
+                                        visible: !editRow.isBool
+                                        Layout.preferredWidth: 80
+                                        text: Number(editRow.modelData.value).toFixed(editRow.decimals)
+                                        validator: DoubleValidator { bottom: editRow.modelData.min; top: editRow.modelData.max }
+                                        onEditingFinished: editRow.commit(parseFloat(text))
+                                    }
+                                    Button { visible: !editRow.isBool; text: "+"; flat: true; implicitWidth: 28
+                                             onClicked: editRow.commit(editRow.modelData.value + editRow.modelData.step) }
+                                    Item { Layout.fillWidth: true }
+                                }
+                            }
                         }
                     }
                 }

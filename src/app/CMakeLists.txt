@@ -16,7 +16,7 @@ qt_add_executable(CrossPlatformZombies
 qt_add_qml_module(CrossPlatformZombies
   URI Zombies
   VERSION 1.0
-  QML_FILES qml/Main.qml qml/SidePanel.qml qml/NewWorldDialog.qml
+  QML_FILES qml/Main.qml qml/SidePanel.qml qml/NewWorldDialog.qml qml/Compass.qml qml/HeadingTape.qml qml/NavPad.qml
 )
 
 qt_add_shaders(CrossPlatformZombies "shaders"

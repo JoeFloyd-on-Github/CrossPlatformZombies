@@ -230,7 +230,22 @@ Moved to M5: NOAA climate normals; using Census, NLCD and POIs in the simulation
 - Culling: all meshes in 1 km chunks; frustum culling plus a screen-size cut (buildings/roads under ~1.5 px are
   skipped). Fairfax 8 km: 4.07 M triangles total, 0.34–0.65 M drawn per frame.
 - Camera: orbit/pan/zoom (left-drag pan, right-drag or Ctrl-drag rotate, wheel zoom, T top-down, Home reset).
-- App: `--pack`, `--humans`, `--run`, `--speed`, `--camera yaw,pitch,dist`, `--msaa`, `--screenshot`.
+  Added 2026-12-07:
+  - **Overhead:** arrows pan; Shift+←/→ turn and Shift+↑/↓ tilt (down to 2° above the horizon); Q/E turn 15°;
+    PgUp/PgDn or +/− zoom; N faces north. The compass rose (top right) shows map north; click it to face north.
+  - **Street view (V):** stand at the view centre at eye height (1.7 m). ↑/↓ walk 2 m (Shift: 10 m), ←/→ turn
+    5° (Shift: 15°). Dragging looks around, and the wheel or PgUp/PgDn raise or lower the eye (1.7–400 m). A heading
+    strip shows heading, look pitch and eye height. Labels and markers are drawn only for what the viewer could
+    see: the simulation's sight line near eye level, a 1.5 km limit from higher up.
+  - **On-map buttons** (below the compass): turn, tilt, zoom / eye height, street view on/off.
+  - **Editing:** the Selection tab edits the selected entity:
+    - a person's health, energy, food, water, guns, ammunition, loyalty, age and infection;
+    - a zombie's health and decay;
+    - a building's structure, food, water, gun and ammunition stores, locked and destroyed.
+
+    Quick actions: Heal / Supply / Arm / Infect / Kill, Destroy (zombie), and Repair / Destroy / Empty stores
+    (building). Setting health to 0 kills a person outright (they don't turn) or puts a zombie down.
+- App: `--pack`, `--humans`, `--run`, `--speed`, `--camera yaw,pitch,dist`, `--street eye[,pitch]`, `--msaa`, `--screenshot`.
 - Fixed an inherited engine bug: Sim Speed read 0 whenever steps were paced more than 0.5 s apart (the MFC
   defaults: 1-minute steps at 60x).
 - Not measured: real-GPU frame rates. This VM renders on llvmpipe (CPU): 4–9 fps at 0.3–0.65 M triangles.

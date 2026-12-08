@@ -38,6 +38,7 @@ class SimController : public QObject {
     Q_PROPERTY(QVariantList encounters READ encounters NOTIFY combatDataChanged)
     Q_PROPERTY(QVariantList attackLog READ attackLog NOTIFY combatDataChanged)
     Q_PROPERTY(QVariantList selection READ selection NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantList editFields READ editFields NOTIFY selectionChanged)
     Q_PROPERTY(int selectedHumanId READ selectedHumanId NOTIFY selectionChanged)
     Q_PROPERTY(int selectedZombieId READ selectedZombieId NOTIFY selectionChanged)
 public:
@@ -72,6 +73,8 @@ public:
     // Map interactions (world metres).
     Q_INVOKABLE void selectAt(double x, double y, double radius);
     Q_INVOKABLE void clearSelection();
+    // Writes one attribute of the selected person / zombie / building (keys from editFields).
+    Q_INVOKABLE void setField(const QString& key, double value);
     Q_INVOKABLE void placeHuman(double x, double y);
     Q_INVOKABLE void placeZombie(double x, double y);
     Q_INVOKABLE void removeNearest(double x, double y, double radius, bool human);
@@ -96,6 +99,7 @@ public:
     QVariantList encounters() const { return m_Encounters; }
     QVariantList attackLog() const { return m_AttackLog; }
     QVariantList selection() const { return m_Selection; }
+    QVariantList editFields() const { return m_EditFields; }
     int selectedHumanId() const { return m_SelHuman; }
     int selectedZombieId() const { return m_SelZombie; }
 
@@ -131,5 +135,7 @@ private:
     QVariantList m_StatGroups, m_Encounters, m_AttackLog, m_Selection;
     unsigned long long m_CombatVersion = 0;
     int m_SelHuman = -1, m_SelZombie = -1, m_SelType = -1, m_SelId = -1;
+    QVariantList m_EditFields;
+    void RefreshEditFields();
     double m_SelRadius = 5;
 };

@@ -95,6 +95,7 @@ void OverlayItem::DrawRoadNames(QPainter* p, const ViewSetup& view) {
                 const render::RoadLabel& l = world->roadLabels[idx];
                 if (!l.major && !minor) continue;
                 QPointF s;
+                if (!StreetVisible(l.x, l.y)) continue;
                 if (!view.Project(QVector3D(l.x, l.y, world->height.At(l.x, l.y) + 0.5f), s) || !screen.contains(s)) continue;
                 cands.push_back({ &l, s, std::hypot(l.x - cam.targetX, l.y - cam.targetY) });
             }
@@ -146,6 +147,18 @@ void OverlayItem::DrawRoadNames(QPainter* p, const ViewSetup& view) {
     }
 }
 
+// Street view: overlay marks only for what the viewer could actually see. Near eye level, use the simulation's own
+// sight line (buildings and terrain block it); from higher up, just a distance limit.
+bool OverlayItem::StreetVisible(float x, float y) const {
+    const OrbitCamera& cam = m_Map->camera();
+    if (!cam.street) return true;
+    const float d = std::hypot(x - cam.targetX, y - cam.targetY);
+    if (cam.eyeHeight > 6.0f) return d <= 1500.0f;
+    if (d > 300.0f) return false;
+    SimulationEngine* eng = m_Map->controller() ? m_Map->controller()->engine() : nullptr;
+    return !eng || eng->SightCheck(cam.targetX, cam.targetY, x, y, false) >= 0.0;
+}
+
 void OverlayItem::paint(QPainter* p) {
     m_DrewSomething = false;
     if (!m_Map || !m_Map->controller() || !m_Map->controller()->loaded()) return;
@@ -157,7 +170,7 @@ void OverlayItem::paint(QPainter* p) {
     SimController* ctl = m_Map->controller();
     const QRectF cull = boundingRect().adjusted(-40, -40, 40, 40);
     auto toScreen = [&](float x, float y, QPointF& out, float lift = 1.5f) {
-        return view.Project(QVector3D(x, y, m_Map->TerrainZ(x, y) + lift), out);
+        return StreetVisible(x, y) && view.Project(QVector3D(x, y, m_Map->TerrainZ(x, y) + lift), out);
     };
     const bool zoomedIn = m_Map->viewWidthMeters() <= COMBAT_FOCUS_MAX_VIEW_METERS;
 

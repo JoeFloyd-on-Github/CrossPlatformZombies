@@ -94,6 +94,9 @@ public:
 
     // NEW: Unified Selection
     std::vector<SelectedEntity> GetSelectionInRect(double minX, double minY, double maxX, double maxY);
+    // Editable attributes of a selected person / zombie / building, and writing one back (SimulationEngine_Edit.cpp).
+    std::vector<EditField> GetEditFields(int selType, int id);
+    bool SetEditField(int selType, int id, const std::string& key, double value);
 
     // RESTORED: Legacy method for MainFrm (Stats Pane)
     // maxResults caps the combined number of entities copied out (copying a Human is expensive: it owns a History deque).
