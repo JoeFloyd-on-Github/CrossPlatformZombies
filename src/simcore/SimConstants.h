@@ -260,6 +260,8 @@ const double AWARE_STEP_SECONDS = 5.0;            // Step for entities that coul
 const double SYNC_INTERVAL_SECONDS = 10.0;        // Step levels are re-assigned at least this often (shorter = smaller safety margin, fewer fine entities)
 const double ADAPTIVE_SPEED_MARGIN = 1.1;         // Safety factor on the human + zombie top speeds
 const double ADAPTIVE_FIELD_CELL_METERS = 100.0;
+const int HUMAN_UPDATE_CHUNK = 32;                 // Humans per work item in the parallel update (~10 us each near zombies)
+const int ZOMBIE_UPDATE_CHUNK = 4;                 // Zombies per work item (~60 us each with line of sight)
 const int PARALLEL_MIN_ITEMS_PER_SLICE = 256;      // Smaller batches run on fewer threads (waking the pool costs ~10 us/thread)  // Distance-field cell for the whole-step near/far test
 
 // --- GROUP LEADERS ---
@@ -393,6 +395,7 @@ const double SEPARATION_HUMAN_METERS = 0.6;        // Centre-to-centre minimum, 
 const double SEPARATION_ZOMBIE_METERS = 0.7;       // zombie-zombie
 const double SEPARATION_MIXED_METERS = 0.65;       // person-zombie (bites reach 1 m, so contact still bites)
 const double SEPARATION_MAX_PUSH_METERS = 0.5;     // Largest correction per tick
+const double HUMAN_NEAR_CELL_METERS = 32.0;          // Cell of the fine human grid for short social queries (20-80 m)
 const double SEPARATION_CELL_METERS = 8.0;           // Grid cell for overlap checks (the grid is dense over the occupied area, so not too small)
 const int SEPARATION_MAX_NEIGHBOURS = 16;
 const double SEPARATION_INTERVAL_SECONDS = 2.0;    // Overlaps are resolved at most this often (sim time; fine ticks are 0.5 s)

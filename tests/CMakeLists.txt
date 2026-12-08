@@ -18,3 +18,8 @@ target_link_libraries(sight_test PRIVATE simcore gisdata)
 if(CPZ_TEST_PACK)
   add_test(NAME sight COMMAND sight_test ${CPZ_TEST_PACK})
 endif()
+
+# Spatial grids against brute force (no data needed).
+add_executable(grid_test grid_test.cpp)
+target_link_libraries(grid_test PRIVATE simcore)
+add_test(NAME grids COMMAND grid_test)

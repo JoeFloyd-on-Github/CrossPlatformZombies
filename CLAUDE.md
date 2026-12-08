@@ -58,6 +58,11 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
   `--no-access` turns off building access (anyone standing in a building counts as sheltered, as in MFC);
   `--no-crowd` turns off crowd dynamics.
 
+## Efficiency (docs/ARCHITECTURE.md §12)
+- `zsim --profile` prints per-step checks (queries, cells, candidates per query site), phase timers and update-section CPU; `CPZ_OVERLAPS=1` adds overlapping-body samples.
+- Human grids are persistent `SimOccupancyGrid`s (300 m detection, 32 m social, 8 m outdoor bodies) synced after each phase with the movers (`SyncHumanGrids`); anything that moves humans outside the human phase / separation must sync them, and anything that replaces the population must set `m_HumanGridsDirty`.
+- Size a grid's cells to the query radius it serves; prefer family/group lists over spatial queries when only kin can match.
+
 ## Region data in the sim
 `SimulationEngine_Data.cpp`: census homes, LODES jobs, POI supplies, building levels, NOAA climate. Each has a `SimParams::Use*`
 flag; `--legacy` turns them all off. Balance comparisons should report both.

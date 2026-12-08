@@ -124,6 +124,7 @@ int SimulationEngine::FindShelter(const Human& h, double maxMeters, const int* s
 }
 
 double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double, int>* inRange, int nInRange, double sprint, double dtSeconds) {
+    SimProfile::Section_ prof(SimProfile::S_H_SHELTER);
     (void)self;
     int seen[8]; int nSeen = 0;
     for (int q = 0; q < nInRange && nSeen < 8; ++q) seen[nSeen++] = inRange[q].second;

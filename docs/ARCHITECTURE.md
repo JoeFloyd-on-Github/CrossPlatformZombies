@@ -513,3 +513,89 @@ within the first hour, so these runs can't show spreading; the release test abov
 ### 11.7 Versions
 Save format V8 (V7: homes, per-person home and outing data; V8: building access and who is indoors); world cache v4
 (OSM address, PATH roads).
+
+## 12. Algorithm efficiency: fewer checks per step (2026-12-08)
+
+Goal: minimise the neighbour checks made each step, and touch an entity only when something about it changed.
+Measured with `zsim --profile` (new). It prints, per sim step:
+- the ticks run and the entities updated;
+- the time per phase;
+- for every neighbour-query site, the queries made, the grid cells scanned and the candidates handed back (the "checks");
+- the CPU time of each section of the human and zombie updates.
+
+Set `CPZ_OVERLAPS=1` and zsim also reports the mean number of overlapping bodies outdoors, sampled every 6 steps.
+
+### 12.1 Where the time went
+Test case: 8 km Fairfax pack, 60,000 people, 300 zombies, 60 s steps, starting at 10:00. Before the changes a step
+took 8.7 s, made 376 M neighbour checks and ran 139 adaptive ticks with 1.3 M entity updates.
+
+The problems behind that:
+- **Grid cells sized for the wrong query.** The human grid had 300 m cells (zombie detection range). The 50 m
+  "protect" query scanned whole 300 m cells: 47 M of 67 M checks in the 3 km test, 217 candidates per query. The
+  combat scan flagged any human whose 250 m cell held a zombie, without a distance test, so about 260 k humans per
+  step went through the serial resolve loop.
+- **Quadratic crowds.** Children waiting at a school stand at one point. Each one looked at every other for a parent
+  (`reunite`, 2,000 candidates per query, 158 M checks per step).
+- **Rebuilding everything, every tick.** About 900 grid rebuilds per step, 21 M items. Each 0.5 s fine tick rebuilt the
+  grids from roughly 30 k visible people when only about 7 k of them move. The dense counting-sort grid also allocates
+  its whole bounding box: with 8 m separation cells over the map that is 0.5–25 M cells per build.
+- **Separation checked everyone in view, about 49 times a step.** One clock was shared by all tick levels.
+- **Poor parallelism.** About 100 zombies fell under the 256-items-per-slice minimum, so the zombie update (60–110 µs
+  each, with line of sight) ran on one thread. Fixed contiguous slices left most threads idle because the busy
+  humans are bunched together.
+
+### 12.2 What changed
+| Change | Kind | Effect |
+|---|---|---|
+| `SimOccupancyGrid` (new): persistent per-cell linked lists; an entity is touched only when it changes cell, appears or leaves; a sync after each phase costs O(movers) | occupancy tracking | Replaces the per-tick rebuilds of the human grids |
+| Several grids per interaction, each sized to its query: humans in 300 m cells (zombie detection), 32 m cells (social queries), 8 m outdoor cells (bodies); zombies in 250 m, 15 m and 8 m cells | multi-resolution | Candidates per query close to the true neighbour count |
+| `SimSpatialGrid` sparse mode: if the bounding box has more than 16 cells per item, sort by cell and hash the occupied cells (stable, so iteration order is unchanged) | grid layout | Small cells over large maps cost O(n log n), not O(area) |
+| Protect and reunite walk the family and group member lists (`ForEachKin`). They are the only people those checks can pick, so the result is the same set | relationship lists instead of space | 186 M + 158 M checks → 1.2 M |
+| Body separation checks only bodies that moved this tick, against everyone outdoors; one clock per tick level. A mover against a body not in the pass takes the whole push | movers only | 885 → 160 ms |
+| Briefs refreshed once a step for everyone, then after each tick for the humans it updated | incremental | 189 → 97 ms |
+| Combat scan keeps a human only if a zombie is within gun range now or within bite range at the closest point of the tick (exact: nobody else can do anything in the serial pass) | cheap filter before costly work | Serial pass sees ~1 % of the humans |
+| People sheltering indoors with no zombie within `SHELTER_ALERT_METERS` skip their sight lines (their sightings were discarded anyway); zombies skip the ray for candidates beyond the sight limit (sight distance ≥ straight distance) | skip work whose result is known | — |
+| Update slices handed out dynamically in chunks (`HUMAN_UPDATE_CHUNK` 32, `ZOMBIE_UPDATE_CHUNK` 4) | scheduling | Zombie update 700 → 120 ms; all 20 threads busy |
+
+Why the persistent grids can hold everyone and not just the tick's visible set: the adaptive levels guarantee that
+anyone left out of a tick is beyond the other kind's detection range. Callers make exact distance tests, so they get
+the same answers. Callers also skip inactive entries; the dead stay in their cell until they next sync.
+
+### 12.3 Results
+8 km pack, 60 k people, 300 zombies, one run of 9 steps per row (VM, 20 threads):
+
+| | before | after |
+|---|---|---|
+| ms per step | 8,756 | ~2,300 |
+| neighbour checks (candidates) per step | 376 M | 31 M |
+| grid builds per step / items staged | 902 / 21 M | 436 / 0.15 M (zombie grids only) |
+| human grid upkeep | 915 ms | ~260 ms |
+| body separation | 821 ms | ~160 ms |
+| human update (wall) | 1,688 ms | ~730 ms |
+| zombie update (wall) | 315 ms | ~300 ms (more zombies' worth of detection per thread) |
+
+The 3 km balance cases (`data/runs/eff/`) ran both engines side by side, sharing the CPU, two runs each:
+
+| case | engine | humans left | infected | indoors at 14:00 | mean step ms |
+|---|---|---|---|---|---|
+| 10 k people, 10 zombies, 1 day | before | 10,000 / 10,000 | 0 / 0 | 9,064 / 8,663 | 224 / 453 |
+| | after | 9,981 / 10,000 | 19 / 0 | 8,409 / 8,900 | 253 / 144 |
+| 10 k people, 100 zombies, 6 h | before | 9,994 / 9,996 | 6 / 4 | 6,080 / 5,310 | 1,962 / 1,936 |
+| | after | 9,990 / 9,997 | 10 / 3 | 5,017 / 5,137 | 850 / 860 |
+
+Outcomes stay within run-to-run variation. With 10 zombies one run in four sets off a small outbreak, as before.
+Overlapping bodies outdoors (`CPZ_OVERLAPS`, 10 k people, 100 zombies, 2.4 h, two runs each): before ~25 pairs on
+average, after ~33. Out of several thousand people outdoors that is comparable; a few more pairs survive because
+bodies that stand still are now only pushed by movers.
+
+### 12.4 What is left, by size
+- **The number of entity updates.** It is now the cost: 23 updates per person per sim minute. About 60 % are fine
+  (0.5 s) updates, because by default everyone within gun range plus 60 m of a zombie (~121 m) counts as being in
+  contact. `--armed-contact` (`UseArmedContactRange`) keeps that range for armed people only; unarmed people only
+  need bite range, which the swept bite test already covers. In the 3 km outbreak it cut updates per step from
+  341 k to 218 k. It changes results, so it stays off by default.
+- Zombie detection scans 300 m cells for a 300 m radius (~400 candidates). The 32 m human grid would cut that by about 3×.
+- Level classification (~240 ms) queries every near entity every 10 s sync interval. A finer distance field could
+  replace most of those queries.
+- Grouping waiting classmates is still quadratic per school when school lets out (a short burst). A per-school list
+  would make it linear.

@@ -2,6 +2,26 @@
 #include <algorithm>
 #include <iostream>
 
+// Family members and fellow members of h's groups (those whose strongest group is that group). These are the only people the
+// protect and reunite checks can pick, so walking these short lists replaces a spatial query that, at a
+// school or in a crowded home, returned hundreds or thousands of strangers.
+template <class Fn>
+void SimulationEngine::ForEachKin(const Human& h, int self, Fn&& fn) const {
+    auto visit = [&](int j) {
+        if (j == self || !BriefIsCurrent(j)) return;
+        const HumanBrief& o = m_Brief[j];
+        if (o.Flags & HB_ACTIVE) fn(j, o);
+    };
+    if (h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size())
+        for (int j : m_Families[h.FamilyID].Members) visit(j);
+    for (int g = 0; g < h.NumGroups; ++g) {
+        const int gid = h.Groups[g].GroupID;
+        if (h.Groups[g].Allegiance <= 0.0 || gid < 0 || gid >= (int)m_Groups.size()) continue;
+        for (int j : m_Groups[gid].Members)
+            if (BriefIsCurrent(j) && m_Brief[j].TopGroup == gid && (m_Brief[j].FamilyID != h.FamilyID || h.FamilyID < 0)) visit(j);
+    }
+}
+
 // --- SPAWNING & INTERACTION IMPLEMENTATIONS ---
 
 void SimulationEngine::SpawnHumanAt(double x, double y) {
@@ -67,6 +87,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         const int i = m_pHumanList ? (*m_pHumanList)[k] : k;
         Human& h = Humans[i];
         if (!h.IsActive || h.IsInfected) continue;
+        SimProfile::Section_ secStart(SimProfile::S_H_START);
 
         // --- CONSUMPTION & SURVIVAL ---
         // Food
@@ -162,6 +183,8 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         }
 
         // --- AI: NOTICE ZOMBIES, THEN FLEE (unarmed) OR HOLD AND FIGHT (armed) ---
+        secStart.Stop();
+        SimProfile::Section_ secSee(SimProfile::S_H_SEE);
         // Zombies inside detection range. m_ZombieGrid was built before this phase and zombies don't
         // move during it, so parallel slices can read it safely.
         double awayX = 0.0, awayY = 0.0;
@@ -181,12 +204,18 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 for (int q = 1; q < 32; ++q) if (inRange[q].first > inRange[far].first) far = q;
                 if (d < inRange[far].first) inRange[far] = { d, zi };
             }
-        });
+        }, SimProfile::Q_HUMAN_SEE_Z);
         std::sort(inRange, inRange + nInRange);
         int seenIdx[SIGHT_CHECKS_PER_HUMAN];
         int nSeenIdx = 0;
-        const int myBuildingNow = los ? IntactBuildingAt(h.X, h.Y) : -1;
-        for (int q = 0; q < nInRange; ++q) {
+        // People sheltering in a standing building only react to a zombie at the door, and stay inside.
+        const bool insideIntact = IsInside(h);   // Went in through a door (building access) and still inside
+        const bool sheltered = insideIntact && (h.State == STATE_HOME_STAY || h.State == STATE_COMBAT ||
+                                                h.Goal == GOAL_AT_HOME || h.Goal == GOAL_WAIT);
+        // Sheltered and nothing at the door: whatever they could see is ignored below, so skip the sight lines.
+        const int nLook = (sheltered && (nInRange == 0 || inRange[0].first > SHELTER_ALERT_METERS)) ? 0 : nInRange;
+        const int myBuildingNow = los && nLook > 0 ? IntactBuildingAt(h.X, h.Y) : -1;
+        for (int q = 0; q < nLook; ++q) {
             const Zombie& z = Zombies[inRange[q].second];
             const double d = inRange[q].first;
             if (los) {
@@ -204,10 +233,6 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             }
         }
 
-        // People sheltering in a standing building only react to a zombie at the door, and stay inside.
-        const bool insideIntact = IsInside(h);   // Went in through a door (building access) and still inside
-        const bool sheltered = insideIntact && (h.State == STATE_HOME_STAY || h.State == STATE_COMBAT ||
-                                                h.Goal == GOAL_AT_HOME || h.Goal == GOAL_WAIT);
         if (sheltered && nearestSeen > SHELTER_ALERT_METERS) { seen = 0; awayX = awayY = 0.0; nearestSeen = 1e300; }
 
         // Humans aren't always watching: an unalerted human notices zombies in range at a per-second rate,
@@ -240,6 +265,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         else if (h.RefugeTimer > 0.0) h.RefugeTimer = (std::max)(0.0, h.RefugeTimer - dtSeconds);
         h.IsPanicked = h.RefugeTimer > 0.0;
 
+        secSee.Stop();
         // --- FATIGUE ---
         // Energy is spent per metre moved, scaled by terrain effort (road 1x ... water max) and by running.
         // Calm humans stop to rest when low and get going again once mostly recovered.
@@ -259,12 +285,11 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         int protectee = -1;
         double protecteeDist = 1e300;
         float protecteeSpeed = 1.0f;
+        SimProfile::Section_ secProtect(SimProfile::S_H_PROTECT);
         if (h.IsPanicked || noticed) {
             bool abandoned = false;
-            m_HumanGrid.ForEachNear(h.X, h.Y, PROTECT_RADIUS_METERS, [&](int j) {
-                if (j == i) return;
-                const HumanBrief& o = m_Brief[j];
-                if (!(o.Flags & HB_ACTIVE)) return;
+            ForEachKin(h, i, [&](int j, const HumanBrief& o) {
+                if (SimProfile::On()) SimProfile::CountQuery(SimProfile::Q_HUMAN_PROTECT, 0, 1);
                 const double d = std::hypot(o.X - h.X, o.Y - h.Y);
                 if (d > PROTECT_RADIUS_METERS) return;
                 const bool needsMe = (o.Flags & HB_VULNERABLE) || (h.Sex == GENDER_MALE && (o.Flags & HB_FEMALE)) ||
@@ -276,11 +301,12 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                     if (myAllegiance <= 0.0) return;                                  // Stranger
                     if (myAllegiance < PROTECT_MIN_ALLEGIANCE) { abandoned = true; return; }
                 }
-                if (d < protecteeDist) { protecteeDist = d; protectee = j; protecteeSpeed = o.SpeedFactor; }
+                if (d < protecteeDist || (d == protecteeDist && j < protectee)) { protecteeDist = d; protectee = j; protecteeSpeed = o.SpeedFactor; }
             });
             if (abandoned && protectee < 0) ++m_AbandonsThisStep;
         }
 
+        secProtect.Stop();
         const double gunRange = m_Params.Config.GunKillRange;
         const bool fight = noticed && armed &&
             (nearestSeen <= gunRange || (protectee >= 0 && nearestSeen <= gunRange * 2.0));
@@ -367,6 +393,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
 // Calm behaviour, driven by the human's goal. Reads other humans only through m_Brief (start of step).
 // Returns effort-weighted metres moved. `fullSpeed` is this step's flat-out distance (terrain/age/injury).
 double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double dtSeconds, std::mt19937& rng) {
+    SimProfile::Section_ prof(SimProfile::S_H_GOAL);
     const double walk = fullSpeed * GOAL_WALK_FRACTION;
     auto setGoal = [&h](int goal, int who) {
         if (h.Goal != goal || h.GoalHumanID != who) { h.GoalBestDist = 1e18; h.GoalStuckSeconds = 0.0; h.CrossCountrySeconds = 0.0; }
@@ -406,11 +433,13 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     case GOAL_WAIT: {
         // A young child waiting to be collected: follow the family member who reaches them.
         int rescuer = -1;
-        m_HumanGrid.ForEachNear(h.X, h.Y, REUNITE_METERS, [&](int j) {
+        if (h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size()) for (int j : m_Families[h.FamilyID].Members) {
+            if (!BriefIsCurrent(j)) continue;
+            if (SimProfile::On()) SimProfile::CountQuery(SimProfile::Q_HUMAN_REUNITE, 0, 1);
             const HumanBrief& o = m_Brief[j];
             if (j != self && (o.Flags & HB_ACTIVE) && o.FamilyID == h.FamilyID && o.Goal == GOAL_FIND_FAMILY && o.GoalHumanID == self &&
                 std::hypot(o.X - h.X, o.Y - h.Y) <= REUNITE_METERS) rescuer = j;
-        });
+        }
         if (rescuer >= 0) { setGoal(GOAL_FOLLOW, rescuer); return 0.0; }
         if (h.OutingKind == OUTING_SCHOOL && h.OutingBuilding >= 0) {
             // At school: wait for a parent until school lets out, then walk home with classmates going the same
@@ -422,7 +451,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             const double myDist = std::hypot(h.HomeX - school.CenterX, h.HomeY - school.CenterY);
             const double maxDiff = CLASSMATE_BEARING_DEGREES * PI / 180.0;
             int leader = self; double leaderDist = myDist;
-            m_HumanGrid.ForEachNear(h.X, h.Y, CLASSMATE_GATHER_METERS, [&](int j) {
+            m_HumanNearGrid.ForEachNear(h.X, h.Y, CLASSMATE_GATHER_METERS, [&](int j) {
                 const HumanBrief& o = m_Brief[j];
                 if (j == self || !(o.Flags & HB_ACTIVE) || o.Goal != GOAL_WAIT) return;
                 const Human& c = Humans[j];   // Read-only: home and school never change during a step
@@ -432,7 +461,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 if (diff > maxDiff) return;
                 const double dist = std::hypot(c.HomeX - school.CenterX, c.HomeY - school.CenterY);
                 if (dist > leaderDist + 1e-6 || (std::abs(dist - leaderDist) <= 1e-6 && j < leader)) { leader = j; leaderDist = dist; }
-            });
+            }, SimProfile::Q_HUMAN_CLASSMATES);
             if (leader == self) setGoal(GOAL_GO_HOME, -1);   // Leads this group (or walks alone)
             else setGoal(GOAL_FOLLOW, leader);
             return 0.0;
@@ -765,8 +794,9 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         double currentSpeed = GetTerrainSpeed(currentGridIdx, true) * dt * decaySpeed;
         const double detectRange = GetDetectionRange(true, currentGridIdx);
         const double startX = z.X, startY = z.Y;
+        SimProfile::Section_ secZSee(SimProfile::S_Z_SEE);
 
-        // Detect: nearest human in range. m_HumanGrid was built after the human phase, and humans
+        // Detect: nearest human in range. m_HumanGrid was synced after the human phase, and humans
         // don't move during this phase, so parallel slices can read it safely.
         int target = -1;
         double targetDist = detectRange;
@@ -778,7 +808,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
                 // People sheltering indoors are hard to spot: only at close range.
                 if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return;
                 if (d <= targetDist) { targetDist = d; target = hi; }
-            });
+            }, SimProfile::Q_ZOMBIE_SEE_H);
         } else {
             // Nearest people in range who are actually visible: buildings, terrain and forest block or
             // shorten the sight line; people keeping still in cover are only seen up close.
@@ -796,7 +826,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
                     for (int q = 1; q < 16; ++q) if (cand[q].first > cand[far].first) far = q;
                     if (d < cand[far].first) cand[far] = { d, hi };
                 }
-            });
+            }, SimProfile::Q_ZOMBIE_SEE_H);
             std::sort(cand, cand + nc);
             bool blocked = false;
             for (int q = 0; q < nc && q < SIGHT_CHECKS_PER_ZOMBIE; ++q) {
@@ -807,6 +837,8 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
                     limit *= m_Buildings[inside].DoorBroken ? BROKEN_DOOR_DETECT_FACTOR : SHELTER_DETECT_FACTOR;
                 else if (h.State == STATE_HIDING) limit *= HIDE_DETECT_FACTOR;
                 limit = (std::min)(limit, LightRange(h.X, h.Y));
+                // Sight distance is never shorter than the straight line: too far is too far, no ray needed.
+                if (cand[q].first > limit) { blocked = blocked || h.State == STATE_HIDING; continue; }
                 const double sd = SightDistance(z.X, z.Y, h.X, h.Y, -1, inside);
                 if (sd < 0 || sd > limit) { blocked = blocked || sd < 0 || h.State == STATE_HIDING; continue; }
                 target = cand[q].second; targetDist = cand[q].first;
@@ -819,6 +851,8 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         bool besieging = false;
         // Target indoors behind intact walls and we're at the door: besiege the building (UpdateBuildings
         // wears it down; once breached, the people inside can be bitten).
+        secZSee.Stop();
+        SimProfile::Section_ secZMove(SimProfile::S_Z_MOVE);
         if (target >= 0 && targetDist <= SIEGE_RANGE_METERS && ShelterBuildingOf(Humans[target]) >= 0) {
             z.State = Z_WAITING;
             z.TargetHumanID = target;
@@ -894,18 +928,58 @@ void SimulationEngine::ParallelFor(int count, const std::function<void(int, int,
     });
 }
 
-void SimulationEngine::RebuildHumanGrid(const std::vector<int>* subset) {
-    m_HumanGrid.Reset((std::max)(m_Params.Config.ZombieDetect_Open, 50.0));
-    // Staged in parallel: reading ~100k large Human records is memory-bound, so one core is the bottleneck.
-    const int count = subset ? (int)subset->size() : (int)Humans.size();
-    m_HumanGrid.StageResize(count);
-    ParallelFor(count, [&](int begin, int end, unsigned) {
-        for (int k = begin; k < end; ++k) {
-            const int i = subset ? (*subset)[k] : k;
-            if (Humans[i].IsActive) m_HumanGrid.StageAt(k, i, Humans[i].X, Humans[i].Y);
+void SimulationEngine::SyncHumanGrids(const std::vector<int>* moved, bool all) {
+    const double coarse = (std::max)(m_Params.Config.ZombieDetect_Open, 50.0);
+    const double R = m_Params.RadiusMeters + 100.0;
+    if (m_HumanGridsDirty || !m_HumanGrid.Ready() || m_HumanGrid.CellSize() < coarse || Humans.size() < m_HumanGrid.Tracked()) {
+        m_HumanGrid.Init(coarse, -R, R);
+        m_HumanNearGrid.Init(HUMAN_NEAR_CELL_METERS, -R, R);
+        m_SepHumans.Init(SEPARATION_CELL_METERS, -R, R);
+        m_HumanGridsDirty = false;
+        all = true;
+    }
+    // Who to look at: everyone, or the movers plus anyone spawned since the last sync.
+    m_SyncList.clear();
+    if (all) { m_SyncList.resize(Humans.size()); for (int i = 0; i < (int)Humans.size(); ++i) m_SyncList[i] = i; }
+    else {
+        for (int i = (int)m_HumanGrid.Tracked(); i < (int)Humans.size(); ++i) m_SyncList.push_back(i);
+        if (moved) m_SyncList.insert(m_SyncList.end(), moved->begin(), moved->end());
+    }
+    // New cells in parallel (reading the large Human records is the cost), then the few changes serially.
+    const int n = (int)m_SyncList.size();
+    m_SyncCells.resize((size_t)n * 3);
+    const bool sep = m_Params.UseCrowdDynamics;
+    ParallelFor(n, [&](int b, int e, unsigned) {
+        for (int k = b; k < e; ++k) {
+            const Human& h = Humans[m_SyncList[k]];
+            int* c = &m_SyncCells[(size_t)k * 3];
+            if (!h.IsActive) { c[0] = c[1] = c[2] = -1; continue; }
+            c[0] = m_HumanGrid.CellIndex(h.X, h.Y);
+            c[1] = m_HumanNearGrid.CellIndex(h.X, h.Y);
+            c[2] = (sep && !h.IsInfected && !IsInside(h)) ? m_SepHumans.CellIndex(h.X, h.Y) : -1;   // Bodies collide outdoors only
         }
     });
-    m_HumanGrid.Finalize();
+    for (int k = 0; k < n; ++k) {
+        const int i = m_SyncList[k];
+        const int* c = &m_SyncCells[(size_t)k * 3];
+        m_HumanGrid.PlaceCell(i, c[0]);
+        m_HumanNearGrid.PlaceCell(i, c[1]);
+        m_SepHumans.PlaceCell(i, c[2]);
+    }
+}
+
+void SimulationEngine::SyncZombieSeparation(const std::vector<int>* moved, bool all) {
+    if (!m_Params.UseCrowdDynamics) return;
+    const double R = m_Params.RadiusMeters + 100.0;
+    if (m_ZombieSepDirty || !m_SepZombies.Ready() || Zombies.size() < m_SepZombies.Tracked()) {
+        m_SepZombies.Init(SEPARATION_CELL_METERS, -R, R);
+        m_ZombieSepDirty = false;
+        all = true;
+    }
+    auto place = [&](int j) { const Zombie& z = Zombies[j]; m_SepZombies.Place(j, z.X, z.Y, z.IsActive); };
+    if (all) { for (int j = 0; j < (int)Zombies.size(); ++j) place(j); return; }
+    for (int j = (int)m_SepZombies.Tracked(); j < (int)Zombies.size(); ++j) place(j);
+    if (moved) for (int j : *moved) place(j);
 }
 
 void SimulationEngine::RebuildZombieGrid(const std::vector<int>* subset) {

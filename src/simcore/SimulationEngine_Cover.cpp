@@ -50,6 +50,7 @@ double SimulationEngine::SightDistanceExact(double ax, double ay, double bx, dou
 }
 
 double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, double sprint, double walk, double dtSeconds, bool& moved) {
+    SimProfile::Section_ prof(SimProfile::S_H_EVADE);
     moved = false;   // With no zombie in sight any more, people hiding stay hidden and those on the way to cover carry on
     const double zombieRange = m_Params.Config.ZombieDetect_Open;
     const int myBuilding = IntactBuildingAt(h.X, h.Y);

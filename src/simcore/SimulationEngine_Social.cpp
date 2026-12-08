@@ -470,8 +470,9 @@ void SimulationEngine::RebuildFamilies() {
     }
 }
 
-// Start-of-step summary of every human, read by the parallel human slices (which must not read
-// other humans directly while those are being updated).
+// Summary of each human, read by the parallel human slices (which must not read other humans directly while
+// those are being updated). Refreshed for everyone at the start of a step, then after each tick for the humans
+// that tick updated, so every brief describes its human as of their last update.
 void SimulationEngine::BuildHumanBriefs(const std::vector<int>* subset) {
     m_Brief.resize(Humans.size());
     const int count = subset ? (int)subset->size() : (int)Humans.size();

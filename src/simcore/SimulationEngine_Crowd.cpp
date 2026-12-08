@@ -100,7 +100,7 @@ void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::m
         const double w = 1.0 - d / ZOMBIE_SPREAD_METERS;
         if (d > 1e-6) { rx += w * ox / d; ry += w * oy / d; }
         else { rx += w * std::cos(self * 2.39996); ry += w * std::sin(self * 2.39996); }
-    });
+    }, SimProfile::Q_ZOMBIE_SPREAD);
     dx += ZOMBIE_SPREAD_WEIGHT * rx; dy += ZOMBIE_SPREAD_WEIGHT * ry;
     const double l = std::hypot(dx, dy);
     if (l < 1e-9) return;
@@ -109,29 +109,33 @@ void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::m
     z.X += dx * distance; z.Y += dy * distance;
 }
 
-void SimulationEngine::SeparateBodies(const std::vector<int>* visH, const std::vector<int>* visZ, double dtSeconds) {
+// Overlaps are checked only for bodies that moved this tick (movedH / movedZ: the tick's update lists, nullptr =
+// everyone), against everyone outdoors in the persistent separation grids: a body that hasn't moved can't have
+// walked into anyone, and anyone who walked into it is a mover and gets pushed off. Each tick level keeps its
+// own clock, so every body is checked about every SEPARATION_INTERVAL_SECONDS of its own time.
+void SimulationEngine::SeparateBodies(const std::vector<int>* movedH, const std::vector<int>* movedZ, double dtSeconds) {
     if (!m_Params.UseCrowdDynamics) return;
-    if ((m_SeparationClock += dtSeconds) < SEPARATION_INTERVAL_SECONDS) return;
-    m_SeparationClock = 0.0;
-    // One fine grid of everyone outdoors: humans by index, zombies offset by Humans.size().
+    const int level = dtSeconds <= FINE_STEP_SECONDS + 1e-9 ? 0 : (dtSeconds <= AWARE_STEP_SECONDS + 1e-9 ? 1 : 2);
+    if ((m_SeparationClock[level] += dtSeconds) < SEPARATION_INTERVAL_SECONDS) return;
+    m_SeparationClock[level] = 0.0;
     const int nH = (int)Humans.size();
     std::vector<int> ids;
-    const int ch = visH ? (int)visH->size() : nH, cz = visZ ? (int)visZ->size() : (int)Zombies.size();
+    const int ch = movedH ? (int)movedH->size() : nH, cz = movedZ ? (int)movedZ->size() : (int)Zombies.size();
     ids.reserve(ch + cz);
-    m_SeparationGrid.Reset(SEPARATION_CELL_METERS);
     for (int k = 0; k < ch; ++k) {
-        const int i = visH ? (*visH)[k] : k;
-        const Human& h = Humans[i];
-        if (!h.IsActive || h.IsInfected || IsInside(h)) continue;
-        m_SeparationGrid.Insert(i, h.X, h.Y); ids.push_back(i);
+        const int i = movedH ? (*movedH)[k] : k;
+        if (m_SepHumans.CellOf(i) >= 0) ids.push_back(i);   // Outdoors, active, not infected (as of the last sync)
     }
     for (int k = 0; k < cz; ++k) {
-        const int j = visZ ? (*visZ)[k] : k;
-        const Zombie& z = Zombies[j];
-        if (!z.IsActive) continue;
-        m_SeparationGrid.Insert(nH + j, z.X, z.Y); ids.push_back(nH + j);
+        const int j = movedZ ? (*movedZ)[k] : k;
+        if (j < (int)Zombies.size() && Zombies[j].IsActive) ids.push_back(nH + j);
     }
-    m_SeparationGrid.Finalize();
+    if (ids.empty()) return;
+    // Who is in this pass: a pair of movers each take half the overlap; a mover against someone who isn't
+    // (and so won't move this pass) takes all of it.
+    m_SepPassStamp.resize(nH + Zombies.size(), 0);
+    const unsigned pass = ++m_SepPass;
+    for (int id : ids) m_SepPassStamp[id] = pass;
 
     // Corrections from current positions (read only), then applied together.
     const double maxR = std::max({ SEPARATION_HUMAN_METERS, SEPARATION_ZOMBIE_METERS, SEPARATION_MIXED_METERS });
@@ -147,7 +151,7 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* visH, const std::v
             posOf(id, x, y);
             double px = 0, py = 0;
             int handled = 0;
-            m_SeparationGrid.ForEachNear(x, y, maxR, [&](int other) {
+            auto consider = [&](int other) {
                 if (other == id || handled >= SEPARATION_MAX_NEIGHBOURS) return;
                 double ox, oy;
                 posOf(other, ox, oy);
@@ -155,6 +159,7 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* visH, const std::v
                 const double minD = zA && zB ? SEPARATION_ZOMBIE_METERS : (zA || zB ? SEPARATION_MIXED_METERS : SEPARATION_HUMAN_METERS);
                 double dx = x - ox, dy = y - oy, d = std::hypot(dx, dy);
                 if (d >= minD) return;
+                if (zB ? !Zombies[other - nH].IsActive : (!Humans[other].IsActive || Humans[other].IsInfected)) return;
                 if (id < other) overlapsP[s]++;
                 ++handled;
                 if (d < 1e-6) {   // Same spot: split along a direction fixed by the pair
@@ -163,9 +168,11 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* visH, const std::v
                     px += dx * minD * 0.5; py += dy * minD * 0.5;
                     return;
                 }
-                const double share = 0.5 * (minD - d);   // Each moves half the overlap
+                const double share = (m_SepPassStamp[other] == pass ? 0.5 : 1.0) * (minD - d);   // Half each, or all if the other stays put
                 px += dx / d * share; py += dy / d * share;
-            });
+            };
+            m_SepHumans.ForEachNear(x, y, maxR, consider, SimProfile::Q_SEPARATION);
+            m_SepZombies.ForEachNear(x, y, maxR, [&](int j) { consider(nH + j); }, SimProfile::Q_SEPARATION);
             const double pl = std::hypot(px, py);
             if (pl > SEPARATION_MAX_PUSH_METERS) { px *= SEPARATION_MAX_PUSH_METERS / pl; py *= SEPARATION_MAX_PUSH_METERS / pl; }
             push[k * 2] = (float)px; push[k * 2 + 1] = (float)py;
@@ -193,6 +200,13 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* visH, const std::v
             ClampToWorld(x, y);   // Never pushed off the map
         }
     });
+    std::vector<int> movedHumans, movedZombies;
+    for (size_t k = 0; k < ids.size(); ++k) {
+        if (push[k * 2] == 0.0f && push[k * 2 + 1] == 0.0f) continue;
+        if (ids[k] < nH) movedHumans.push_back(ids[k]); else movedZombies.push_back(ids[k] - nH);
+    }
+    SyncHumanGrids(&movedHumans);
+    SyncZombieSeparation(&movedZombies);
 }
 
 // Mean distance from each wandering zombie to its nearest wandering neighbour (diffusion check, for the stats).
@@ -215,4 +229,28 @@ void SimulationEngine::UpdateZombieSpacing() {
         if (best < 1e299) { sum += best; ++n; }
     }
     m_Stats.ZombieSpacing = n ? sum / n : 0;
+}
+
+long SimulationEngine::CountOverlaps() const {
+    const int nH = (int)Humans.size();
+    SimSpatialGrid g;
+    g.Reset(4.0);
+    for (int i = 0; i < nH; ++i) if (Humans[i].IsActive && !Humans[i].IsInfected && !IsInside(Humans[i])) g.Insert(i, Humans[i].X, Humans[i].Y);
+    for (int j = 0; j < (int)Zombies.size(); ++j) if (Zombies[j].IsActive) g.Insert(nH + j, Zombies[j].X, Zombies[j].Y);
+    g.Finalize();
+    long n = 0;
+    auto at = [&](int id, double& x, double& y) { if (id < nH) { x = Humans[id].X; y = Humans[id].Y; } else { x = Zombies[id - nH].X; y = Zombies[id - nH].Y; } };
+    auto each = [&](int id) {
+        double x, y; at(id, x, y);
+        g.ForEachNear(x, y, SEPARATION_ZOMBIE_METERS, [&](int o) {
+            if (o <= id) return;
+            double ox, oy; at(o, ox, oy);
+            const bool zA = id >= nH, zB = o >= nH;
+            const double minD = zA && zB ? SEPARATION_ZOMBIE_METERS : (zA || zB ? SEPARATION_MIXED_METERS : SEPARATION_HUMAN_METERS);
+            if (std::hypot(x - ox, y - oy) < minD * 0.9) ++n;   // 10% slack: pushes are capped per tick
+        });
+    };
+    for (int i = 0; i < nH; ++i) if (Humans[i].IsActive && !Humans[i].IsInfected && !IsInside(Humans[i])) each(i);
+    for (int j = 0; j < (int)Zombies.size(); ++j) if (Zombies[j].IsActive) each(nH + j);
+    return n;
 }

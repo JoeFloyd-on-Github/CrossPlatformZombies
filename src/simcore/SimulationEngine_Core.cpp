@@ -1,5 +1,6 @@
 #include "SimulationEngine.h"
 #include "SimWorldLoader.h"
+#include <atomic>
 #include <random>
 #include <thread>
 #include <algorithm>
@@ -234,7 +235,9 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     std::uniform_real_distribution<double> distProb(0.0, 1.0);
 
     Humans.clear();
+    m_HumanGridsDirty = true;
     Zombies.clear();
+    m_ZombieSepDirty = true;
     WorldGrid.clear();
     m_Roads.clear();
     m_Buildings.clear();
@@ -384,6 +387,9 @@ void SimulationEngine::Step(double dtSeconds) {
     m_PlanBudget = ROUTE_PLAN_BUDGET_PER_STEP;
     m_PlansThisStep = 0; m_ReplansThisStep = 0;
     m_OverlapsThisStep = 0; m_TogetherThisStep = 0;
+    // Everyone's brief once a step (catches changes made between ticks: deaths, social updates, edits);
+    // after that each tick refreshes only those it updated.
+    { SimProfile::Scope sp(SimProfile::T_BRIEFS); BuildHumanBriefs(nullptr); }
     if (dtSeconds <= FINE_STEP_SECONDS + 1e-9) {
         RunPhases(dtSeconds, nullptr, nullptr, nullptr, nullptr);
         m_Stats.HotEntities = 0; m_Stats.FineEntities = 0;
@@ -435,9 +441,11 @@ void SimulationEngine::Step(double dtSeconds) {
     }
 
     UpdateBuildings(dtSeconds);
+    if (SimProfile::On()) SimProfile::Get().Ms[SimProfile::T_POST] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPost).count();
     auto tSocial = std::chrono::steady_clock::now();
     RunSocialUpdate(dtSeconds);   // Groups, allegiance, night shelters, sharing, betrayal
     auto tFocus = std::chrono::steady_clock::now();
+    if (SimProfile::On()) SimProfile::Get().Ms[SimProfile::T_SOCIAL] += std::chrono::duration<double, std::milli>(tFocus - tSocial).count();
 
     m_bCombatInFocus = DetectCombatInFocus();
     auto tEnd = std::chrono::steady_clock::now();
@@ -451,15 +459,21 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     // Splits [0, count) of the current list into slices and runs them on the persistent pool.
     // Splits the list across only as many threads as it needs: the adaptive ticks update a few dozen
     // entities at a time, and waking the whole pool for those would cost more than the work.
-    auto runSlices = [&](int count, void (SimulationEngine::* update)(int, int, double, int)) {
+    // Dynamic scheduling: workers take chunks of `chunk` entities from a shared counter until none are left.
+    // Fixed contiguous slices left most threads idle, because the costly entities (near zombies, or zombies
+    // themselves with their sight checks) are bunched together in the lists. Only as many workers are woken
+    // as there are chunks, so the small adaptive ticks don't pay to wake the whole pool.
+    auto runSlices = [&](int count, void (SimulationEngine::* update)(int, int, double, int), int chunk) {
         if (count <= 0) return;
-        const unsigned slices = (std::min)(numSlices, (unsigned)(std::max)(1, count / PARALLEL_MIN_ITEMS_PER_SLICE));
-        if (slices <= 1) { (this->*update)(0, count, dtSeconds, 0); return; }
-        const int chunk = count / (int)slices;
-        m_pWorkers->Run(slices, [&](unsigned i) {
-            int start = (int)i * chunk;
-            int end = (i == slices - 1) ? count : (start + chunk);
-            if (start < end) (this->*update)(start, end, dtSeconds, (int)i);
+        const int chunks = (count + chunk - 1) / chunk;
+        const unsigned workers = (std::min)(numSlices, (unsigned)chunks);
+        if (workers <= 1) { (this->*update)(0, count, dtSeconds, 0); return; }
+        std::atomic<int> next{ 0 };
+        m_pWorkers->Run(workers, [&](unsigned w) {
+            for (int c; (c = next.fetch_add(1, std::memory_order_relaxed)) < chunks;) {
+                const int start = c * chunk, end = (std::min)(count, start + chunk);
+                (this->*update)(start, end, dtSeconds, (int)w);
+            }
         });
     };
 
@@ -468,6 +482,11 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     using clock = std::chrono::steady_clock;
     auto ms = [](clock::time_point a, clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     const auto t0 = clock::now();
+    if (SimProfile::On()) {
+        SimProfile::Get().Ticks++;
+        SimProfile::Get().TickEntities += (humans ? humans->size() : Humans.size()) + (zombies ? zombies->size() : Zombies.size());
+    }
+    { SimProfile::Scope sp(SimProfile::T_PREV);
     // Start-of-tick positions for the swept bite test (entities not updated this tick stay put).
     ParallelFor(visH ? (int)visH->size() : (int)Humans.size(), [&](int b, int e, unsigned) {
         for (int k = b; k < e; ++k) { Human& h = Humans[visH ? (*visH)[k] : k]; h.PrevX = h.X; h.PrevY = h.Y; }
@@ -475,25 +494,29 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     ParallelFor(visZ ? (int)visZ->size() : (int)Zombies.size(), [&](int b, int e, unsigned) {
         for (int k = b; k < e; ++k) { Zombie& z = Zombies[visZ ? (*visZ)[k] : k]; z.PrevX = z.X; z.PrevY = z.Y; }
     });
-    RebuildZombieGrid(visZ);
-    RebuildHumanGrid(visH);         // Start-of-phase positions, paired with the briefs below
-    BuildHumanBriefs(visH);
+    }
+    { SimProfile::Scope sp(SimProfile::T_GRID_Z); RebuildZombieGrid(visZ); }
+    { SimProfile::Scope sp(SimProfile::T_GRID_H); SyncHumanGrids(nullptr); }        // Start-of-phase positions, paired with the briefs below
     const auto t1 = clock::now();
     m_pHumanList = humans;
-    runSlices(humans ? (int)humans->size() : (int)Humans.size(), &SimulationEngine::UpdateHumanSlice);
+    { SimProfile::Scope sp(SimProfile::T_HUMANS); runSlices(humans ? (int)humans->size() : (int)Humans.size(), &SimulationEngine::UpdateHumanSlice, HUMAN_UPDATE_CHUNK); }
     const auto t2 = clock::now();
 
-    RebuildHumanGrid(visH);
-    if (m_Params.UseCrowdDynamics) RebuildZombieFineGrid(visZ);   // For wandering zombies spreading out
+    { SimProfile::Scope sp(SimProfile::T_GRID_H); SyncHumanGrids(humans, humans == nullptr); }   // Those who just moved
+    { SimProfile::Scope sp(SimProfile::T_ZGRID_FINE); if (m_Params.UseCrowdDynamics) RebuildZombieFineGrid(visZ); }   // For wandering zombies spreading out
     const auto t3 = clock::now();
     m_pZombieList = zombies;
-    runSlices(zombies ? (int)zombies->size() : (int)Zombies.size(), &SimulationEngine::UpdateZombieSlice);
+    { SimProfile::Scope sp(SimProfile::T_ZOMBIES); runSlices(zombies ? (int)zombies->size() : (int)Zombies.size(), &SimulationEngine::UpdateZombieSlice, ZOMBIE_UPDATE_CHUNK); }
     m_pHumanList = nullptr; m_pZombieList = nullptr;
     const auto t4 = clock::now();
 
-    SeparateBodies(visH, visZ, dtSeconds);   // Bodies don't overlap outdoors
-    RebuildZombieGrid(visZ);
-    ResolveCombat(dtSeconds, humans);
+    { SimProfile::Scope sp(SimProfile::T_SEPARATION);
+      SyncZombieSeparation(zombies, zombies == nullptr);   // Zombies that just moved
+      SeparateBodies(humans, zombies, dtSeconds); }      // Bodies don't overlap outdoors
+    { SimProfile::Scope sp(SimProfile::T_GRID_Z); RebuildZombieGrid(visZ); }
+    { SimProfile::Scope sp(SimProfile::T_COMBAT); ResolveCombat(dtSeconds, humans); }
+    // Briefs of those who changed this tick (moved, bitten, entered combat), for the next tick's readers.
+    { SimProfile::Scope sp(SimProfile::T_BRIEFS); BuildHumanBriefs(humans); }
     const auto t5 = clock::now();
     m_Phase.Grids += ms(t0, t1) + ms(t2, t3);
     m_Phase.Humans += ms(t1, t2);
@@ -526,6 +549,7 @@ void SimulationEngine::RunAdaptive(double dt) {
     const double inf = std::numeric_limits<double>::infinity();
 
     // 1. Whole-step near/far test from distance fields (linear cost, conservative).
+    auto spFields = std::make_unique<SimProfile::Scope>(SimProfile::T_FIELDS);
     m_FieldZ.Reset(-R, -R, R, R, ADAPTIVE_FIELD_CELL_METERS);
     m_FieldH.Reset(-R, -R, R, R, ADAPTIVE_FIELD_CELL_METERS);
     for (const Zombie& z : Zombies) if (z.IsActive) m_FieldZ.Seed(z.X, z.Y);
@@ -558,6 +582,7 @@ void SimulationEngine::RunAdaptive(double dt) {
         for (size_t z = before; z < Zombies.size(); ++z)
             for (std::vector<int>* l : newZombieLists) l->push_back((int)z);
     };
+    spFields.reset();
     tick(dt, farH, farZ, farH, farZ, { &nearZ });
 
     // 2. Sync intervals for the near set.
@@ -575,10 +600,11 @@ void SimulationEngine::RunAdaptive(double dt) {
         nearH.erase(std::remove_if(nearH.begin(), nearH.end(), [&](int i) { return !Humans[i].IsActive; }), nearH.end());
         nearZ.erase(std::remove_if(nearZ.begin(), nearZ.end(), [&](int i) { return !Zombies[i].IsActive; }), nearZ.end());
 
+        auto spClassify = std::make_unique<SimProfile::Scope>(SimProfile::T_CLASSIFY);
         // Exact distance to the nearest opposite within this interval's reach.
         const double reach = Rdet + V * S;
         RebuildZombieGrid(&nearZ);
-        RebuildHumanGrid(&nearH);
+        SyncHumanGrids(nullptr);
         dH.assign(nearH.size(), inf);
         dZ.assign(nearZ.size(), inf);
         dZExposed.assign(nearZ.size(), inf);
@@ -592,7 +618,7 @@ void SimulationEngine::RunAdaptive(double dt) {
                 const Human& h = Humans[nearH[k]];
                 sheltered[nearH[k]] = (h.State == STATE_HOME_STAY && IsInside(h)) ? 1 : 0;   // Staying in, not passing through
                 double best = inf;
-                m_ZombieGrid.ForEachNear(h.X, h.Y, reach, [&](int zi) { best = (std::min)(best, std::hypot(Zombies[zi].X - h.X, Zombies[zi].Y - h.Y)); });
+                m_ZombieGrid.ForEachNear(h.X, h.Y, reach, [&](int zi) { best = (std::min)(best, std::hypot(Zombies[zi].X - h.X, Zombies[zi].Y - h.Y)); }, SimProfile::Q_ADAPT_H);
                 dH[k] = best;
             }
         });
@@ -601,11 +627,12 @@ void SimulationEngine::RunAdaptive(double dt) {
                 const Zombie& z = Zombies[nearZ[k]];
                 double best = inf, bestExposed = inf;
                 m_HumanGrid.ForEachNear(z.X, z.Y, reach, [&](int hi) {
+                    if (!Humans[hi].IsActive) return;
                     const double d = std::hypot(Humans[hi].X - z.X, Humans[hi].Y - z.Y);
                     best = (std::min)(best, d);
                     // Measured against the person's own contact range (see contactOf), relative to Rcon.
                     if (!sheltered[hi]) bestExposed = (std::min)(bestExposed, d - contactOf(Humans[hi]) + Rcon);
-                });
+                }, SimProfile::Q_ADAPT_Z);
                 dZ[k] = best;
                 dZExposed[k] = bestExposed;
             }
@@ -627,6 +654,7 @@ void SimulationEngine::RunAdaptive(double dt) {
         peakAware = (std::max)(peakAware, (long)(awareH.size() + awareZ.size()));
         peakFine = (std::max)(peakFine, (long)(fineH.size() + fineZ.size()));
 
+        spClassify.reset();
         tick(S, coarseH, coarseZ, nearH, nearZ, { &nearZ });
         visH = fineH; visH.insert(visH.end(), awareH.begin(), awareH.end());
         visZ = fineZ; visZ.insert(visZ.end(), awareZ.begin(), awareZ.end());
@@ -639,12 +667,12 @@ void SimulationEngine::RunAdaptive(double dt) {
             m_TmpGridZ.Reset(seeReach); for (int i : fineZ) m_TmpGridZ.Insert(i, Zombies[i].X, Zombies[i].Y); m_TmpGridZ.Finalize();
             for (int i : awareH) {
                 bool seen = false;
-                m_TmpGridZ.ForEachNear(Humans[i].X, Humans[i].Y, seeReach, [&](int zi) { if (!seen && std::hypot(Zombies[zi].X - Humans[i].X, Zombies[zi].Y - Humans[i].Y) <= seeReach) seen = true; });
+                m_TmpGridZ.ForEachNear(Humans[i].X, Humans[i].Y, seeReach, [&](int zi) { if (!seen && std::hypot(Zombies[zi].X - Humans[i].X, Zombies[zi].Y - Humans[i].Y) <= seeReach) seen = true; }, SimProfile::Q_FINE_VIS_H);
                 if (seen) visFineH.push_back(i);
             }
             for (int i : awareZ) {
                 bool seen = false;
-                m_TmpGridH.ForEachNear(Zombies[i].X, Zombies[i].Y, seeReach, [&](int hi) { if (!seen && std::hypot(Humans[hi].X - Zombies[i].X, Humans[hi].Y - Zombies[i].Y) <= seeReach) seen = true; });
+                m_TmpGridH.ForEachNear(Zombies[i].X, Zombies[i].Y, seeReach, [&](int hi) { if (!seen && std::hypot(Humans[hi].X - Zombies[i].X, Humans[hi].Y - Zombies[i].Y) <= seeReach) seen = true; }, SimProfile::Q_FINE_VIS_Z);
                 if (seen) visFineZ.push_back(i);
             }
         }

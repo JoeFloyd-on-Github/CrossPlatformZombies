@@ -53,8 +53,19 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
             const int i = humanSubset ? (*humanSubset)[k] : k;
             const Human& h = Humans[i];
             if (!h.IsActive) continue;
+            // Only a zombie within gun range now, or within bite range at the closest point of this tick's
+            // movement, can matter below; the grid cells (250 m) hold many more that would just be skipped there.
             bool any = false;
-            m_ZombieGrid.ForEachNear(h.X, h.Y, range, [&](int) { any = true; });
+            m_ZombieGrid.ForEachNear(h.X, h.Y, range, [&](int zi) {
+                if (any) return;
+                const Zombie& z = Zombies[zi];
+                if (!z.IsActive) return;
+                if (std::hypot(h.X - z.X, h.Y - z.Y) <= range) { any = true; return; }
+                const double rx = h.PrevX - z.PrevX, ry = h.PrevY - z.PrevY;
+                const double vx = (h.X - z.X) - rx, vy = (h.Y - z.Y) - ry, vv = vx * vx + vy * vy;
+                const double t = (vv > 1e-12) ? (std::max)(0.0, (std::min)(1.0, -(rx * vx + ry * vy) / vv)) : 1.0;
+                if (std::hypot(rx + t * vx, ry + t * vy) < 1.0) any = true;
+            }, SimProfile::Q_COMBAT_SCAN);
             if (any) m_CombatScan[slice].push_back(i);
         }
     });
@@ -64,7 +75,7 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
         if (!h.IsActive) continue;   // Sheltering indoors no longer makes people immune to bites
 
         nearby.clear();
-        m_ZombieGrid.ForEachNear(h.X, h.Y, range, [&](int zi) { nearby.push_back(zi); });
+        m_ZombieGrid.ForEachNear(h.X, h.Y, range, [&](int zi) { nearby.push_back(zi); }, SimProfile::Q_COMBAT_RESOLVE);
         if (nearby.empty()) continue;
 
         // Only a human who has noticed the threat and chosen to fight (human AI sets STATE_COMBAT) shoots,

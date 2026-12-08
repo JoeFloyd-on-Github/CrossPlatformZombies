@@ -138,11 +138,13 @@ void SimulationEngine::Serialize(SimArchive& ar)
         int hCount;
         ar >> hCount;
         Humans.resize(hCount);
+        m_HumanGridsDirty = true;
         for (int i = 0; i < hCount; i++) HelperSerializeHuman(ar, Humans[i]);
 
         // Zombies
         int zCount; ar >> zCount;
         Zombies.resize(zCount);
+        m_ZombieSepDirty = true;
         for (int i = 0; i < zCount; i++) HelperSerializeZombie(ar, Zombies[i]);
 
         // NEW: Resources

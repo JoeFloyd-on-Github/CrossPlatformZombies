@@ -16,6 +16,7 @@
 #include "SimArchive.h"
 #include "SimWorkerPool.h"
 #include "SimSpatialGrid.h"
+#include "SimOccupancyGrid.h"
 #include "SimRoadGraph.h"
 #include "SimDistanceField.h"
 
@@ -142,7 +143,10 @@ private:
     void UpdateZombieSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset);
     void ClampToWorld(double& x, double& y, double* pDirX = nullptr, double* pDirY = nullptr) const;
     // Grids/briefs over a subset (index list) or everyone (nullptr).
-    void RebuildHumanGrid(const std::vector<int>* subset = nullptr);
+    // Brings the persistent human grids up to date: `moved` lists humans that may have moved or died since
+    // the last sync (nullptr: none, all = true: everyone). New humans are added; a full rebuild happens after
+    // loading or spawning a population (m_HumanGridsDirty).
+    void SyncHumanGrids(const std::vector<int>* moved, bool all = false);
     // Runs fn(begin, end, slice) over [0, count) split across the worker pool (serially if there is none).
     // Only for passes that write nothing shared, or only their own slots.
     void ParallelFor(int count, const std::function<void(int, int, unsigned)>& fn);
@@ -251,6 +255,7 @@ private:
     std::vector<SimFamily> m_Families;
     std::vector<SimGroup> m_Groups;
     std::vector<HumanBrief> m_Brief;         // Indexed like Humans
+    bool BriefIsCurrent(int j) const { return j >= 0 && j < (int)m_Brief.size(); }   // Briefs are kept current for everyone
     std::vector<int> m_HomeBuildings, m_WorkBuildings, m_ShopBuildings, m_SchoolBuildings;
     double m_SocialTimer = 0.0;
     double m_StartHour = 12.0;               // Time of day the simulation started (for elapsed time)
@@ -259,7 +264,18 @@ private:
     const std::vector<int>* m_pHumanList = nullptr;   // Index lists the update slices iterate (nullptr = all)
     const std::vector<int>* m_pZombieList = nullptr;
     std::vector<int> m_SpawnRoads;   // Indices of roads with at least one point inside the world
-    SimSpatialGrid m_HumanGrid;      // Active humans, rebuilt before the zombie phase
+    // Persistent occupancy grids of all humans (SyncHumanGrids), at two resolutions: detection-range cells for
+    // zombies looking for people, HUMAN_NEAR_CELL_METERS cells for short social queries. Not changed during a
+    // phase, so update slices may read them. They hold everyone, not only a tick's visible set: the adaptive
+    // levels guarantee anyone left out of a tick is beyond detection range of the other kind, so the exact
+    // distance tests callers make give the same answers.
+    SimOccupancyGrid m_HumanGrid, m_HumanNearGrid;
+    // Bodies for the overlap check: humans outdoors and zombies, in SEPARATION_CELL_METERS cells (kept in step
+    // with the grids above by SyncHumanGrids / SyncZombieSeparation).
+    SimOccupancyGrid m_SepHumans, m_SepZombies;
+    bool m_HumanGridsDirty = true, m_ZombieSepDirty = true;
+    std::vector<int> m_SyncList, m_SyncCells;
+    void SyncZombieSeparation(const std::vector<int>* moved, bool all = false);
     SimSpatialGrid m_ZombieGrid;     // Active zombies, rebuilt before the human phase and before combat
     SimWeather m_Weather;            // Advanced at the start of each step; read-only during the parallel phases
     std::atomic<long> m_ZombiesDecayedThisStep{ 0 };
@@ -338,17 +354,23 @@ private:
     double Evade(Human& h, int self, const int* seenZombies, int nSeen, double sprint, double walk, double dtSeconds, bool& moved);
 
     // Crowd dynamics (SimulationEngine_Crowd.cpp)
-    SimSpatialGrid m_SeparationGrid, m_ZombieFineGrid;
+    SimSpatialGrid m_ZombieFineGrid;
     std::atomic<long> m_OverlapsThisStep{ 0 }, m_TogetherThisStep{ 0 };
-    double m_SeparationClock = 0.0;
-    void SeparateBodies(const std::vector<int>* visH, const std::vector<int>* visZ, double dtSeconds);
+    double m_SeparationClock[3] = { 0.0, 0.0, 0.0 };   // Per tick level (fine, aware, coarse)
+    std::vector<unsigned> m_SepPassStamp;   // m_SepPass for bodies in the current separation pass
+    unsigned m_SepPass = 0;
+    void SeparateBodies(const std::vector<int>* movedH, const std::vector<int>* movedZ, double dtSeconds);
     void RebuildZombieFineGrid(const std::vector<int>* visZ);   // Start-of-tick positions, 15 m cells
     void ZombieWander(Zombie& z, int self, double distance, std::mt19937& rng);
     // Companions moving with h: family, and their strongest group's members if loyal enough; within maxMeters.
     template <class Fn> void ForEachCompanion(const Human& h, int self, double maxMeters, Fn&& fn) const;
+    template <class Fn> void ForEachKin(const Human& h, int self, Fn&& fn) const;
     double CompanionPace(const Human& h, int self, double gx, double gy, double walk);   // Travelling together
     void FleeTogether(const Human& h, int self, double& dirX, double& dirY, double& dist, double sprint);
     void UpdateZombieSpacing();
+public:
+    long CountOverlaps() const;   // Bodies outdoors closer than their minimum separation now (a check for tests and --profile)
+private:
 
     // Building access (SimulationEngine_Access.cpp)
     enum AccessResult { ACCESS_NO = 0, ACCESS_YES, ACCESS_BREAK_IN };

@@ -4,6 +4,7 @@
 #include "SimulationEngine.h"
 #include "RegionFetch.h"
 #include "RegionPack.h"
+#include "SimProfile.h"
 
 #include <chrono>
 #include <cstdio>
@@ -24,7 +25,7 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--armed-contact]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--armed-contact] [--profile]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
@@ -79,6 +80,32 @@ static int FetchMain(int argc, char** argv, bool importCsv) {
     return ok ? 0 : 1;
 }
 
+// Per-step averages of the --profile counters (stderr, so the stats CSV stays clean).
+static void PrintProfile(long steps)
+{
+    using namespace SimProfile;
+    State& st = Get();
+    std::fprintf(stderr, "\nprofile over %ld steps: %.1f ticks/step, %.0f entity-updates/step, %.1f grid builds/step (%.0f items/step)\n",
+        steps, (double)st.Ticks / steps, (double)st.TickEntities / steps, (double)st.GridBuilds / steps, (double)st.GridItems / steps);
+    std::fprintf(stderr, "%-32s %10s\n", "timer", "ms/step");
+    double total = 0;
+    for (int t = 0; t < TIMER_COUNT; ++t) { std::fprintf(stderr, "%-32s %10.1f\n", TimerName(t), st.Ms[t] / steps); total += st.Ms[t]; }
+    std::fprintf(stderr, "%-32s %10.1f\n", "(sum)", total / steps);
+    const ThreadCounts c = Totals();
+    std::fprintf(stderr, "%-32s %12s %12s %14s %10s\n", "query site", "queries/step", "cells/step", "candidates/step", "cand/query");
+    uint64_t q = 0, cand = 0;
+    for (int i = 0; i < SITE_COUNT; ++i) {
+        if (!c.Queries[i]) continue;
+        q += c.Queries[i]; cand += c.Candidates[i];
+        std::fprintf(stderr, "%-32s %12.0f %12.0f %14.0f %10.1f\n", SiteName(i), (double)c.Queries[i] / steps, (double)c.Cells[i] / steps,
+            (double)c.Candidates[i] / steps, (double)c.Candidates[i] / c.Queries[i]);
+    }
+    std::fprintf(stderr, "%-32s %12.0f %12s %14.0f\n", "(total)", (double)q / steps, "", (double)cand / steps);
+    std::fprintf(stderr, "%-32s %12s %12s %10s\n", "update section", "cpu ms/step", "calls/step", "us/call");
+    for (int i = 0; i < SECTION_COUNT; ++i)
+        if (c.Calls[i]) std::fprintf(stderr, "%-32s %12.1f %12.0f %10.2f\n", SectionName(i), c.Ns[i] / 1e6 / steps, (double)c.Calls[i] / steps, c.Ns[i] / 1e3 / c.Calls[i]);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "fetch") return FetchMain(argc, argv, false);
     if (argc > 1 && std::string(argv[1]) == "import-csv") return FetchMain(argc, argv, true);
@@ -111,6 +138,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-los") p.UseLineOfSight = false;
         else if (a == "--no-access") p.UseBuildingAccess = false;
         else if (a == "--no-crowd") p.UseCrowdDynamics = false;
+        else if (a == "--profile") SimProfile::Get().Enabled = true;
         else if (a == "--sight-mask") p.UseSightMask = true;
         else if (a == "--light") p.UseLight = true;
         else if (a == "--armed-contact") p.UseArmedContactRange = true;
@@ -207,18 +235,26 @@ int main(int argc, char** argv) {
     };
 
     report();
+    long profileSteps = 0;
+    double ovSum = 0; long ovN = 0, ovTick = 0;
     double nextReport = reportMinutes / 1440.0;
     while (elapsedDays() - startDays < days) {
         if (!engine.TryRunStep()) break;
+        ++profileSteps;
         if (elapsedDays() - startDays >= nextReport) {
             engine.PublishSnapshot();
             report();
             nextReport += reportMinutes / 1440.0;
         }
+        if (std::getenv("CPZ_OVERLAPS") && engine.GetSnapshot() && ++ovTick % 6 == 0) { ovSum += engine.CountOverlaps(); ++ovN;
+        }
     }
     if (elapsedDays() - startDays < nextReport - reportMinutes / 1440.0 + 1e-9) { /* just reported */ }
     else { engine.PublishSnapshot(); report(); }
 
+    if (SimProfile::On() && profileSteps > 0) PrintProfile(profileSteps);
+
+    if (ovN) std::fprintf(stderr, "overlapping bodies outdoors: mean %.1f pairs over %ld samples\n", ovSum / ovN, ovN);
     if (!savePath.empty()) {
         try {
             SimArchive ar(savePath, SimArchive::Store);

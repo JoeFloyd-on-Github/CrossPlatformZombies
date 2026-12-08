@@ -165,7 +165,7 @@ bool SimulationEngine::DetectCombatInFocus() {
         m_HumanGrid.ForEachNear(z.X, z.Y, range, [&](int hi) {
             const Human& h = Humans[hi];
             if (!nearHuman && h.IsActive && GetDistance(h.X, h.Y, z.X, z.Y) <= range) nearHuman = true;
-        });
+        }, SimProfile::Q_FOCUS);
         if (nearHuman) return true;
     }
     return false;

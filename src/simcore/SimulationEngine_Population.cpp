@@ -119,6 +119,7 @@ void SimulationEngine::GeneratePopulation() {
     BuildBuildingIndex();
     PrepareCensusHomes();   // Census housing units as homes (and the census head count) when available
     Humans.clear();
+    m_HumanGridsDirty = true;
     m_Homes.clear();
     m_Families.clear();
     m_Groups.clear();
