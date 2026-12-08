@@ -193,17 +193,14 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         // Zombies in range, nearest first; with line of sight only the nearest few are checked (and seen).
         std::pair<double, int> inRange[32];
         int nInRange = 0;
-        m_ZombieGrid.ForEachNear(h.X, h.Y, detectRange, [&](int zi) {
-            const Zombie& z = Zombies[zi];
-            if (!z.IsActive) return;
-            const double d = std::hypot(h.X - z.X, h.Y - z.Y);
-            if (d > detectRange) return;
-            if (nInRange < 32) inRange[nInRange++] = { d, zi };
-            else {
-                int far = 0;
-                for (int q = 1; q < 32; ++q) if (inRange[q].first > inRange[far].first) far = q;
-                if (d < inRange[far].first) inRange[far] = { d, zi };
+        // The 32 nearest, found nearest-first (a max-heap on distance; the search stops once a ring lies
+        // beyond the farthest kept). m_ZombieOcc is synced between phases, so parallel slices can read it.
+        m_ZombieOcc.ForEachNearest(h.X, h.Y, detectRange, [&](int zi, double d) {
+            if (Zombies[zi].IsActive) {
+                if (nInRange < 32) { inRange[nInRange++] = { d, zi }; std::push_heap(inRange, inRange + nInRange); }
+                else if (d < inRange[0].first) { std::pop_heap(inRange, inRange + 32); inRange[31] = { d, zi }; std::push_heap(inRange, inRange + 32); }
             }
+            return nInRange < 32 ? detectRange : inRange[0].first;
         }, SimProfile::Q_HUMAN_SEE_Z);
         std::sort(inRange, inRange + nInRange);
         int seenIdx[SIGHT_CHECKS_PER_HUMAN];
@@ -250,7 +247,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 rate *= 1.0 + k * k;
                 for (int q = 0; q < nSeenIdx; ++q) {
                     const Zombie& z = Zombies[seenIdx[q]];
-                    if (z.State == Z_HUNTING && z.TargetHumanID == i && std::hypot(z.X - h.X, z.Y - h.Y) <= NOTICE_HUNTED_METERS) rate = 1e9;
+                    if (z.State == Z_HUNTING && z.TargetHumanID == i && FastHypot(z.X - h.X, z.Y - h.Y) <= NOTICE_HUNTED_METERS) rate = 1e9;
                 }
             }
             noticed = alreadyAlert || roll(t_rng) < 1.0 - std::exp(-rate * dtSeconds);
@@ -290,7 +287,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             bool abandoned = false;
             ForEachKin(h, i, [&](int j, const HumanBrief& o) {
                 if (SimProfile::On()) SimProfile::CountQuery(SimProfile::Q_HUMAN_PROTECT, 0, 1);
-                const double d = std::hypot(o.X - h.X, o.Y - h.Y);
+                const double d = FastHypot(o.X - h.X, o.Y - h.Y);
                 if (d > PROTECT_RADIUS_METERS) return;
                 const bool needsMe = (o.Flags & HB_VULNERABLE) || (h.Sex == GENDER_MALE && (o.Flags & HB_FEMALE)) ||
                     (h.Sex == GENDER_FEMALE && (o.Flags & HB_CHILD));
@@ -340,7 +337,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             // (even from rest). Flee directly away from the zombies in sight, or keep running the same way.
             h.State = STATE_FLEEING;
             h.HasRoadTarget = false;   // Recomputed from wherever the flight ends
-            double len = std::hypot(awayX, awayY);
+            double len = FastHypot(awayX, awayY);
             if (seen > 0 && len > 1e-9) { h.MoveDirX = awayX / len; h.MoveDirY = awayY / len; }
             // Tired people can't sprint: speed falls from full toward walking pace as energy runs out.
             const double sprint = currentSpeed, walk = currentSpeed * HUMAN_WALK_FRACTION;
@@ -352,7 +349,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 const double R = m_Params.RadiusMeters - FLEE_EDGE_METERS;
                 if ((h.X > R && h.MoveDirX > 0) || (h.X < -R && h.MoveDirX < 0)) h.MoveDirX = 0;
                 if ((h.Y > R && h.MoveDirY > 0) || (h.Y < -R && h.MoveDirY < 0)) h.MoveDirY = 0;
-                double l = std::hypot(h.MoveDirX, h.MoveDirY);
+                double l = FastHypot(h.MoveDirX, h.MoveDirY);
                 if (l < 1e-6) { h.MoveDirX = h.Y >= 0 ? -1.0 : 1.0; h.MoveDirY = 0; l = 1; if (std::abs(h.X) > R) { h.MoveDirX = 0; h.MoveDirY = h.X >= 0 ? 1.0 : -1.0; } }
                 h.MoveDirX /= l; h.MoveDirY /= l;
             }
@@ -363,7 +360,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 const HumanBrief& o = m_Brief[protectee];
                 if (protecteeDist > 10.0) {
                     double tx = (o.X - h.X) / protecteeDist, ty = (o.Y - h.Y) / protecteeDist;
-                    double bx = h.MoveDirX + 2.0 * tx, by = h.MoveDirY + 2.0 * ty, bl = std::hypot(bx, by);
+                    double bx = h.MoveDirX + 2.0 * tx, by = h.MoveDirY + 2.0 * ty, bl = FastHypot(bx, by);
                     if (bl > 1e-9) { h.MoveDirX = bx / bl; h.MoveDirY = by / bl; }
                 }
             }
@@ -403,7 +400,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     const int baseIdx = (h.ShelterBuildingID >= 0) ? h.ShelterBuildingID : h.HomeBuildingID;
     double baseX, baseY;
     BasePoint(h, baseX, baseY);   // Own home point, or the group shelter's door
-    const double toBase = std::hypot(baseX - h.X, baseY - h.Y);
+    const double toBase = FastHypot(baseX - h.X, baseY - h.Y);
     auto stayInside = [&]() {
         h.State = STATE_HOME_STAY;
         h.Energy = (std::min)(1.0, h.Energy + REST_RECOVERY_PER_HOUR * dtSeconds / SECONDS_PER_HOUR);
@@ -424,7 +421,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             const int L = m_Groups[gid].LeaderID;
             if (L < 0 || L == self || L >= (int)m_Brief.size() || !(m_Brief[L].Flags & HB_ACTIVE)) continue;
             const HumanBrief& o = m_Brief[L];
-            if (std::hypot(o.X - h.X, o.Y - h.Y) <= range && want(L, o)) return L;
+            if (FastHypot(o.X - h.X, o.Y - h.Y) <= range && want(L, o)) return L;
         }
         return -1;
     };
@@ -438,7 +435,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             if (SimProfile::On()) SimProfile::CountQuery(SimProfile::Q_HUMAN_REUNITE, 0, 1);
             const HumanBrief& o = m_Brief[j];
             if (j != self && (o.Flags & HB_ACTIVE) && o.FamilyID == h.FamilyID && o.Goal == GOAL_FIND_FAMILY && o.GoalHumanID == self &&
-                std::hypot(o.X - h.X, o.Y - h.Y) <= REUNITE_METERS) rescuer = j;
+                FastHypot(o.X - h.X, o.Y - h.Y) <= REUNITE_METERS) rescuer = j;
         }
         if (rescuer >= 0) { setGoal(GOAL_FOLLOW, rescuer); return 0.0; }
         if (h.OutingKind == OUTING_SCHOOL && h.OutingBuilding >= 0) {
@@ -448,7 +445,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             if (!schoolOut) return stayInside();
             const SimBuilding& school = m_Buildings[h.OutingBuilding];
             const double myAng = std::atan2(h.HomeY - school.CenterY, h.HomeX - school.CenterX);
-            const double myDist = std::hypot(h.HomeX - school.CenterX, h.HomeY - school.CenterY);
+            const double myDist = FastHypot(h.HomeX - school.CenterX, h.HomeY - school.CenterY);
             const double maxDiff = CLASSMATE_BEARING_DEGREES * PI / 180.0;
             int leader = self; double leaderDist = myDist;
             m_HumanNearGrid.ForEachNear(h.X, h.Y, CLASSMATE_GATHER_METERS, [&](int j) {
@@ -459,7 +456,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 double diff = std::abs(std::atan2(c.HomeY - school.CenterY, c.HomeX - school.CenterX) - myAng);
                 if (diff > PI) diff = 2 * PI - diff;
                 if (diff > maxDiff) return;
-                const double dist = std::hypot(c.HomeX - school.CenterX, c.HomeY - school.CenterY);
+                const double dist = FastHypot(c.HomeX - school.CenterX, c.HomeY - school.CenterY);
                 if (dist > leaderDist + 1e-6 || (std::abs(dist - leaderDist) <= 1e-6 && j < leader)) { leader = j; leaderDist = dist; }
             }, SimProfile::Q_HUMAN_CLASSMATES);
             if (leader == self) setGoal(GOAL_GO_HOME, -1);   // Leads this group (or walks alone)
@@ -475,7 +472,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         if (leader < 0 || leader >= (int)m_Brief.size() || !(m_Brief[leader].Flags & HB_ACTIVE)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
         const HumanBrief& o = m_Brief[leader];
         if (o.Goal == GOAL_AT_HOME && toBase <= GOAL_ARRIVE_METERS * 2.0) { setGoal(GOAL_AT_HOME, -1); return stayInside(); }
-        const double d = std::hypot(o.X - h.X, o.Y - h.Y);
+        const double d = FastHypot(o.X - h.X, o.Y - h.Y);
         if (!comms && d > sight) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Lost sight of them and can't call
         if (o.FamilyID != h.FamilyID || h.FamilyID < 0) {
             // Children walking home behind a classmate go the rest of the way alone once close to home.
@@ -492,7 +489,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         const int target = h.GoalHumanID;
         if (target < 0 || target >= (int)m_Brief.size() || !(m_Brief[target].Flags & HB_ACTIVE)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
         const HumanBrief& o = m_Brief[target];
-        const double trueD = std::hypot(o.X - h.X, o.Y - h.Y);
+        const double trueD = FastHypot(o.X - h.X, o.Y - h.Y);
         const bool informed = comms || trueD <= sight;
         if (informed) {
             h.KnownForID = target; h.KnownX = o.X; h.KnownY = o.Y;
@@ -503,11 +500,11 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         }
         // No phones and not in sight: search where they were last known to be; give up if they aren't there.
         if (h.KnownForID != target) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
-        if (std::hypot(h.KnownX - h.X, h.KnownY - h.Y) <= REUNITE_METERS) { h.KnownForID = -1; setGoal(GOAL_GO_HOME, -1); return 0.0; }
+        if (FastHypot(h.KnownX - h.X, h.KnownY - h.Y) <= REUNITE_METERS) { h.KnownForID = -1; setGoal(GOAL_GO_HOME, -1); return 0.0; }
         return walkTo(h.KnownX, h.KnownY, walk);
     }
     case GOAL_SCAVENGE: {
-        const double d = std::hypot(h.GoalX - h.X, h.GoalY - h.Y);
+        const double d = FastHypot(h.GoalX - h.X, h.GoalY - h.Y);
         // With building access, supplies are only found indoors: get in through the door (forcing a locked house).
         const int target = m_Params.UseBuildingAccess ? IntactBuildingAt(h.GoalX, h.GoalY) : -1;
         // Looters force a locked door only when desperate (no food or water for a while).
@@ -611,7 +608,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
 }
 
 double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double distance, double dtSeconds, std::mt19937& rng) {
-    const double d = std::hypot(gx - h.X, gy - h.Y);
+    const double d = FastHypot(gx - h.X, gy - h.Y);
     if (d < 1e-6 || distance <= 0.0) return 0.0;
     (void)rng;
     auto dropRoute = [&h]() { h.Route.clear(); h.Route.shrink_to_fit(); h.RouteIndex = 0; };
@@ -625,7 +622,7 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
     // Straight-line movement between route points (the planner has already avoided obstacles).
     long long roadCm = 0, totalCm = 0;
     auto straight = [&](double tx, double ty, double maxLen) {
-        const double dd = std::hypot(tx - h.X, ty - h.Y);
+        const double dd = FastHypot(tx - h.X, ty - h.Y);
         if (dd < 1e-6) return 0.0;
         const double stepLen = (std::min)(maxLen, dd);
         const int startIdx = GetGridIdx(h.X, h.Y);
@@ -647,7 +644,7 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
 
     // (Re-)plan when there's no route or the goal has moved; around the obstacle when stuck.
     const bool haveRoute = !h.Route.empty() && h.RouteIndex < (int)h.Route.size();
-    const double goalShift = std::hypot(gx - h.RouteGoalX, gy - h.RouteGoalY);
+    const double goalShift = FastHypot(gx - h.RouteGoalX, gy - h.RouteGoalY);
     const bool goalMoved = goalShift > (std::max)(ROUTE_REPLAN_METERS, 0.2 * d);
     if (stuck && haveRoute && !goalMoved) {
         if (!ReplanLocally(h, gx, gy)) { dropRoute(); h.RouteReplanCooldown = 0.0; }
@@ -667,7 +664,7 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
     double remaining = distance, effort = 0.0;
     for (int guard = 0; remaining > 1e-6 && h.RouteIndex < (int)h.Route.size() && guard < 1024; ++guard) {
         const SimPoint wp = h.Route[h.RouteIndex];
-        const double seg = std::hypot(wp.x - h.X, wp.y - h.Y);
+        const double seg = FastHypot(wp.x - h.X, wp.y - h.Y);
         if (seg < 0.5) { h.RouteIndex++; continue; }
         const double stepLen = (std::min)(remaining, seg);
         effort += straight(wp.x, wp.y, stepLen);
@@ -704,7 +701,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
             double gdx = 0.0, gdy = 0.0;
             if (goal) {
                 double cx0, cy0; center(gx, gy, cx0, cy0);
-                double gl = std::hypot(goal->x - cx0, goal->y - cy0);
+                double gl = FastHypot(goal->x - cx0, goal->y - cy0);
                 if (gl > 1e-6) { gdx = (goal->x - cx0) / gl; gdy = (goal->y - cy0) / gl; }
             }
             struct Cand { int gx, gy; double dot; double score; };
@@ -712,7 +709,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx = -1; dx <= 1; ++dx) {
                     if ((dx == 0 && dy == 0) || !isRoad(gx + dx, gy + dy)) continue;
-                    double l = std::hypot((double)dx, (double)dy);
+                    double l = FastHypot((double)dx, (double)dy);
                     double heading = (dx * h.MoveDirX + dy * h.MoveDirY) / l;
                     double score = goal ? 0.75 * (dx * gdx + dy * gdy) / l + 0.25 * heading : heading;
                     cands[nc++] = { gx + dx, gy + dy, heading, score };
@@ -732,7 +729,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
         }
         else {
             // Heading somewhere close: just go straight there.
-            const bool direct = goal && std::hypot(goal->x - h.X, goal->y - h.Y) <= 3.0 * DIRECT_APPROACH_METERS;
+            const bool direct = goal && FastHypot(goal->x - h.X, goal->y - h.Y) <= 3.0 * DIRECT_APPROACH_METERS;
             if (direct) {
                 h.HasRoadTarget = false;
             }
@@ -744,7 +741,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
                     for (int dy = -r; dy <= r; ++dy)
                         for (int dx = -r; dx <= r; ++dx) {
                             if ((std::abs(dx) != r && std::abs(dy) != r) || !isRoad(gx + dx, gy + dy)) continue;
-                            double d = std::hypot((double)dx, (double)dy);
+                            double d = FastHypot((double)dx, (double)dy);
                             if (d < bestD) { bestD = d; bx = gx + dx; by = gy + dy; found = true; }
                         }
                     if (found) { center(bx, by, h.RoadTargetX, h.RoadTargetY); h.HasRoadTarget = true; }
@@ -755,7 +752,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
             else if (!h.HasRoadTarget) {
                 // No road nearby: cross country toward the goal if there is one, otherwise drift.
                 if (goal) {
-                    double gl = std::hypot(goal->x - h.X, goal->y - h.Y);
+                    double gl = FastHypot(goal->x - h.X, goal->y - h.Y);
                     if (gl > 1e-6) { h.MoveDirX = (goal->x - h.X) / gl; h.MoveDirY = (goal->y - h.Y) / gl; }
                 }
                 else {
@@ -768,7 +765,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
             else { tx = h.RoadTargetX; ty = h.RoadTargetY; }
         }
 
-        double dx = tx - h.X, dy = ty - h.Y, d = std::hypot(dx, dy);
+        double dx = tx - h.X, dy = ty - h.Y, d = FastHypot(dx, dy);
         if (d < 1e-6) { h.HasRoadTarget = false; continue; }
         const double stepLen = (std::min)(remaining, d);
         h.MoveDirX = dx / d; h.MoveDirY = dy / d;
@@ -801,31 +798,29 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         int target = -1;
         double targetDist = detectRange;
         if (!m_Params.UseLineOfSight) {
-            m_HumanGrid.ForEachNear(z.X, z.Y, detectRange, [&](int hi) {
+            // Nearest first: the search stops at the first ring beyond the best so far.
+            m_HumanNearGrid.ForEachNearest(z.X, z.Y, detectRange, [&](int hi, double d) {
                 const Human& h = Humans[hi];
-                if (!h.IsActive) return;
-                double d = std::hypot(h.X - z.X, h.Y - z.Y);
+                if (!h.IsActive) return targetDist;
                 // People sheltering indoors are hard to spot: only at close range.
-                if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return;
+                if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return targetDist;
                 if (d <= targetDist) { targetDist = d; target = hi; }
+                return targetDist;
             }, SimProfile::Q_ZOMBIE_SEE_H);
         } else {
             // Nearest people in range who are actually visible: buildings, terrain and forest block or
             // shorten the sight line; people keeping still in cover are only seen up close.
             const double range = m_Params.Config.ZombieDetect_Open;
-            std::pair<double, int> cand[16];
+            // Only the nearest SIGHT_CHECKS_PER_ZOMBIE are ever tested, so a k-nearest search finds them without
+            // looking at everyone within range (hundreds in a busy area, and more as the population grows).
+            constexpr int K = SIGHT_CHECKS_PER_ZOMBIE < 16 ? SIGHT_CHECKS_PER_ZOMBIE : 16;
+            std::pair<double, int> cand[K];
             int nc = 0;
-            m_HumanGrid.ForEachNear(z.X, z.Y, range, [&](int hi) {
-                const Human& h = Humans[hi];
-                if (!h.IsActive) return;
-                const double d = std::hypot(h.X - z.X, h.Y - z.Y);
-                if (d > range) return;
-                if (nc < 16) cand[nc++] = { d, hi };
-                else {
-                    int far = 0;
-                    for (int q = 1; q < 16; ++q) if (cand[q].first > cand[far].first) far = q;
-                    if (d < cand[far].first) cand[far] = { d, hi };
-                }
+            m_HumanNearGrid.ForEachNearest(z.X, z.Y, range, [&](int hi, double d) {
+                if (!Humans[hi].IsActive) return nc < K ? range : cand[0].first;
+                if (nc < K) { cand[nc++] = { d, hi }; std::push_heap(cand, cand + nc); }
+                else if (d < cand[0].first) { std::pop_heap(cand, cand + K); cand[K - 1] = { d, hi }; std::push_heap(cand, cand + K); }
+                return nc < K ? range : cand[0].first;   // Max-heap: cand[0] is the farthest kept
             }, SimProfile::Q_ZOMBIE_SEE_H);
             std::sort(cand, cand + nc);
             bool blocked = false;
@@ -872,7 +867,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             // Lost sight: follow the last known position for a while.
             z.State = Z_FOLLOWING;
             z.WaitTimer -= dt;
-            pursue = std::hypot(z.LastSeenX - z.X, z.LastSeenY - z.Y) > ZOMBIE_ARRIVE_METERS;
+            pursue = FastHypot(z.LastSeenX - z.X, z.LastSeenY - z.Y) > ZOMBIE_ARRIVE_METERS;
             if (!pursue) z.WaitTimer = 0.0;
         }
         if (!pursue && !besieging) {
@@ -884,7 +879,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             // Stay at the door.
         }
         else if (pursue) {
-            double dx = z.LastSeenX - z.X, dy = z.LastSeenY - z.Y, d = std::hypot(dx, dy);
+            double dx = z.LastSeenX - z.X, dy = z.LastSeenY - z.Y, d = FastHypot(dx, dy);
             if (d > 1e-6) {
                 double stepLen = (std::min)(currentSpeed, d);  // Don't overshoot the target
                 z.X += dx / d * stepLen; z.Y += dy / d * stepLen;
@@ -905,7 +900,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         const double tempFactor = (wx.TempC > 0.0) ? std::pow(ZOMBIE_DECAY_Q10, (wx.TempC - 20.0) / 10.0) : ZOMBIE_DECAY_FROZEN_FACTOR;
         const double environmental = ZOMBIE_DECAY_PER_DAY_AT_20C * tempFactor * (1.0 + ZOMBIE_DECAY_WET_BONUS * wx.Wetness)
             * (dt / SECONDS_PER_DAY);
-        const double moved = std::hypot(z.X - startX, z.Y - startY);
+        const double moved = FastHypot(z.X - startX, z.Y - startY);
         const double wear = moved * ZOMBIE_WEAR_PER_METER *
             0.5 * (GetTerrainEffort(currentGridIdx) + GetTerrainEffort(GetGridIdx(z.X, z.Y)));
         z.Degradation += environmental + wear;
@@ -948,11 +943,13 @@ void SimulationEngine::SyncHumanGrids(const std::vector<int>* moved, bool all) {
     // New cells in parallel (reading the large Human records is the cost), then the few changes serially.
     const int n = (int)m_SyncList.size();
     m_SyncCells.resize((size_t)n * 3);
+    m_SyncPos.resize((size_t)n * 2);
     const bool sep = m_Params.UseCrowdDynamics;
     ParallelFor(n, [&](int b, int e, unsigned) {
         for (int k = b; k < e; ++k) {
             const Human& h = Humans[m_SyncList[k]];
             int* c = &m_SyncCells[(size_t)k * 3];
+            m_SyncPos[(size_t)k * 2] = h.X; m_SyncPos[(size_t)k * 2 + 1] = h.Y;
             if (!h.IsActive) { c[0] = c[1] = c[2] = -1; continue; }
             c[0] = m_HumanGrid.CellIndex(h.X, h.Y);
             c[1] = m_HumanNearGrid.CellIndex(h.X, h.Y);
@@ -962,23 +959,29 @@ void SimulationEngine::SyncHumanGrids(const std::vector<int>* moved, bool all) {
     for (int k = 0; k < n; ++k) {
         const int i = m_SyncList[k];
         const int* c = &m_SyncCells[(size_t)k * 3];
-        m_HumanGrid.PlaceCell(i, c[0]);
-        m_HumanNearGrid.PlaceCell(i, c[1]);
-        m_SepHumans.PlaceCell(i, c[2]);
+        const double x = m_SyncPos[(size_t)k * 2], y = m_SyncPos[(size_t)k * 2 + 1];
+        m_HumanGrid.PlaceCell(i, c[0], x, y);
+        m_HumanNearGrid.PlaceCell(i, c[1], x, y);
+        m_SepHumans.PlaceCell(i, c[2], x, y);
     }
 }
 
-void SimulationEngine::SyncZombieSeparation(const std::vector<int>* moved, bool all) {
-    if (!m_Params.UseCrowdDynamics) return;
+void SimulationEngine::SyncZombieGrids(const std::vector<int>* moved, bool all) {
     const double R = m_Params.RadiusMeters + 100.0;
-    if (m_ZombieSepDirty || !m_SepZombies.Ready() || Zombies.size() < m_SepZombies.Tracked()) {
+    if (m_ZombieSepDirty || !m_ZombieOcc.Ready() || Zombies.size() < m_ZombieOcc.Tracked()) {
+        m_ZombieOcc.Init(ZOMBIE_OCC_CELL_METERS, -R, R);
         m_SepZombies.Init(SEPARATION_CELL_METERS, -R, R);
         m_ZombieSepDirty = false;
         all = true;
     }
-    auto place = [&](int j) { const Zombie& z = Zombies[j]; m_SepZombies.Place(j, z.X, z.Y, z.IsActive); };
+    const bool sep = m_Params.UseCrowdDynamics;
+    auto place = [&](int j) {
+        const Zombie& z = Zombies[j];
+        m_ZombieOcc.Place(j, z.X, z.Y, z.IsActive);
+        if (sep) m_SepZombies.Place(j, z.X, z.Y, z.IsActive);
+    };
     if (all) { for (int j = 0; j < (int)Zombies.size(); ++j) place(j); return; }
-    for (int j = (int)m_SepZombies.Tracked(); j < (int)Zombies.size(); ++j) place(j);
+    for (int j = (int)m_ZombieOcc.Tracked(); j < (int)Zombies.size(); ++j) place(j);
     if (moved) for (int j : *moved) place(j);
 }
 

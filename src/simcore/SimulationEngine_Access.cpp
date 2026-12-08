@@ -67,7 +67,7 @@ bool SimulationEngine::MoveToOwnCell(int bi, double nearX, double nearY, double&
     for (int ry = -8; ry <= 8; ++ry) for (int rx = -8; rx <= 8; ++rx) {
         const double cx = b.CenterX + rx * step, cy = b.CenterY + ry * step;
         if (IntactBuildingAt(cx, cy) != bi) continue;
-        const double d = std::hypot(cx - nearX, cy - nearY);
+        const double d = FastHypot(cx - nearX, cy - nearY);
         if (d < best) { best = d; x = cx; y = cy; }
     }
     return best < 1e299;
@@ -98,7 +98,7 @@ bool SimulationEngine::TryEnter(Human& h, int bi, double dtSeconds, bool allowBr
 int SimulationEngine::FindShelter(const Human& h, double maxMeters, const int* seen, int nSeen, bool allowBreakIn) const {
     auto nearestZombie = [&](double x, double y) {
         double d = 1e300;
-        for (int k = 0; k < nSeen; ++k) d = std::min(d, std::hypot(Zombies[seen[k]].X - x, Zombies[seen[k]].Y - y));
+        for (int k = 0; k < nSeen; ++k) d = std::min(d, FastHypot(Zombies[seen[k]].X - x, Zombies[seen[k]].Y - y));
         return d;
     };
     const double here = nearestZombie(h.X, h.Y);
@@ -115,7 +115,7 @@ int SimulationEngine::FindShelter(const Human& h, double maxMeters, const int* s
             const AccessResult a = AccessFor(h, b);
             if (a == ACCESS_NO || (a == ACCESS_BREAK_IN && (!allowBreakIn || h.Age < BREAK_IN_MIN_AGE))) continue;
             const SimBuilding& bd = m_Buildings[b];
-            const double d = std::hypot(bd.DoorX - h.X, bd.DoorY - h.Y);
+            const double d = FastHypot(bd.DoorX - h.X, bd.DoorY - h.Y);
             if (nearestZombie(bd.DoorX, bd.DoorY) < here - 5.0) continue;   // Not towards the zombies
             if (a == ACCESS_YES && d < bestD) { bestD = d; best = b; }
             if (a == ACCESS_BREAK_IN && d < bestForcedD) { bestForcedD = d; bestForced = b; }
@@ -145,8 +145,8 @@ double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double
             double bx, by;
             BasePoint(h, bx, by);
             double zNear = 1e300;
-            for (int k = 0; k < nSeen; ++k) zNear = std::min(zNear, std::hypot(Zombies[seen[k]].X - bx, Zombies[seen[k]].Y - by));
-            if (base >= 0 && AccessFor(h, base) == ACCESS_YES && std::hypot(bx - h.X, by - h.Y) <= FLEE_HOME_PREFER_METERS &&
+            for (int k = 0; k < nSeen; ++k) zNear = std::min(zNear, FastHypot(Zombies[seen[k]].X - bx, Zombies[seen[k]].Y - by));
+            if (base >= 0 && AccessFor(h, base) == ACCESS_YES && FastHypot(bx - h.X, by - h.Y) <= FLEE_HOME_PREFER_METERS &&
                 zNear >= nearest - 5.0) { b = base; tx = bx; ty = by; }
         }
         // 2. An open building; 3. a locked one, forced, only with a zombie near enough to be a real danger.
@@ -169,7 +169,7 @@ double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double
     double remaining = walk + (sprint - walk) * fresh, effort = 0.0;
     while (remaining > 1e-6 && h.EvadeIndex < (int)h.EvadeRoute.size()) {
         const SimPoint wp = h.EvadeRoute[h.EvadeIndex];
-        const double seg = std::hypot(wp.x - h.X, wp.y - h.Y);
+        const double seg = FastHypot(wp.x - h.X, wp.y - h.Y);
         if (seg < 0.5) { h.EvadeIndex++; continue; }
         const double stepLen = std::min(remaining, seg);
         const double e0 = GetTerrainEffort(GetGridIdx(h.X, h.Y));

@@ -271,11 +271,13 @@ private:
     // distance tests callers make give the same answers.
     SimOccupancyGrid m_HumanGrid, m_HumanNearGrid;
     // Bodies for the overlap check: humans outdoors and zombies, in SEPARATION_CELL_METERS cells (kept in step
-    // with the grids above by SyncHumanGrids / SyncZombieSeparation).
+    // with the grids above by SyncHumanGrids / SyncZombieGrids).
     SimOccupancyGrid m_SepHumans, m_SepZombies;
     bool m_HumanGridsDirty = true, m_ZombieSepDirty = true;
     std::vector<int> m_SyncList, m_SyncCells;
-    void SyncZombieSeparation(const std::vector<int>* moved, bool all = false);
+    std::vector<double> m_SyncPos;
+    void SyncZombieGrids(const std::vector<int>* moved, bool all = false);
+    SimOccupancyGrid m_ZombieOcc;   // All zombies, ZOMBIE_OCC_CELL_METERS cells: nearest-first searches by people
     SimSpatialGrid m_ZombieGrid;     // Active zombies, rebuilt before the human phase and before combat
     SimWeather m_Weather;            // Advanced at the start of each step; read-only during the parallel phases
     std::atomic<long> m_ZombiesDecayedThisStep{ 0 };

@@ -60,11 +60,11 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
                 if (any) return;
                 const Zombie& z = Zombies[zi];
                 if (!z.IsActive) return;
-                if (std::hypot(h.X - z.X, h.Y - z.Y) <= range) { any = true; return; }
+                if (FastHypot(h.X - z.X, h.Y - z.Y) <= range) { any = true; return; }
                 const double rx = h.PrevX - z.PrevX, ry = h.PrevY - z.PrevY;
                 const double vx = (h.X - z.X) - rx, vy = (h.Y - z.Y) - ry, vv = vx * vx + vy * vy;
                 const double t = (vv > 1e-12) ? (std::max)(0.0, (std::min)(1.0, -(rx * vx + ry * vy) / vv)) : 1.0;
-                if (std::hypot(rx + t * vx, ry + t * vy) < 1.0) any = true;
+                if (FastHypot(rx + t * vx, ry + t * vy) < 1.0) any = true;
             }, SimProfile::Q_COMBAT_SCAN);
             if (any) m_CombatScan[slice].push_back(i);
         }
@@ -97,7 +97,7 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
             const double rx = h.PrevX - zz.PrevX, ry = h.PrevY - zz.PrevY;
             const double vx = (h.X - zz.X) - rx, vy = (h.Y - zz.Y) - ry, vv = vx * vx + vy * vy;
             const double tMin = (vv > 1e-12) ? (std::max)(0.0, (std::min)(1.0, -(rx * vx + ry * vy) / vv)) : 1.0;
-            const double sweptD = (std::min)(d, std::hypot(rx + tMin * vx, ry + tMin * vy));
+            const double sweptD = (std::min)(d, FastHypot(rx + tMin * vx, ry + tMin * vy));
             if (sweptD < 1.0 && !IsInside(h)) { // 1 meter bite range; walls protect people who went indoors until breached
                 AddCombatEvent(CEV_BITE, h.X, h.Y, Zombies[i].X, Zombies[i].Y);
 

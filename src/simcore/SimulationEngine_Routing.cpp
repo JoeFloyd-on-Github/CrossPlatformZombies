@@ -28,7 +28,7 @@ void SimulationEngine::BuildCostGrid() {
         const unsigned char kind = r.type == PATH ? 1 : 2;
         for (size_t i = 0; i + 1 < r.geometry.size(); ++i) {
             const SimPoint& a = r.geometry[i]; const SimPoint& b = r.geometry[i + 1];
-            const int n = std::max(1, (int)std::ceil(std::hypot(b.x - a.x, b.y - a.y) / (cell * 0.5)));
+            const int n = std::max(1, (int)std::ceil(FastHypot(b.x - a.x, b.y - a.y) / (cell * 0.5)));
             for (int k = 0; k <= n; ++k) {
                 const int gi = GetGridIdx(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n);
                 if (gi >= 0) roadKind[gi] = std::max(roadKind[gi], kind);
@@ -47,7 +47,7 @@ void SimulationEngine::BuildCostGrid() {
             if (n.IsRoad && slope && gx > 0 && gy > 0 && gx < gs - 1 && gy < gs - 1) {
                 const double dzdx = (WorldGrid[idx + 1].Elevation - WorldGrid[idx - 1].Elevation) / (2.0 * cell);
                 const double dzdy = (WorldGrid[idx + gs].Elevation - WorldGrid[idx - gs].Elevation) / (2.0 * cell);
-                c *= 1.0 + TERRAIN_EFFORT_PER_GRADE * std::hypot(dzdx, dzdy);
+                c *= 1.0 + TERRAIN_EFFORT_PER_GRADE * FastHypot(dzdx, dzdy);
             }
             m_CostGrid[idx] = (unsigned char)std::clamp((int)std::lround(c * kCostScale), 1, 254);
         }
@@ -142,7 +142,7 @@ bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int 
     std::reverse(cells.begin(), cells.end());
     auto centre = [&](int v) { return SimPoint{ (v % W + x0 + 0.5) * cell - R, (v / W + y0 + 0.5) * cell - R }; };
     auto lineCost = [&](const SimPoint& a, const SimPoint& b) {
-        const double len = std::hypot(b.x - a.x, b.y - a.y);
+        const double len = FastHypot(b.x - a.x, b.y - a.y);
         const int n = std::max(1, (int)std::ceil(len / (cell * 0.5)));
         double sum = 0;
         for (int k = 0; k < n; ++k) {
@@ -178,7 +178,7 @@ bool SimulationEngine::PlanTrip(Human& h, double gx, double gy, bool& deferred) 
     deferred = false;
     if (m_PlanBudget.load(std::memory_order_relaxed) <= 0) { deferred = true; return false; }
     long long used = 0;
-    const double d = std::hypot(gx - h.X, gy - h.Y);
+    const double d = FastHypot(gx - h.X, gy - h.Y);
 
     // Option 1: straight over the grid (short trips only).
     std::vector<SimPoint> direct;
@@ -201,7 +201,7 @@ bool SimulationEngine::PlanTrip(Human& h, double gx, double gy, bool& deferred) 
                 int best = nodes[0]; double bestScore = 1e300;
                 for (int n : nodes) {
                     const SimPoint p = m_RoadGraph.NodePos(n);
-                    const double score = 1.3 * std::hypot(p.x - ax, p.y - ay) + std::hypot(bx - p.x, by - p.y);
+                    const double score = 1.3 * FastHypot(p.x - ax, p.y - ay) + FastHypot(bx - p.x, by - p.y);
                     if (score < bestScore) { bestScore = score; best = n; }
                 }
                 return best;
@@ -230,7 +230,7 @@ bool SimulationEngine::PlanTrip(Human& h, double gx, double gy, bool& deferred) 
     h.RouteIndex = 0;
     h.RouteGoalX = gx; h.RouteGoalY = gy;
     double length = 0;
-    for (size_t i = 1; i < h.Route.size(); ++i) length += std::hypot(h.Route[i].x - h.Route[i - 1].x, h.Route[i].y - h.Route[i - 1].y);
+    for (size_t i = 1; i < h.Route.size(); ++i) length += FastHypot(h.Route[i].x - h.Route[i - 1].x, h.Route[i].y - h.Route[i - 1].y);
     if (d > 50.0) { m_DetourSumMilli += (long long)(1000.0 * length / d); ++m_DetourCount; }
     return true;
 }
@@ -242,7 +242,7 @@ bool SimulationEngine::ReplanLocally(Human& h, double gx, double gy) {
     double acc = 0;
     SimPoint prev{ h.X, h.Y };
     for (int i = h.RouteIndex; i < (int)h.Route.size(); ++i) {
-        acc += std::hypot(h.Route[i].x - prev.x, h.Route[i].y - prev.y);
+        acc += FastHypot(h.Route[i].x - prev.x, h.Route[i].y - prev.y);
         prev = h.Route[i];
         if (acc >= ROUTE_LOCAL_REPLAN_METERS) { target = i; break; }
     }

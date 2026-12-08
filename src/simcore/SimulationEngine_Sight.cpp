@@ -104,7 +104,7 @@ void SimulationEngine::BuildSightChunk(int chunk) const {
 }
 
 double SimulationEngine::SightDistanceMask(double ax, double ay, double bx, double by) const {
-    const double dx = bx - ax, dy = by - ay, len = std::hypot(dx, dy);
+    const double dx = bx - ax, dy = by - ay, len = FastHypot(dx, dy);
     if (len < SIGHT_SAMPLE_METERS) return len;
     if (len > m_SightMaskRange) return SightDistanceExact(ax, ay, bx, by, -1, -1);
     const int gs = m_CostGridSize, N = SIGHT_MASK_CHUNK_CELLS;

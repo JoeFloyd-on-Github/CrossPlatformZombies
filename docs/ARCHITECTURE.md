@@ -607,3 +607,81 @@ pairs on average, after 34 and 33. Movers-only separation is no worse, and it va
   replace most of those queries.
 - Grouping waiting classmates is still quadratic per school when school lets out (a short burst). A per-school list
   would make it linear.
+
+## 13. Scaling with population, and which spatial structure (2026-12-08)
+
+### 13.1 Tools
+- `CPZ_SAMPLE=1 zsim ...`: in-process sampling profiler (`src/cli/SampleProfiler.h`). It uses a SIGPROF timer and
+  symbolises with addr2line, because perf is unavailable on the dev VM. It prints CPU share by function, self and total.
+- `build/tests/spatial_bench [N]`: runs grids, a k-d tree and a quadtree on simulation-shaped data. Half the people
+  are in crowds; zombies are N/200; 10 % of entities move per tick.
+
+### 13.2 What grew faster than the population
+`data/runs/scale/`: 8 km pack, zombies = people/200, `--profile`. Fitted exponent of per-step cost against n, from 15k to 120k:
+
+| metric | exponent | why |
+|---|---|---|
+| candidates of every neighbour query | 2.2 – 2.6 | Fixed map: neighbours within a radius grow with density (∝ n), and so do the searchers. Range scans are O(n²) per step |
+| entity updates per step | 1.6 | More zombies put more of the population within reach. This is the model, not the algorithm |
+| step time (before the fixes below) | 1.3 → steeper | 60k: 2.0 s, 120k: 6.1 s |
+
+No other O(n²) loops were found: the social passes group by hash key and walk member lists capped at
+`MAX_GROUP_SIZE`. Grouping waiting classmates is quadratic per school, but only in the short burst when school ends.
+
+### 13.3 Fixes
+- `std::hypot` → `FastHypot` (sqrt of the sum of squares). hypot's overflow guards cost 18 % of all CPU.
+- **Nearest-first search** (`SimOccupancyGrid::ForEachNearest`). The grid stores each entry's position, so a search
+  never touches the 824-byte `Human` record. It visits 8×8-cell blocks in rings, skips empty blocks by their count, and
+  stops when the next ring lies beyond the k-th best. A k-nearest query then costs O(k + rings) instead of
+  O(everyone within R).
+- Users:
+  - zombie detection (4 nearest people);
+  - the classifier's zombie → nearest (exposed) person;
+  - people's 32 nearest zombies, on a new persistent zombie grid (`m_ZombieOcc`, 128 m cells);
+  - the classifier's person → nearest zombie.
+
+| 8 km, zombies = n/200 | 60 k before | 60 k after | 120 k before | 120 k after |
+|---|---|---|---|---|
+| step ms (one run, noisy VM) | 1,996 | ~1,700 | 6,078 | ~3,000–4,400 |
+| zombie update ms | 238 | 55–65 | 867 | 98 |
+| level classify ms | 176 | 48–77 | 748 | 121–160 |
+| cells scanned by people's zombie search | 22 M | 2.6 M | — | 10.8 M |
+
+Outbreak balance (3 km, 10 k people, 100 zombies, 6 h, four runs): infected 20 / 5 / 17 / 4. Earlier runs gave
+3 – 13; disabled zombies 11 – 22 as before. The spread is wider, but it overlaps.
+
+### 13.4 Grid or tree? (`spatial_bench`, ms per tick, one thread)
+| 120 k people, 600 zombies | update | radius 50 m | 16-NN people | 32-NN zombies | total |
+|---|---|---|---|---|---|
+| grid 32 m, linked lists (current) | 0.8 | 69 | 4.8 | 10.0 | 85 |
+| grid 300 m | 0.4 | 58 | 4.3 | 6.2 | 69 |
+| k-d tree, rebuilt each tick | 22.8 | 25 | 1.4 | 1.8 | 51 |
+| bucket quadtree, incremental | 3.5 | 36 | 1.5 | 3.2 | 45 |
+| grid 32 m, cell-sorted arrays, rebuilt | 3.3 | **12** | 3.8 | 8.1 | **28** |
+
+At 480 k people the same ordering holds: k-d tree 268, quadtree 386, linked grid 411, sorted grid 207.
+
+What decides it:
+- **Radius queries are bound by memory locality, not by the shape of the structure.** The same 32 m grid is 5.6× faster
+  when each cell's entries are contiguous rather than linked lists scattered through memory.
+- **k-nearest queries need hierarchy.** Trees prune whole regions and win 3–5×. The block level added to the grid is a
+  fixed two-level version of that.
+- **Updates favour grids.** A k-d tree rebuild is O(n log n): 23 ms at 120 k, 104 ms at 480 k, per tick, and a step
+  has ~140 ticks.
+
+**Recommended next structure: a linear quadtree.** Entities live in one array sorted by Morton (Z-order) code of their
+cell, with positions and a few flags stored alongside (structure of arrays). Every quadtree node at every level is then
+a contiguous slice of that array:
+- radius scans read contiguous memory;
+- node counts are differences of offsets, so nearest-first search can descend any number of levels;
+- a rebuild is an O(n) radix sort.
+
+Because few entities move per tick, it would be re-sorted once per sync interval. Between re-sorts, movers update
+their stored position in place, and queries widen by the largest distance moved since. It replaces the linked-list
+grids, `m_Brief` lookups for positions, and the rebuilt zombie grids with one structure per kind.
+
+Other GIS-side candidates:
+- an R-tree, or a packed Hilbert R-tree, over building footprints and road segments for nearest-shelter and
+  snapping queries;
+- caching the grid legs between building doors and their road access nodes, since routing is ~14 % of CPU and
+  each plan re-runs grid A* at both ends.

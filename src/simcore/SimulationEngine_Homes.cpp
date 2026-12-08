@@ -71,7 +71,7 @@ bool SimulationEngine::NearestRoadPoint(double x, double y, double maxMeters, bo
                     if (namedOnly && rd.name.empty()) continue;
                     double qx, qy, t;
                     ClosestOnSegment(x, y, rd.geometry[si], rd.geometry[si + 1], qx, qy, t);
-                    const double d = std::hypot(qx - x, qy - y);
+                    const double d = FastHypot(qx - x, qy - y);
                     if (d < best) { best = d; px = qx; py = qy; road = ri; seg = si; tOut = t; found = true; }
                 }
             }
@@ -84,7 +84,7 @@ void SimulationEngine::ComputeBuildingDoors() {
     // A point `inset` metres inside the outline from q (towards the centroid), inside this building's grid cells.
     auto inside = [&](int bi, double qx, double qy, double& ox, double& oy) {
         const SimBuilding& b = m_Buildings[bi];
-        const double dx = b.CenterX - qx, dy = b.CenterY - qy, d = std::hypot(dx, dy);
+        const double dx = b.CenterX - qx, dy = b.CenterY - qy, d = FastHypot(dx, dy);
         if (d < 1e-6) { ox = b.CenterX; oy = b.CenterY; return; }
         for (double step = std::min(DOOR_INSET_METERS, d * 0.5); step <= d; step += 2.0) {
             ox = qx + dx / d * step; oy = qy + dy / d * step;
@@ -107,7 +107,7 @@ void SimulationEngine::ComputeBuildingDoors() {
             const SimPoint& a = ring[i]; const SimPoint& c = ring[(i + 1) % ring.size()];
             double x, y, tt;
             ClosestOnSegment(rx, ry, a, c, x, y, tt);
-            const double d = std::hypot(x - rx, y - ry), len = std::hypot(c.x - a.x, c.y - a.y);
+            const double d = FastHypot(x - rx, y - ry), len = FastHypot(c.x - a.x, c.y - a.y);
             if (d < best) { best = d; qx = x; qy = y; along = acc + tt * len; }
             acc += len;
         }
@@ -135,8 +135,8 @@ std::string SimulationEngine::StreetAddress(const SimBuilding& b, double x, doub
     // Number from the distance along the road (from its first vertex); even on the left side, odd on the right.
     const auto& g = m_Roads[road].geometry;
     double along = 0;
-    for (int s = 0; s < seg; ++s) along += std::hypot(g[s + 1].x - g[s].x, g[s + 1].y - g[s].y);
-    along += t * std::hypot(g[seg + 1].x - g[seg].x, g[seg + 1].y - g[seg].y);
+    for (int s = 0; s < seg; ++s) along += FastHypot(g[s + 1].x - g[s].x, g[s + 1].y - g[s].y);
+    along += t * FastHypot(g[seg + 1].x - g[seg].x, g[seg + 1].y - g[seg].y);
     const double cross = (g[seg + 1].x - g[seg].x) * (y - g[seg].y) - (g[seg + 1].y - g[seg].y) * (x - g[seg].x);
     const int number = ADDRESS_FIRST_NUMBER + 2 * (int)(along / ADDRESS_METERS_PER_NUMBER_PAIR) + (cross < 0 ? 1 : 0);
     const std::string street = b.Street.empty() ? m_Roads[road].name : b.Street;
@@ -158,17 +158,17 @@ int SimulationEngine::CreateHome(int bi) {
     const auto ring = Ring(b.geometry);
     if ((k > 0 || lap > 0) && ring.size() >= 3) {
         double perim = 0;
-        for (size_t i = 0; i < ring.size(); ++i) perim += std::hypot(ring[(i + 1) % ring.size()].x - ring[i].x, ring[(i + 1) % ring.size()].y - ring[i].y);
+        for (size_t i = 0; i < ring.size(); ++i) perim += FastHypot(ring[(i + 1) % ring.size()].x - ring[i].x, ring[(i + 1) % ring.size()].y - ring[i].y);
         double s = std::fmod(b.DoorPerimeter + perim * k / n, perim), qx = ring[0].x, qy = ring[0].y;
         for (size_t i = 0; i < ring.size(); ++i) {
             const SimPoint& a = ring[i]; const SimPoint& c = ring[(i + 1) % ring.size()];
-            const double len = std::hypot(c.x - a.x, c.y - a.y);
+            const double len = FastHypot(c.x - a.x, c.y - a.y);
             if (s <= len) { const double f = len > 1e-9 ? s / len : 0; qx = a.x + (c.x - a.x) * f; qy = a.y + (c.y - a.y) * f; break; }
             s -= len;
         }
         // Just inside the walls, as for the door. Where the outline isn't inside the building's own 10 m grid
         // cells (narrow buildings), fall back to a spiral of points around the centre, 1 m apart.
-        const double dx = b.CenterX - qx, dy = b.CenterY - qy, d = std::hypot(dx, dy);
+        const double dx = b.CenterX - qx, dy = b.CenterY - qy, d = FastHypot(dx, dy);
         bool placed = false;
         for (double step = std::min(DOOR_INSET_METERS * (1 + lap), d * 0.5); d > 1e-6 && step <= d && !placed; step += 1.0) {
             const double ox = qx + dx / d * step, oy = qy + dy / d * step;

@@ -258,7 +258,7 @@ void SimulationEngine::AssignNightShelters() {
         }
         if (candidates.empty()) continue;
         std::sort(candidates.begin(), candidates.end(), [&](int a, int b) {
-            return std::hypot(m_Buildings[a].CenterX - cx, m_Buildings[a].CenterY - cy) < std::hypot(m_Buildings[b].CenterX - cx, m_Buildings[b].CenterY - cy);
+            return FastHypot(m_Buildings[a].CenterX - cx, m_Buildings[a].CenterY - cy) < FastHypot(m_Buildings[b].CenterX - cx, m_Buildings[b].CenterY - cy);
         });
         std::vector<int> remaining(candidates.size());
         for (size_t k = 0; k < candidates.size(); ++k)
@@ -361,7 +361,7 @@ void SimulationEngine::ResolveBetrayals(double elapsedDays) {
                 for (int v : m_Groups[gid].Members) {
                     const Human& c = Humans[v];
                     if (v == b || !c.IsActive || c.FamilyID == betrayer.FamilyID) continue;
-                    if (std::hypot(c.X - betrayer.X, c.Y - betrayer.Y) > GROUP_NEAR_METERS) continue;
+                    if (FastHypot(c.X - betrayer.X, c.Y - betrayer.Y) > GROUP_NEAR_METERS) continue;
                     double score = c.FoodDays + c.WaterDays + c.AmmoCount / 10.0 + (IsVulnerable(c) ? 2.0 : 0.0);
                     if (score > bestScore) { bestScore = score; victimIdx = v; }
                 }
@@ -414,7 +414,7 @@ void SimulationEngine::ResolveBetrayals(double elapsedDays) {
                 if (victim.Groups[vs].GroupID == gid) victim.Groups[vs].Allegiance *= BETRAYAL_VICTIM_ALLEGIANCE_FACTOR;
             for (int w : m_Groups[gid].Members) {
                 Human& witness = Humans[w];
-                if (w == b || w == victimIdx || !witness.IsActive || std::hypot(witness.X - betrayer.X, witness.Y - betrayer.Y) > GROUP_NEAR_METERS) continue;
+                if (w == b || w == victimIdx || !witness.IsActive || FastHypot(witness.X - betrayer.X, witness.Y - betrayer.Y) > GROUP_NEAR_METERS) continue;
                 for (int ws = 0; ws < witness.NumGroups; ++ws)
                     if (witness.Groups[ws].GroupID == gid) witness.Groups[ws].Allegiance = (std::max)(0.0, witness.Groups[ws].Allegiance - BETRAYAL_WITNESS_PENALTY);
             }
@@ -434,7 +434,7 @@ void SimulationEngine::ComputeSocialStats() {
         cx /= alive; cy /= alive;
         bool together = true;
         for (int m : f.Members)
-            if (m >= 0 && m < (int)Humans.size() && Humans[m].IsActive && std::hypot(Humans[m].X - cx, Humans[m].Y - cy) > FAMILY_HOME_RADIUS_METERS) together = false;
+            if (m >= 0 && m < (int)Humans.size() && Humans[m].IsActive && FastHypot(Humans[m].X - cx, Humans[m].Y - cy) > FAMILY_HOME_RADIUS_METERS) together = false;
         if (together) ++familiesTogether;
     }
     long atHome = 0, inGroups = 0;
@@ -496,6 +496,6 @@ void SimulationEngine::BuildHumanBriefs(const std::vector<int>* subset) {
         if (IsVulnerable(h)) b.Flags |= HB_VULNERABLE;
         double bx, by;
         BasePoint(h, bx, by);
-        if (h.HasHome && std::hypot(bx - h.X, by - h.Y) <= FAMILY_HOME_RADIUS_METERS) b.Flags |= HB_HOME;
+        if (h.HasHome && FastHypot(bx - h.X, by - h.Y) <= FAMILY_HOME_RADIUS_METERS) b.Flags |= HB_HOME;
     } });
 }

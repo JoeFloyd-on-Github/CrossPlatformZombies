@@ -5,6 +5,7 @@
 #include "RegionFetch.h"
 #include "RegionPack.h"
 #include "SimProfile.h"
+#include "SampleProfiler.h"
 
 #include <chrono>
 #include <cstdio>
@@ -235,6 +236,10 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     };
 
+#if defined(__linux__)
+    const bool sampling = std::getenv("CPZ_SAMPLE") != nullptr;
+    if (sampling) SampleProfiler::Start();
+#endif
     report();
     long profileSteps = 0;
     double ovSum = 0; long ovN = 0, ovTick = 0;
@@ -254,6 +259,9 @@ int main(int argc, char** argv) {
     else { engine.PublishSnapshot(); report(); }
 
     if (SimProfile::On() && profileSteps > 0) PrintProfile(profileSteps);
+#if defined(__linux__)
+    if (sampling) SampleProfiler::Report();
+#endif
 
     if (ovN) std::fprintf(stderr, "overlapping bodies outdoors: mean %.1f pairs over %ld samples\n", ovSum / ovN, ovN);
     if (!savePath.empty()) {

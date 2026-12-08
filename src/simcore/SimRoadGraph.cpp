@@ -58,7 +58,7 @@ void SimRoadGraph::Build(const std::vector<SimRoad>& roads, const std::function<
         double prevZ = elevationAt ? elevationAt(g[0].x, g[0].y) : 0.0;
         int interiorStart = (int)m_Geometry.size();
         for (size_t i = 1; i < g.size(); ++i) {
-            length += std::hypot(g[i].x - g[i - 1].x, g[i].y - g[i - 1].y);
+            length += FastHypot(g[i].x - g[i - 1].x, g[i].y - g[i - 1].y);
             if (elevationAt) { const double z = elevationAt(g[i].x, g[i].y); climb += std::abs(z - prevZ); prevZ = z; }
             const bool isNode = (i + 1 == g.size()) || uses[PointKey(g[i])] != 2;
             if (!isNode) { m_Geometry.push_back(g[i]); continue; }
@@ -100,7 +100,7 @@ int SimRoadGraph::NearestNode(double x, double y, double maxMeters) const {
             auto it = m_NodeCells.find((((cx + dx) & 0x1FFFFF) << 21) | ((cy + dy) & 0x1FFFFF));
             if (it == m_NodeCells.end()) continue;
             for (int node : it->second) {
-                double d = std::hypot(m_NodeX[node] - x, m_NodeY[node] - y);
+                double d = FastHypot(m_NodeX[node] - x, m_NodeY[node] - y);
                 if (d <= bestD) { bestD = d; best = node; }
             }
         }
@@ -117,7 +117,7 @@ std::vector<int> SimRoadGraph::NearestNodes(double x, double y, double maxMeters
             auto it = m_NodeCells.find((((cx + dx) & 0x1FFFFF) << 21) | ((cy + dy) & 0x1FFFFF));
             if (it == m_NodeCells.end()) continue;
             for (int node : it->second) {
-                const double d = std::hypot(m_NodeX[node] - x, m_NodeY[node] - y);
+                const double d = FastHypot(m_NodeX[node] - x, m_NodeY[node] - y);
                 if (d <= maxMeters) found.push_back({ d, node });
             }
         }
@@ -146,7 +146,7 @@ bool SimRoadGraph::FindPath(int from, int to, std::vector<SimPoint>& points, dou
     if (++generation == 0) { std::fill(stamp.begin(), stamp.end(), 0u); generation = 1; }
 
     const double tx = m_NodeX[to], ty = m_NodeY[to];
-    auto h = [&](int node) { return (float)(kHeuristicWeight * std::hypot(m_NodeX[node] - tx, m_NodeY[node] - ty)); };
+    auto h = [&](int node) { return (float)(kHeuristicWeight * FastHypot(m_NodeX[node] - tx, m_NodeY[node] - ty)); };
     typedef std::pair<float, int> QItem;
     std::priority_queue<QItem, std::vector<QItem>, std::greater<QItem>> open;
     stamp[from] = generation; g[from] = 0.0f; cameFromEdge[from] = -1;
@@ -204,11 +204,11 @@ void SimRoadGraph::Simplify(std::vector<SimPoint>& pts, double toleranceMeters) 
     while (!stack.empty()) {
         auto seg = stack.back(); stack.pop_back();
         const SimPoint& a = pts[seg.first]; const SimPoint& b = pts[seg.second];
-        const double dx = b.x - a.x, dy = b.y - a.y, len = std::hypot(dx, dy);
+        const double dx = b.x - a.x, dy = b.y - a.y, len = FastHypot(dx, dy);
         double worst = -1.0; size_t worstIdx = 0;
         for (size_t i = seg.first + 1; i < seg.second; ++i) {
             double d = (len > 1e-9) ? std::abs(dy * (pts[i].x - a.x) - dx * (pts[i].y - a.y)) / len
-                                    : std::hypot(pts[i].x - a.x, pts[i].y - a.y);
+                                    : FastHypot(pts[i].x - a.x, pts[i].y - a.y);
             if (d > worst) { worst = d; worstIdx = i; }
         }
         if (worst > toleranceMeters) {

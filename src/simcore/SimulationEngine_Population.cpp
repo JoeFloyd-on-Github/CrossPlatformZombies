@@ -88,7 +88,7 @@ int SimulationEngine::NearestSchool(int level, double x, double y) const {
         for (int idx : m_SchoolBuildings) {
             const SimBuilding& b = m_Buildings[idx];
             if (!accept(b.SchoolLevel)) continue;
-            double d = std::hypot(b.CenterX - x, b.CenterY - y);
+            double d = FastHypot(b.CenterX - x, b.CenterY - y);
             if (d < bestD) { bestD = d; best = idx; }
         }
         return std::make_pair(best, bestD);
@@ -108,7 +108,7 @@ int SimulationEngine::PickNearby(const std::vector<int>& candidates, double x, d
     int best = -1; double bestD = 1e300;
     for (int attempt = 0; attempt < 40; ++attempt) {
         int idx = candidates[pick(rng)];
-        double d = std::hypot(m_Buildings[idx].CenterX - x, m_Buildings[idx].CenterY - y);
+        double d = FastHypot(m_Buildings[idx].CenterX - x, m_Buildings[idx].CenterY - y);
         if (d <= maxMeters) return idx;
         if (d < bestD) { bestD = d; best = idx; }
     }
@@ -291,8 +291,8 @@ void SimulationEngine::GeneratePopulation() {
 // Everyone's first aim is home. Mothers first fetch children who aren't with them; men first go to the
 // women of their family; young children away from home wait to be collected.
 void SimulationEngine::AssignInitialGoals() {
-    auto nearHome = [&](const Human& h) { return std::hypot(h.X - h.HomeX, h.Y - h.HomeY) <= FAMILY_HOME_RADIUS_METERS; };
-    auto together = [&](const Human& a, const Human& b) { return std::hypot(a.X - b.X, a.Y - b.Y) <= REUNITE_METERS * 2.0; };
+    auto nearHome = [&](const Human& h) { return FastHypot(h.X - h.HomeX, h.Y - h.HomeY) <= FAMILY_HOME_RADIUS_METERS; };
+    auto together = [&](const Human& a, const Human& b) { return FastHypot(a.X - b.X, a.Y - b.Y) <= REUNITE_METERS * 2.0; };
 
     for (const SimFamily& f : m_Families) {
         for (int id : f.Members) {

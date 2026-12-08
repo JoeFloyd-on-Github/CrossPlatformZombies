@@ -18,7 +18,7 @@ double SimulationEngine::SightDistance(double ax, double ay, double bx, double b
 }
 
 double SimulationEngine::SightDistanceExact(double ax, double ay, double bx, double by, int ignoreA, int ignoreB) const {
-    const double len = std::hypot(bx - ax, by - ay);
+    const double len = FastHypot(bx - ax, by - ay);
     if (len < SIGHT_SAMPLE_METERS) return len;
     // Direct cell arithmetic (GetGridIdx recomputes the grid size each call; this runs millions of times a step).
     const int gs = m_CostGridSize;
@@ -60,7 +60,7 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
     bool threat = false;
     for (int k = 0; k < nSeen; ++k) {
         const Zombie& z = Zombies[seen[k]];
-        const double d = std::hypot(z.X - h.X, z.Y - h.Y);
+        const double d = FastHypot(z.X - h.X, z.Y - h.Y);
         nearest = std::min(nearest, d);
         if (d < EVADE_TOO_CLOSE_METERS || (z.State == Z_HUNTING && z.TargetHumanID == self)) threat = true;
     }
@@ -80,7 +80,7 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
     };
     auto nearestZombie = [&](double x, double y) {
         double d = 1e300;
-        for (int k = 0; k < nSeen; ++k) d = std::min(d, std::hypot(Zombies[seen[k]].X - x, Zombies[seen[k]].Y - y));
+        for (int k = 0; k < nSeen; ++k) d = std::min(d, FastHypot(Zombies[seen[k]].X - x, Zombies[seen[k]].Y - y));
         return d;
     };
 
@@ -103,7 +103,7 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
         double remaining = walk + (sprint - walk) * EVADE_MOVE_SPEED_FRACTION, effort = 0.0;
         while (remaining > 1e-6 && h.EvadeIndex < (int)h.EvadeRoute.size()) {
             const SimPoint wp = h.EvadeRoute[h.EvadeIndex];
-            const double seg = std::hypot(wp.x - h.X, wp.y - h.Y);
+            const double seg = FastHypot(wp.x - h.X, wp.y - h.Y);
             if (seg < 0.5) { h.EvadeIndex++; continue; }
             const double stepLen = std::min(remaining, seg);
             const double e0 = GetTerrainEffort(GetGridIdx(h.X, h.Y));
@@ -191,7 +191,7 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
                 const AccessResult acc = AccessFor(h, b);
                 if (acc == ACCESS_NO || (acc == ACCESS_BREAK_IN && nearest <= BREAK_IN_SAFE_METERS)) continue;
                 const double extra = acc == ACCESS_BREAK_IN ? BREAK_IN_COST_METERS : 0.0;   // Forcing a door: last resort
-                const double d = std::hypot(m_Buildings[b].DoorX - h.X, m_Buildings[b].DoorY - h.Y) + extra;
+                const double d = FastHypot(m_Buildings[b].DoorX - h.X, m_Buildings[b].DoorY - h.Y) + extra;
                 if (d < bestD && nearestZombie(m_Buildings[b].DoorX, m_Buildings[b].DoorY) >= here - 5.0) { bestD = d; bestB = b; }
             }
         if (bestB >= 0) {

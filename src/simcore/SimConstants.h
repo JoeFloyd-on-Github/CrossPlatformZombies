@@ -3,6 +3,10 @@
 #include <cmath>
 #include "SimVersion.h"
 
+// Euclidean length for map distances. std::hypot guards against overflow and underflow, which map coordinates
+// (metres, under 1e5) never need, and it cost ~18% of a step's CPU. Same result to the last bit or two.
+inline double FastHypot(double x, double y) { return std::sqrt(x * x + y * y); }
+
 // --- MATH & GEOMETRY ---
 const double PI = 3.14159265358979323846;
 const double METERS_PER_DEG_LAT = 111132.0;
@@ -395,6 +399,7 @@ const double SEPARATION_HUMAN_METERS = 0.6;        // Centre-to-centre minimum, 
 const double SEPARATION_ZOMBIE_METERS = 0.7;       // zombie-zombie
 const double SEPARATION_MIXED_METERS = 0.65;       // person-zombie (bites reach 1 m, so contact still bites)
 const double SEPARATION_MAX_PUSH_METERS = 0.5;     // Largest correction per tick
+const double ZOMBIE_OCC_CELL_METERS = 128.0;        // Cell of the persistent zombie grid (nearest-first searches out to 500 m)
 const double HUMAN_NEAR_CELL_METERS = 32.0;          // Cell of the fine human grid for short social queries (20-80 m)
 const double SEPARATION_CELL_METERS = 8.0;           // Grid cell for overlap checks (the grid is dense over the occupied area, so not too small)
 const int SEPARATION_MAX_NEIGHBOURS = 16;

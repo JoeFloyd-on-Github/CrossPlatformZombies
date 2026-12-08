@@ -61,6 +61,8 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
 ## Efficiency (docs/ARCHITECTURE.md §12)
 - `zsim --profile` prints per-step checks (queries, cells, candidates per query site), phase timers and update-section CPU; `CPZ_OVERLAPS=1` adds overlapping-body samples.
 - Human grids are persistent `SimOccupancyGrid`s (300 m detection, 32 m social, 8 m outdoor bodies) synced after each phase with the movers (`SyncHumanGrids`); anything that moves humans outside the human phase / separation must sync them, and anything that replaces the population must set `m_HumanGridsDirty`.
+- `CPZ_SAMPLE=1` samples CPU by function (perf is blocked here); `build/tests/spatial_bench` compares spatial structures. Scaling notes: ARCHITECTURE §13.
+- k-nearest / nearest queries: use `SimOccupancyGrid::ForEachNearest` (cost independent of crowd density), not a range scan. Use `FastHypot`, not `std::hypot`.
 - Size a grid's cells to the query radius it serves; prefer family/group lists over spatial queries when only kin can match.
 
 ## Region data in the sim

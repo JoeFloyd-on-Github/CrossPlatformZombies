@@ -7,7 +7,7 @@
 #include <mutex>  
 
 double SimulationEngine::GetDistance(double x1, double y1, double x2, double y2) {
-    return std::hypot(x2 - x1, y2 - y1);
+    return FastHypot(x2 - x1, y2 - y1);
 }
 
 void SimulationEngine::ConvertXYToLatLon(double x, double y, double& outLat, double& outLon) {
@@ -91,7 +91,7 @@ void SimulationEngine::SpawnEntityOnRoad(double radius, double& outX, double& ou
             if (std::abs(x) > radius || std::abs(y) > radius) continue;  // Segment leaves the world here
 
             outX = x; outY = y;
-            double len = std::hypot(p2.x - p1.x, p2.y - p1.y);
+            double len = FastHypot(p2.x - p1.x, p2.y - p1.y);
             if (len > 0) {
                 outDirX = (p2.x - p1.x) / len;
                 outDirY = (p2.y - p1.y) / len;
@@ -159,7 +159,7 @@ double SimulationEngine::GetTerrainEffort(int idx) const {
     if (gx > 0 && gx < gs - 1 && gy > 0 && gy < gs - 1) {
         double dzdx = (WorldGrid[idx + 1].Elevation - WorldGrid[idx - 1].Elevation) / (2.0 * cell);
         double dzdy = (WorldGrid[idx + gs].Elevation - WorldGrid[idx - gs].Elevation) / (2.0 * cell);
-        effort *= 1.0 + TERRAIN_EFFORT_PER_GRADE * std::hypot(dzdx, dzdy);
+        effort *= 1.0 + TERRAIN_EFFORT_PER_GRADE * FastHypot(dzdx, dzdy);
     }
     return (std::min)(effort, TERRAIN_EFFORT_WATER);
 }
@@ -189,14 +189,14 @@ std::pair<double, double> SimulationEngine::GetSmartRoadDir(double currX, double
                 double centerWy = m_Params.RadiusMeters - (ny * cellSize) - (cellSize / 2.0);
                 double vx = centerWx - currX;
                 double vy = centerWy - currY;
-                double len = std::hypot(vx, vy);
+                double len = FastHypot(vx, vy);
                 if (len > 0.001) {
                     vx /= len;
                     vy /= len;
                     double d = vx * dx + vy * dy;
                     double backX = hCX - currX;
                     double backY = hCY - currY;
-                    double backLen = std::hypot(backX, backY);
+                    double backLen = FastHypot(backX, backY);
                     bool isBacktracking = (backLen > 1.0) && ((vx * (backX / backLen) + vy * (backY / backLen)) > 0.5);
                     if (d > -0.1 && !isBacktracking) candidates.push_back({ vx, vy, d });
                 }

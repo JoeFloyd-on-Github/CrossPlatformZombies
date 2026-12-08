@@ -100,7 +100,7 @@ void SimulationEngine::LoadRegionExtras(SimFeatureSource& source) {
                     auto it = near.find(key(cx + dx, cy + dy));
                     if (it == near.end()) continue;
                     for (int i : it->second) {
-                        const double d = std::hypot(m_Buildings[i].CenterX - p.X, m_Buildings[i].CenterY - p.Y);
+                        const double d = FastHypot(m_Buildings[i].CenterX - p.X, m_Buildings[i].CenterY - p.Y);
                         if (d < best) { best = d; b = i; }
                     }
                 }
@@ -257,7 +257,7 @@ void SimulationEngine::PrepareCensusHomes() {
                     if (x < 0 || y < 0 || x >= n || y >= n) continue;
                     for (int idx : buckets[(size_t)y * n + x])
                         if (used[idx] < m_Buildings[idx].HouseholdCapacity)
-                            ringHomes.push_back({ std::hypot(m_Buildings[idx].CenterX - cx, m_Buildings[idx].CenterY - cy), idx });
+                            ringHomes.push_back({ FastHypot(m_Buildings[idx].CenterX - cx, m_Buildings[idx].CenterY - cy), idx });
                 }
                 std::sort(ringHomes.begin(), ringHomes.end());
                 for (auto [d, idx] : ringHomes) {
@@ -313,7 +313,7 @@ int SimulationEngine::PickWorkplace(double x, double y) {
     for (int attempt = 0; attempt < 60; ++attempt) {
         const size_t k = std::lower_bound(m_WorkCdf.begin(), m_WorkCdf.end(), u(rng)) - m_WorkCdf.begin();
         const int idx = m_WorkBuildings[std::min(k, m_WorkBuildings.size() - 1)];
-        const double d = std::hypot(m_Buildings[idx].CenterX - x, m_Buildings[idx].CenterY - y);
+        const double d = FastHypot(m_Buildings[idx].CenterX - x, m_Buildings[idx].CenterY - y);
         if (d <= COMMUTE_MAX_METERS) return idx;
         if (d < bestD) { bestD = d; best = idx; }
     }

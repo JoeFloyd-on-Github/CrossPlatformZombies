@@ -202,7 +202,7 @@ void SimulationEngine::PublishSnapshot() {
                 else if (h.Evasion == EVADE_TO_COVER || h.Evasion == EVADE_TO_BUILDING) coverP[s]++;
                 if (h.OutingKind != OUTING_NONE && h.OutingBuilding >= 0) {
                     const SimBuilding& ob = m_Buildings[h.OutingBuilding];
-                    const bool there = std::hypot(ob.CenterX - h.X, ob.CenterY - h.Y) <= OUTING_NEAR_METERS + std::sqrt(ob.Area) * 0.5;
+                    const bool there = FastHypot(ob.CenterX - h.X, ob.CenterY - h.Y) <= OUTING_NEAR_METERS + std::sqrt(ob.Area) * 0.5;
                     if (there && h.OutingKind == OUTING_WORK) workP[s]++;
                     else if (there && h.OutingKind == OUTING_SCHOOL) schoolP[s]++;
                     else if (!there) commuteP[s]++;

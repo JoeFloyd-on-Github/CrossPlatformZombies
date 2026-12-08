@@ -93,6 +93,45 @@ static void TestOccupancyGrid()
     CHECK(big.CellSize() >= 97.0, "oversized grid kept a %.1f m cell", big.CellSize());
 }
 
+// k-nearest with ForEachNearest must match a brute-force sort, for any k and radius.
+static void TestNearest()
+{
+    std::mt19937 rng(7);
+    const double extent = 4000.0;
+    std::uniform_real_distribution<double> pos(-extent, extent), u(0.0, 1.0);
+    std::normal_distribution<double> blob(0.0, 30.0);
+    for (double cell : { 8.0, 32.0, 64.0, 300.0 }) {
+        SimOccupancyGrid g;
+        g.Init(cell, -extent - 100, extent + 100);
+        std::vector<Pt> pts(6000);
+        for (int i = 0; i < (int)pts.size(); ++i) {
+            // Half spread out, half in tight crowds (the case that made range scans quadratic).
+            if (i % 2) pts[i] = { pos(rng), pos(rng), true };
+            else { const double cx = std::round(pos(rng) / 500) * 500, cy = std::round(pos(rng) / 500) * 500; pts[i] = { cx + blob(rng), cy + blob(rng), true }; }
+            pts[i].X = std::clamp(pts[i].X, -extent, extent); pts[i].Y = std::clamp(pts[i].Y, -extent, extent);
+            g.Place(i, pts[i].X, pts[i].Y, true);
+        }
+        for (int q = 0; q < 400; ++q) {
+            const double x = pos(rng), y = pos(rng), maxR = 20.0 + u(rng) * 600.0;
+            const int k = 1 + (int)(u(rng) * 32);
+            std::vector<std::pair<double, int>> heap;
+            g.ForEachNearest(x, y, maxR, [&](int i, double d) {
+                if ((int)heap.size() < k) { heap.push_back({ d, i }); std::push_heap(heap.begin(), heap.end()); }
+                else if (d < heap.front().first) { std::pop_heap(heap.begin(), heap.end()); heap.back() = { d, i }; std::push_heap(heap.begin(), heap.end()); }
+                return (int)heap.size() < k ? maxR : heap.front().first;
+            });
+            std::vector<double> got, want;
+            for (auto& p : heap) got.push_back(p.first);
+            for (const Pt& p : pts) { const double d = std::hypot(p.X - x, p.Y - y); if (d <= maxR) want.push_back(d); }
+            std::sort(got.begin(), got.end()); std::sort(want.begin(), want.end());
+            if ((int)want.size() > k) want.resize(k);
+            bool same = got.size() == want.size();
+            for (size_t i = 0; same && i < got.size(); ++i) same = std::abs(got[i] - want[i]) < 0.01;   // Positions stored as float
+            CHECK(same, "nearest cell %.0f k %d r %.0f: got %zu, want %zu", cell, k, maxR, got.size(), want.size());
+        }
+    }
+}
+
 int main()
 {
     TestSpatialGrid(300.0, 5000, 8000.0, false);    // Dense: big cells
@@ -100,6 +139,7 @@ int main()
     TestSpatialGrid(8.0, 20000, 8000.0, true);      // Sparse, crowded cells
     TestSpatialGrid(32.0, 3000, 500.0, true);       // Dense, crowded
     TestOccupancyGrid();
+    TestNearest();
     if (g_Failures) { std::fprintf(stderr, "%d failure(s)\n", g_Failures); return 1; }
     std::printf("grid tests passed\n");
     return 0;

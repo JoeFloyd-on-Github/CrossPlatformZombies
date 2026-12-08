@@ -23,3 +23,7 @@ endif()
 add_executable(grid_test grid_test.cpp)
 target_link_libraries(grid_test PRIVATE simcore)
 add_test(NAME grids COMMAND grid_test)
+
+# Spatial index benchmark (grids vs k-d tree vs quadtree on simulation-shaped data); not a ctest.
+add_executable(spatial_bench spatial_bench.cpp)
+target_link_libraries(spatial_bench PRIVATE simcore)

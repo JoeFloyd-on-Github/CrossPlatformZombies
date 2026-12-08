@@ -17,7 +17,7 @@ void SimulationEngine::ForEachCompanion(const Human& h, int self, double maxMete
         if (j == self || j < 0 || j >= (int)m_Brief.size()) return;
         const HumanBrief& o = m_Brief[j];
         if (!(o.Flags & HB_ACTIVE)) return;
-        const double d = std::hypot(o.X - h.X, o.Y - h.Y);
+        const double d = FastHypot(o.X - h.X, o.Y - h.Y);
         if (d <= maxMeters) fn(j, o, d);
     };
     if (h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size())
@@ -42,7 +42,7 @@ double SimulationEngine::CompanionPace(const Human& h, int self, double gx, doub
     ++m_TogetherThisStep;
     cx /= n; cy /= n;
     // Where am I relative to the companions, along the way to the goal?
-    const double gl = std::hypot(gx - h.X, gy - h.Y);
+    const double gl = FastHypot(gx - h.X, gy - h.Y);
     if (gl < 1e-6) return walk;
     const double ahead = ((h.X - cx) * (gx - h.X) + (h.Y - cy) * (gy - h.Y)) / gl;
     const double mine = std::max(0.05, HumanSpeedFactor(h));
@@ -65,10 +65,10 @@ void SimulationEngine::FleeTogether(const Human& h, int self, double& dirX, doub
     // Run at the slowest companion's pace, and steer back towards the others when drifting apart.
     const double mine = std::max(0.05, HumanSpeedFactor(h));
     dist = std::min(dist, sprint / mine * slowest);
-    const double gap = std::hypot(cx - h.X, cy - h.Y);
+    const double gap = FastHypot(cx - h.X, cy - h.Y);
     if (gap > FLEE_REGROUP_METERS) {
         const double w = std::min(2.0, gap / FLEE_REGROUP_METERS - 1.0 + 0.5);
-        const double bx = dirX + w * (cx - h.X) / gap, by = dirY + w * (cy - h.Y) / gap, bl = std::hypot(bx, by);
+        const double bx = dirX + w * (cx - h.X) / gap, by = dirY + w * (cy - h.Y) / gap, bl = FastHypot(bx, by);
         if (bl > 1e-9) { dirX = bx / bl; dirY = by / bl; }
     }
 }
@@ -87,7 +87,7 @@ void SimulationEngine::RebuildZombieFineGrid(const std::vector<int>* visZ) {
 void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::mt19937& rng) {
     // Keep a heading (RoadDirX/Y) and turn a little each step; zombies nearby push it away from them. Other
     // zombies are read at their start-of-tick positions (PrevX/PrevY), which don't change during this phase.
-    double hx = z.RoadDirX, hy = z.RoadDirY, hl = std::hypot(hx, hy);
+    double hx = z.RoadDirX, hy = z.RoadDirY, hl = FastHypot(hx, hy);
     std::uniform_real_distribution<double> ang(0.0, 2.0 * PI);
     double a = hl > 1e-9 ? std::atan2(hy, hx) : ang(rng);
     a += std::normal_distribution<double>(0.0, ZOMBIE_WANDER_TURN_SD)(rng);
@@ -95,14 +95,14 @@ void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::m
     m_ZombieFineGrid.ForEachNear(z.PrevX, z.PrevY, ZOMBIE_SPREAD_METERS, [&](int j) {
         if (j == self) return;
         const Zombie& o = Zombies[j];
-        const double ox = z.PrevX - o.PrevX, oy = z.PrevY - o.PrevY, d = std::hypot(ox, oy);
+        const double ox = z.PrevX - o.PrevX, oy = z.PrevY - o.PrevY, d = FastHypot(ox, oy);
         if (d >= ZOMBIE_SPREAD_METERS) return;
         const double w = 1.0 - d / ZOMBIE_SPREAD_METERS;
         if (d > 1e-6) { rx += w * ox / d; ry += w * oy / d; }
         else { rx += w * std::cos(self * 2.39996); ry += w * std::sin(self * 2.39996); }
     }, SimProfile::Q_ZOMBIE_SPREAD);
     dx += ZOMBIE_SPREAD_WEIGHT * rx; dy += ZOMBIE_SPREAD_WEIGHT * ry;
-    const double l = std::hypot(dx, dy);
+    const double l = FastHypot(dx, dy);
     if (l < 1e-9) return;
     dx /= l; dy /= l;
     z.RoadDirX = dx; z.RoadDirY = dy;
@@ -157,7 +157,7 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* movedH, const std:
                 posOf(other, ox, oy);
                 const bool zA = id >= nH, zB = other >= nH;
                 const double minD = zA && zB ? SEPARATION_ZOMBIE_METERS : (zA || zB ? SEPARATION_MIXED_METERS : SEPARATION_HUMAN_METERS);
-                double dx = x - ox, dy = y - oy, d = std::hypot(dx, dy);
+                double dx = x - ox, dy = y - oy, d = FastHypot(dx, dy);
                 if (d >= minD) return;
                 if (zB ? !Zombies[other - nH].IsActive : (!Humans[other].IsActive || Humans[other].IsInfected)) return;
                 if (id < other) overlapsP[s]++;
@@ -173,7 +173,7 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* movedH, const std:
             };
             m_SepHumans.ForEachNear(x, y, maxR, consider, SimProfile::Q_SEPARATION);
             m_SepZombies.ForEachNear(x, y, maxR, [&](int j) { consider(nH + j); }, SimProfile::Q_SEPARATION);
-            const double pl = std::hypot(px, py);
+            const double pl = FastHypot(px, py);
             if (pl > SEPARATION_MAX_PUSH_METERS) { px *= SEPARATION_MAX_PUSH_METERS / pl; py *= SEPARATION_MAX_PUSH_METERS / pl; }
             push[k * 2] = (float)px; push[k * 2 + 1] = (float)py;
         }
@@ -206,7 +206,7 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* movedH, const std:
         if (ids[k] < nH) movedHumans.push_back(ids[k]); else movedZombies.push_back(ids[k] - nH);
     }
     SyncHumanGrids(&movedHumans);
-    SyncZombieSeparation(&movedZombies);
+    SyncZombieGrids(&movedZombies);
 }
 
 // Mean distance from each wandering zombie to its nearest wandering neighbour (diffusion check, for the stats).
@@ -224,7 +224,7 @@ void SimulationEngine::UpdateZombieSpacing() {
         for (double r = 100.0; r <= 3200.0 && best > r; r *= 2.0)
             g.ForEachNear(Zombies[j].X, Zombies[j].Y, r, [&](int o) {
                 if (o == j || Zombies[o].State != Z_WANDERING) return;
-                best = std::min(best, std::hypot(Zombies[o].X - Zombies[j].X, Zombies[o].Y - Zombies[j].Y));
+                best = std::min(best, FastHypot(Zombies[o].X - Zombies[j].X, Zombies[o].Y - Zombies[j].Y));
             });
         if (best < 1e299) { sum += best; ++n; }
     }
@@ -247,7 +247,7 @@ long SimulationEngine::CountOverlaps() const {
             double ox, oy; at(o, ox, oy);
             const bool zA = id >= nH, zB = o >= nH;
             const double minD = zA && zB ? SEPARATION_ZOMBIE_METERS : (zA || zB ? SEPARATION_MIXED_METERS : SEPARATION_HUMAN_METERS);
-            if (std::hypot(x - ox, y - oy) < minD * 0.9) ++n;   // 10% slack: pushes are capped per tick
+            if (FastHypot(x - ox, y - oy) < minD * 0.9) ++n;   // 10% slack: pushes are capped per tick
         });
     };
     for (int i = 0; i < nH; ++i) if (Humans[i].IsActive && !Humans[i].IsInfected && !IsInside(Humans[i])) each(i);
