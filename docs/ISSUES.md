@@ -78,3 +78,6 @@ Collected from the work log in `docs/ARCHITECTURE.md` (§10–§11) and from tes
 - The real cost is the 0.5 s contact step: with line of sight ~30% of people hide near zombies and stay on it
   (day, 8 km: 852 s vs 500 s without line of sight; 1M at night: 160k people on it). Options: keep unseen,
   still, hiding people on the 5 s step; or a 1–2 s contact step (the bite test is already swept).
+- `--armed-contact` (0.5 s contact step out to gun range only for armed people; arm's reach otherwise), 8 km,
+  100k + 2k zombies, 30 steps: day 606–670 s vs 852–862 s (0.5 s set 12.8k vs 30k; infected 17–20 vs 26–27);
+  night 309 s vs 307 s alone, 190 s with `--light` (vs 212 s light only). Off by default until balance runs.

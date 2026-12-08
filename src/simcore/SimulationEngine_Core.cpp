@@ -511,6 +511,11 @@ void SimulationEngine::RunAdaptive(double dt) {
     // In the dark nobody sees further than the light allows, so far fewer entities need the short aware step.
     if (m_Params.UseLight) Rdet = (std::min)(Rdet, MaxLightRange());
     const double Rcon = (std::max)(c.GunKillRange, 1.0) + 1.0;
+    // Contact range per person: gun range for the armed, arm's reach otherwise (UseArmedContactRange). Unarmed
+    // people only interact with a zombie at bite range, and the bite test is swept over each tick's movement.
+    const double Rmelee = c.MeleeRange + 1.0;
+    const bool byArms = m_Params.UseArmedContactRange;
+    auto contactOf = [&](const Human& h) { return !byArms || (h.NumGuns > 0 && h.AmmoCount > 0) ? Rcon : Rmelee; };
     const double R = m_Params.RadiusMeters;
     const double inf = std::numeric_limits<double>::infinity();
 
@@ -592,7 +597,8 @@ void SimulationEngine::RunAdaptive(double dt) {
                 m_HumanGrid.ForEachNear(z.X, z.Y, reach, [&](int hi) {
                     const double d = std::hypot(Humans[hi].X - z.X, Humans[hi].Y - z.Y);
                     best = (std::min)(best, d);
-                    if (!sheltered[hi]) bestExposed = (std::min)(bestExposed, d);
+                    // Measured against the person's own contact range (see contactOf), relative to Rcon.
+                    if (!sheltered[hi]) bestExposed = (std::min)(bestExposed, d - contactOf(Humans[hi]) + Rcon);
                 });
                 dZ[k] = best;
                 dZExposed[k] = bestExposed;
@@ -606,7 +612,7 @@ void SimulationEngine::RunAdaptive(double dt) {
             // Sheltered people can't be bitten and shoot at a fixed rate, so they don't need the fine level. They
             // still need the aware level: they bolt from zombies at the walls (on the coarse 10 s level that
             // carried them 40 m into the besiegers and roughly 30x'd the outbreak).
-            (closest <= Rcon && !sheltered[i] ? fineH : closest <= Rdet ? awareH : coarseH).push_back(i);
+            (closest <= contactOf(Humans[i]) && !sheltered[i] ? fineH : closest <= Rdet ? awareH : coarseH).push_back(i);
         }
         for (size_t k = 0; k < nearZ.size(); ++k) {
             const int i = nearZ[k];

@@ -24,7 +24,7 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--sight-mask] [--light]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--sight-mask] [--light] [--armed-contact]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
@@ -107,10 +107,11 @@ int main(int argc, char** argv) {
         else if (a == "--lon") { p.CenterLon = std::atof(next("--lon")); centerGiven = true; }
         else if (a == "--radius") { p.RadiusMeters = std::atof(next("--radius")); radiusGiven = true; }
         else if (a == "--humans") { std::string v = next("--humans"); p.HumanCount = v == "census" ? 0 : std::atoi(v.c_str()); }
-        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = false; }
+        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = p.UseArmedContactRange = false; }
         else if (a == "--no-los") p.UseLineOfSight = false;
         else if (a == "--sight-mask") p.UseSightMask = true;
         else if (a == "--light") p.UseLight = true;
+        else if (a == "--armed-contact") p.UseArmedContactRange = true;
         else if (a == "--no-census") p.UseCensusPopulation = false;
         else if (a == "--no-jobs") p.UseJobs = false;
         else if (a == "--no-poi") p.UsePoiSupplies = false;
