@@ -49,9 +49,12 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
 - `SimulationEngine_Homes.cpp` — building doors, capped census homes, per-household home points and addresses.
 - `SimulationEngine_Routing.cpp` — cost grid (10 m) and two-level route planning (grid A* + road graph); stuck re-plans.
 - `SimulationEngine_Cover.cpp` — line of sight, hiding / taking cover / entering buildings.
+- `SimulationEngine_Access.cpp` — who may enter which building (locks, break-ins, barricades), being indoors
+  (`IsInside`: walls protect only people who went in), fleeing to shelter.
 - Commute and school return live in `SimulationEngine_Population.cpp` (OutingKind) and `PursueGoal` (GOAL_WAIT).
 - `zsim` CSV has columns for every stat these add; `docs/ARCHITECTURE.md` §11 has the before/after numbers.
-- `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only.
+- `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only;
+  `--no-access` turns off building access (anyone standing in a building counts as sheltered, as in MFC).
 
 ## Region data in the sim
 `SimulationEngine_Data.cpp`: census homes, LODES jobs, POI supplies, building levels, NOAA climate. Each has a `SimParams::Use*`
@@ -63,7 +66,7 @@ sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump
 SimWorldLoader's output changes**, or stale worlds will load.
 
 ## Versions
-- Save format: `ZOMBIESIM_V7` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
+- Save format: `ZOMBIESIM_V8` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
   older versions loadable.
 - World cache: `WORLD_CACHE_VERSION` (now 4) whenever SimWorldLoader output changes.
 

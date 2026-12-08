@@ -412,5 +412,43 @@ much into this), 9,839–9,929 are home, and 535–4,620 zombie sightings were b
 the day); early tests ran ~1,700 ms/step until running decisions were cached for 30 s, hiding was limited to
 10 minutes, and sight lines were sampled per 10 m cell. Grid lookups now use cached geometry instead of a square root per call.
 
-### 11.5 Versions
-Save format V7 (homes, per-person home and outing data); world cache v4 (OSM address, PATH roads).
+### 11.5 Building access and being indoors (`SimulationEngine_Access.cpp`, 2026-12-08)
+**Problem.** "At home" meant within 25 m of the door (`GOAL_ARRIVE_METERS`), and walls protected anyone standing in
+a building's grid cells. With access off, at 14:00 about 8,850 people counted as home but only ~5,200 were actually
+inside a building. Any building could be entered by anyone, and fleeing never looked for a way in.
+
+**Rules (as requested).**
+- Walls protect only people who went in through a door and are still inside (`Human::InsideBuilding`). Arriving
+  home means walking to the home point (`DOOR_ENTER_METERS`) and going in. Bites, sieges, fortification, zombie
+  detection of people indoors and the adaptive step levels all use this.
+- Residents always get into their own home. Other houses and apartment buildings are unlocked to outsiders with
+  `HOUSE_OPEN_TO_OUTSIDERS_CHANCE` (10%), drawn once per building.
+- A locked house can be forced: `BREAK_IN_SECONDS` (120 s) at the door, costing `BREAK_IN_DAMAGE_FRACTION` (35%) of
+  its normal strength and leaving a broken door that zombies exploit: sieges `BROKEN_DOOR_SIEGE_FACTOR` (3x) faster,
+  people inside noticed at `BROKEN_DOOR_DETECT_FACTOR` (0.6) of the range instead of 0.2. Forcing is a last resort:
+  open buildings first, weighed as `BREAK_IN_COST_METERS` of extra exposure when taking cover, never with a zombie
+  within `BREAK_IN_SAFE_METERS` (80 m), not by children under `BREAK_IN_MIN_AGE` (14).
+- Shops, offices and other non-residential buildings are open until the family or group sheltering there has put in
+  `BARRICADE_PERSON_MINUTES` (60 person-minutes); then only that family or group (and residents) get in.
+- Fleeing people look for a way in within `FLEE_SHELTER_SEARCH_METERS` (120 m) every
+  `FLEE_SHELTER_RECHECK_SECONDS` (10 s), run for its door and go in (`RunToShelter`; own home counts and wins when
+  close). Taking cover in a building and scavenging follow the same entry rules.
+- People hide only while they have seen a zombie in the last `HIDE_SIGHTING_WINDOW_SECONDS` (15 min).
+- `SimParams::UseBuildingAccess`; `zsim --no-access` (and `--legacy`) restore the old rules. Stats: indoors, running
+  to shelter, break-ins, barricaded businesses. Save format V8.
+
+**Result** (3 km pack, 10,000 humans, 10 zombies, one day, two runs each):
+
+| | Infected | Home at 14:00 | Indoors at 14:00 | Indoors after 1 day | Break-ins | Barricaded | Step ms |
+|---|---|---|---|---|---|---|---|
+| `--no-access` | 0, 1 | 9,148, 9,441 | 4,990, 5,654 | 5,348, 5,818 | - | - | 192, 129 |
+| Building access | 0, 0 | 9,201, 8,764 | 9,144, 8,738 | 9,687, 9,537 | 829, 738 | 14, 24 | 168, 231 |
+
+Without access rules about 40% of the people counted as home are standing outside their walls; with them, "home"
+and "indoors" agree. Break-ins (~800 a day) come mostly from people fleeing through streets where 90% of houses are
+locked; that is the next thing to tune if it looks too high (e.g. prefer running home or to an open shop over
+forcing a nearer door). With 10 zombies and almost no outbreak, these runs test movement and shelter, not survival.
+
+### 11.6 Versions
+Save format V8 (V7: homes, per-person home and outing data; V8: building access and who is indoors); world cache v4
+(OSM address, PATH roads).
