@@ -106,6 +106,7 @@ void SimulationEngine::InitializeBuildings(const SimParams& params)
         }
     }
     ApplyBuildingData();   // Region-pack data: building levels, stocks at real stores/police/hospitals
+    InitializeBuildingAccess();   // Which houses are unlocked to outsiders
 }
 
 int SimulationEngine::GetSimTileIdx(double x, double y) {
@@ -584,7 +585,7 @@ void SimulationEngine::RunAdaptive(double dt) {
         ParallelFor((int)nearH.size(), [&](int b, int e, unsigned) {
             for (int k = b; k < e; ++k) {
                 const Human& h = Humans[nearH[k]];
-                sheltered[nearH[k]] = (h.State == STATE_HOME_STAY && IntactBuildingAt(h.X, h.Y) >= 0) ? 1 : 0;   // Staying in, not passing through
+                sheltered[nearH[k]] = (h.State == STATE_HOME_STAY && IsInside(h)) ? 1 : 0;   // Staying in, not passing through
                 double best = inf;
                 m_ZombieGrid.ForEachNear(h.X, h.Y, reach, [&](int zi) { best = (std::min)(best, std::hypot(Zombies[zi].X - h.X, Zombies[zi].Y - h.Y)); });
                 dH[k] = best;

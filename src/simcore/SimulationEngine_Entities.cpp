@@ -106,10 +106,15 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         const bool los = m_Params.UseLineOfSight;
         double detectRange = GetDetectionRange(false, los ? -1 : currentGridIdx);
 
+        // Walked out of the building they were in (or it fell): no longer indoors.
+        if (h.InsideBuilding >= 0 && !IsInside(h)) h.InsideBuilding = -1;
+
         // --- RESOURCE SCAVENGING FROM BUILDINGS ---
+        // Only from the building they are in (with building access on, that means they went in through a door).
         if (currentGridIdx != -1) {
             const GridNode& n = WorldGrid[currentGridIdx];
-            if (n.BuildingRefID != -1 && !m_Buildings[n.BuildingRefID].IsDestroyed) {
+            if (n.BuildingRefID != -1 && !m_Buildings[n.BuildingRefID].IsDestroyed &&
+                (!m_Params.UseBuildingAccess || n.BuildingRefID == h.InsideBuilding)) {
                 SimBuilding& b = m_Buildings[n.BuildingRefID];
                 // Several slices can scavenge the same building in one step; serialize access to its stores.
                 std::lock_guard<std::mutex> bLock(m_BuildingLocks[(size_t)n.BuildingRefID % BUILDING_LOCK_STRIPES]);
@@ -200,13 +205,14 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         }
 
         // People sheltering in a standing building only react to a zombie at the door, and stay inside.
-        const bool insideIntact = IntactBuildingAt(h.X, h.Y) >= 0;
+        const bool insideIntact = IsInside(h);   // Went in through a door (building access) and still inside
         const bool sheltered = insideIntact && (h.State == STATE_HOME_STAY || h.State == STATE_COMBAT ||
                                                 h.Goal == GOAL_AT_HOME || h.Goal == GOAL_WAIT);
         if (sheltered && nearestSeen > SHELTER_ALERT_METERS) { seen = 0; awayX = awayY = 0.0; nearestSeen = 1e300; }
 
         // Humans aren't always watching: an unalerted human notices zombies in range at a per-second rate,
         // so at night (25 m detection) a zombie can get close before it's seen. Alert humans keep tracking.
+        if (seen > 0) h.LastZombieSeenSeconds = SimSeconds();
         const bool alreadyAlert = h.RefugeTimer > 0.0;
         bool noticed = false;
         if (seen > 0) {
@@ -295,6 +301,11 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         else if (h.IsPanicked && effortMeters <= -1.5) {
             // Stopped hiding to move on (Evade returned -2): carry on with their goal this step.
             effortMeters = PursueGoal(h, i, currentSpeed, dtSeconds, t_rng);
+        }
+        else if (h.IsPanicked && m_Params.UseBuildingAccess && protectee < 0 &&
+                 (effortMeters = RunToShelter(h, i, inRange, nInRange, currentSpeed, dtSeconds)) >= 0.0) {
+            // Running for a door they can get through (or forcing one, with the zombies far enough off).
+            energyMultiplier = FLEE_ENERGY_MULTIPLIER;
         }
         else if (h.IsPanicked) {
             effortMeters = 0.0;
@@ -458,7 +469,17 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     }
     case GOAL_SCAVENGE: {
         const double d = std::hypot(h.GoalX - h.X, h.GoalY - h.Y);
-        if (d <= GOAL_ARRIVE_METERS) {
+        // With building access, supplies are only found indoors: get in through the door (forcing a locked house).
+        const int target = m_Params.UseBuildingAccess ? IntactBuildingAt(h.GoalX, h.GoalY) : -1;
+        if (target >= 0 && h.InsideBuilding != target) {
+            if (d > DOOR_ENTER_METERS) return walkTo(h.GoalX, h.GoalY, walk);
+            if (!TryEnter(h, target, dtSeconds, true)) {
+                if (h.BreakInBuilding == target) { h.State = STATE_SCAVENGING; return 0.0; }   // Still forcing the door
+                setGoal(GOAL_GO_HOME, -1);                                                     // Barricaded: try elsewhere later
+                return 0.0;
+            }
+        }
+        if (target >= 0 || d <= GOAL_ARRIVE_METERS) {
             // Scavenging happens while standing in a building; give it a little time, then head back.
             h.GoalStuckSeconds += dtSeconds;
             if (h.GoalStuckSeconds > 1800.0 || (h.FoodDays >= SHARE_SPARE_FOOD_DAYS && h.WaterDays >= SHARE_SPARE_WATER_DAYS)) setGoal(GOAL_GO_HOME, -1);
@@ -469,6 +490,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     }
     case GOAL_AT_HOME: {
         if (toBase > GOAL_ARRIVE_METERS * 2.0) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Base moved (group shelter)
+        if (m_Params.UseBuildingAccess && !IsInside(h)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Outside: go in first
         // Escort duty: able members go with a group leader who sets off to scavenge (armed ones always, others sometimes).
         if (h.Age >= 16 && !IsVulnerable(h)) {
             const bool armed = h.NumGuns > 0 && h.AmmoCount > 0;
@@ -509,6 +531,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                     if (gi < 0) continue;
                     int bi = WorldGrid[gi].BuildingRefID;
                     if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
+                    if (AccessFor(h, bi) == ACCESS_NO) continue;   // Barricaded by others
                     h.GoalX = m_Buildings[bi].DoorX; h.GoalY = m_Buildings[bi].DoorY;   // In through the front door
                     setGoal(GOAL_SCAVENGE, -1);
                     return 0.0;
@@ -520,7 +543,15 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     case GOAL_GO_HOME:
     case GOAL_GO_SHELTER:
     default: {
-        if (toBase <= GOAL_ARRIVE_METERS) { h.OutingKind = OUTING_NONE; h.OutingBuilding = -1; setGoal(GOAL_AT_HOME, -1); return stayInside(); }
+        if (!m_Params.UseBuildingAccess && toBase <= GOAL_ARRIVE_METERS) { h.OutingKind = OUTING_NONE; h.OutingBuilding = -1; setGoal(GOAL_AT_HOME, -1); return stayInside(); }
+        if (m_Params.UseBuildingAccess && toBase <= DOOR_ENTER_METERS) {
+            // At the door: in they go (own home always; a group shelter if they're let in), else back to their own home.
+            const int target = baseIdx >= 0 ? baseIdx : h.HomeBuildingID;
+            if (target < 0 || TryEnter(h, target, dtSeconds, false)) {
+                h.OutingKind = OUTING_NONE; h.OutingBuilding = -1; setGoal(GOAL_AT_HOME, -1); return stayInside();
+            }
+            if (h.ShelterBuildingID >= 0 && h.ShelterBuildingID != h.HomeBuildingID) { h.ShelterBuildingID = -1; return 0.0; }
+        }
         if (h.Goal != GOAL_GO_HOME && h.Goal != GOAL_GO_SHELTER) setGoal(GOAL_GO_HOME, -1);
         // Travel as a unit: join a group leader nearby who is heading to the same shelter.
         if (baseIdx >= 0) {
@@ -755,9 +786,10 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             bool blocked = false;
             for (int q = 0; q < nc && q < SIGHT_CHECKS_PER_ZOMBIE; ++q) {
                 const Human& h = Humans[cand[q].second];
-                const int inside = IntactBuildingAt(h.X, h.Y);
+                const int inside = ShelterBuildingOf(h);
                 double limit = range;
-                if (h.State == STATE_HOME_STAY && inside >= 0) limit *= SHELTER_DETECT_FACTOR;   // Indoors: walls (as before)
+                if (h.State == STATE_HOME_STAY && inside >= 0)   // Indoors: walls (as before), less so behind a broken door
+                    limit *= m_Buildings[inside].DoorBroken ? BROKEN_DOOR_DETECT_FACTOR : SHELTER_DETECT_FACTOR;
                 else if (h.State == STATE_HIDING) limit *= HIDE_DETECT_FACTOR;
                 limit = (std::min)(limit, LightRange(h.X, h.Y));
                 const double sd = SightDistance(z.X, z.Y, h.X, h.Y, -1, inside);
@@ -772,7 +804,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         bool besieging = false;
         // Target indoors behind intact walls and we're at the door: besiege the building (UpdateBuildings
         // wears it down; once breached, the people inside can be bitten).
-        if (target >= 0 && targetDist <= SIEGE_RANGE_METERS && IntactBuildingAt(Humans[target].X, Humans[target].Y) >= 0) {
+        if (target >= 0 && targetDist <= SIEGE_RANGE_METERS && ShelterBuildingOf(Humans[target]) >= 0) {
             z.State = Z_WAITING;
             z.TargetHumanID = target;
             z.LastSeenX = Humans[target].X; z.LastSeenY = Humans[target].Y;

@@ -84,8 +84,11 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
     };
 
     // Carry on with an evasion already under way.
+    // People hide only while they have seen a zombie in the last HIDE_SIGHTING_WINDOW_SECONDS.
+    const bool recentSighting = SimSeconds() - h.LastZombieSeenSeconds <= HIDE_SIGHTING_WINDOW_SECONDS;
     if (h.Evasion == EVADE_HIDING) {
         if (!concealed(h.X, h.Y)) { h.Evasion = EVADE_NONE; return -1.0; }
+        if (!recentSighting) h.EvadeTimer = 0.0;   // No zombie seen for 15 minutes: stop hiding
         if ((h.EvadeTimer -= dtSeconds) <= 0.0) {
             // Hidden long enough and nothing is coming: carry on, ignoring zombies too far off to notice.
             h.Evasion = EVADE_NONE; h.EvadeTimer = 0.0;
@@ -112,9 +115,19 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
         ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
         moved = effort > 0;
         if (h.EvadeIndex >= (int)h.EvadeRoute.size()) {
+            if (h.Evasion == EVADE_TO_BUILDING) {
+                // At the door: in if allowed (forcing a locked house only with the zombies well away).
+                if (h.ShelterTarget >= 0 && !TryEnter(h, h.ShelterTarget, dtSeconds, nearest > BREAK_IN_SAFE_METERS)) {
+                    if (h.BreakInBuilding == h.ShelterTarget && nearest > BREAK_IN_SAFE_METERS) { h.State = STATE_HIDING; return effort; }
+                    h.Evasion = EVADE_NONE; h.ShelterTarget = -1; h.EvadeRoute.clear();
+                    return effort > 0 ? effort : -1.0;   // Locked out: choose again (or run)
+                }
+                h.EvadeRoute.clear();
+                h.Evasion = EVADE_NONE; h.ShelterTarget = -1; h.State = STATE_HOME_STAY;   // Inside: walls protect
+                return effort;
+            }
             h.EvadeRoute.clear();
-            if (h.Evasion == EVADE_TO_BUILDING) { h.Evasion = EVADE_NONE; h.State = STATE_HOME_STAY; }   // Inside: walls protect
-            else { h.Evasion = EVADE_HIDING; h.State = STATE_HIDING; h.EvadeTimer = HIDE_MAX_SECONDS; }
+            h.Evasion = EVADE_HIDING; h.State = STATE_HIDING; h.EvadeTimer = HIDE_MAX_SECONDS;
         } else {
             h.State = STATE_HIDING;   // Shown as taking cover
         }
@@ -124,6 +137,7 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
     // New decision. Costs are "metres of exposure": distance to cover, scaled by how close the zombies are.
     const double closeness = std::clamp(zombieRange / std::max(1.0, nearest), 0.0, 3.0);
     const double costFlee = EVADE_FLEE_COST_METERS * (1.0 + closeness);
+    if (!recentSighting) return -1.0;   // Nothing seen lately: no reason to hide
     if (concealed(h.X, h.Y)) { h.Evasion = EVADE_HIDING; h.State = STATE_HIDING; h.EvadeTimer = HIDE_MAX_SECONDS; return 0.0; }   // Freeze: costs nothing
 
     // Cover-aware evasion: cells a zombie can see cost more (visibility cached per cell for this search).
@@ -173,12 +187,15 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
                 if (gi < 0) continue;
                 const int b = WorldGrid[gi].BuildingRefID;
                 if (b < 0 || b == myBuilding || m_Buildings[b].IsDestroyed || m_Buildings[b].type == OUTBUILDING) continue;
-                const double d = std::hypot(m_Buildings[b].DoorX - h.X, m_Buildings[b].DoorY - h.Y);
+                const AccessResult acc = AccessFor(h, b);
+                if (acc == ACCESS_NO || (acc == ACCESS_BREAK_IN && nearest <= BREAK_IN_SAFE_METERS)) continue;
+                const double extra = acc == ACCESS_BREAK_IN ? BREAK_IN_COST_METERS : 0.0;   // Forcing a door: last resort
+                const double d = std::hypot(m_Buildings[b].DoorX - h.X, m_Buildings[b].DoorY - h.Y) + extra;
                 if (d < bestD && nearestZombie(m_Buildings[b].DoorX, m_Buildings[b].DoorY) >= here - 5.0) { bestD = d; bestB = b; }
             }
         if (bestB >= 0) {
             const double c = bestD * (1.0 + 2.0 * closeness) * EVADE_BUILDING_PREFERENCE;
-            if (c < bestCost) { bestCost = c; choice = EVADE_TO_BUILDING; bestX = m_Buildings[bestB].DoorX; bestY = m_Buildings[bestB].DoorY; }
+            if (c < bestCost) { bestCost = c; choice = EVADE_TO_BUILDING; bestX = m_Buildings[bestB].DoorX; bestY = m_Buildings[bestB].DoorY; h.ShelterTarget = bestB; }
         }
     }
     if (choice == EVADE_NONE) { h.EvadeTimer = EVADE_REDECIDE_SECONDS; return -1.0; }   // Running is cheapest

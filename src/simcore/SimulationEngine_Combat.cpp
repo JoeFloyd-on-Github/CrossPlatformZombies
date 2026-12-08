@@ -87,7 +87,7 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
             const double vx = (h.X - zz.X) - rx, vy = (h.Y - zz.Y) - ry, vv = vx * vx + vy * vy;
             const double tMin = (vv > 1e-12) ? (std::max)(0.0, (std::min)(1.0, -(rx * vx + ry * vy) / vv)) : 1.0;
             const double sweptD = (std::min)(d, std::hypot(rx + tMin * vx, ry + tMin * vy));
-            if (sweptD < 1.0 && IntactBuildingAt(h.X, h.Y) < 0) { // 1 meter bite range; walls protect people indoors until breached
+            if (sweptD < 1.0 && !IsInside(h)) { // 1 meter bite range; walls protect people who went indoors until breached
                 AddCombatEvent(CEV_BITE, h.X, h.Y, Zombies[i].X, Zombies[i].Y);
 
                 AttackEvent ae;
@@ -215,18 +215,19 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
 // Fortification: people sheltering in a standing building (13+) reinforce it and repair siege damage,
 // up to FORTIFY_MAX_FACTOR x its normal strength. Slow work, so it runs with the social update.
 void SimulationEngine::FortifyShelters(double elapsedSeconds) {
-    std::unordered_map<int, int> workers;
+    std::unordered_map<int, std::pair<int, int>> workers;   // building -> (people, one of them)
     for (const Human& h : Humans) {
         if (!h.IsActive || h.Age < CHILD_AGE || (h.State != STATE_HOME_STAY && h.State != STATE_COMBAT)) continue;
-        const int b = IntactBuildingAt(h.X, h.Y);
-        if (b >= 0) workers[b]++;
+        const int b = ShelterBuildingOf(h);
+        if (b >= 0) { auto& w = workers[b]; if (w.first++ == 0) w.second = h.ID; }
     }
     for (const auto& w : workers) {
         SimBuilding& b = m_Buildings[w.first];
         const double cap = b.MaxHealth * FORTIFY_MAX_FACTOR;
         if (b.Health < cap)
-            b.Health = (std::min)(cap, b.Health + (std::min)(w.second, FORTIFY_MAX_WORKERS) * FORTIFY_HP_PER_PERSON_HOUR * (elapsedSeconds / SECONDS_PER_HOUR));
+            b.Health = (std::min)(cap, b.Health + (std::min)(w.second.first, FORTIFY_MAX_WORKERS) * FORTIFY_HP_PER_PERSON_HOUR * (elapsedSeconds / SECONDS_PER_HOUR));
     }
+    UpdateBarricades(workers, elapsedSeconds);   // Families/groups sheltering in shops and offices barricade them
 }
 
 void SimulationEngine::UpdateBuildings(double dt) {
@@ -234,7 +235,7 @@ void SimulationEngine::UpdateBuildings(double dt) {
     for (const auto& z : Zombies) {
         // A besieging zombie batters the building its target is sheltering in.
         if (z.IsActive && z.State == Z_WAITING && z.TargetHumanID >= 0 && z.TargetHumanID < (int)Humans.size()) {
-            const int b = IntactBuildingAt(Humans[z.TargetHumanID].X, Humans[z.TargetHumanID].Y);
+            const int b = ShelterBuildingOf(Humans[z.TargetHumanID]);
             if (b >= 0) siegeCounts[b]++;
         }
     }
@@ -243,7 +244,8 @@ void SimulationEngine::UpdateBuildings(double dt) {
         SimBuilding& b = m_Buildings[p.first];
         if (b.IsDestroyed) continue;
         double defense = (b.Floors > 5) ? 0.2 : (1.0 / b.Floors);
-        b.Health -= (p.second * SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR * (dt / SECONDS_PER_HOUR) * defense);
+        const double broken = b.DoorBroken ? BROKEN_DOOR_SIEGE_FACTOR : 1.0;   // A forced door gives way faster
+        b.Health -= (p.second * SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR * (dt / SECONDS_PER_HOUR) * defense * broken);
         if (b.Health <= 0) { b.IsDestroyed = true; m_Stats.BuildingsDestroyed++; }
     }
 }

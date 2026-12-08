@@ -266,6 +266,10 @@ void SimulationEngine::GeneratePopulation() {
             double ang = unit(rng) * 2.0 * PI;
             h.MoveDirX = std::cos(ang); h.MoveDirY = std::sin(ang);
             h.State = (at == homeIdx) ? STATE_HOME_STAY : STATE_ROAMING;
+            if (m_Params.UseBuildingAccess) {   // Indoors at home, work, school or a shop
+                if (IntactBuildingAt(h.X, h.Y) != at) { h.X = place.CenterX; h.Y = place.CenterY; }
+                h.InsideBuilding = IntactBuildingAt(h.X, h.Y) == at ? at : -1;
+            }
             h.EnergyCapacity = (std::min)(1.4, (std::max)(0.6, std::normal_distribution<double>(1.0, ENERGY_CAPACITY_STDDEV)(rng)));
             h.Energy = std::uniform_real_distribution<double>(0.6, 1.0)(rng);
             // Out and about: a snack and a bottle of water at most; home stocks are picked up on arrival.

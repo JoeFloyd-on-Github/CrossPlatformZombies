@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V7";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes
+        std::string magic = "ZOMBIESIM_V8";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -80,13 +80,18 @@ void SimulationEngine::Serialize(SimArchive& ar)
         ar << (std::uint64_t)m_Homes.size();
         for (auto& hm : m_Homes) ar << hm.Building << hm.X << hm.Y << hm.Address << hm.GeneratedAddress;
         for (auto& h : Humans) ar << h.HomeID << h.OutingKind << h.OutingBuilding;
+        // V8: building access (locks, broken doors, barricades) and who is indoors.
+        for (auto& b : m_Buildings) ar << b.OpenToOutsiders << b.DoorBroken << b.BarricadeFamily << b.BarricadeGroup << b.BarricadeMinutes;
+        for (auto& h : Humans) ar << h.InsideBuilding << h.LastZombieSeenSeconds;
+        ar << (long)m_BreakIns.load();
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV7 = (magic == "ZOMBIESIM_V7");
+        const bool isV8 = (magic == "ZOMBIESIM_V8");
+        const bool isV7 = (magic == "ZOMBIESIM_V7") || isV8;
         const bool isV6 = (magic == "ZOMBIESIM_V6") || isV7;
         const bool isV5 = (magic == "ZOMBIESIM_V5") || isV6;
         const bool isV4 = (magic == "ZOMBIESIM_V4") || isV5;
@@ -211,6 +216,15 @@ void SimulationEngine::Serialize(SimArchive& ar)
             }
         } else {
             for (auto& h : Humans) h.HomeID = -1;   // Older saves: home is the building centre, no address
+        }
+        if (isV8) {
+            for (auto& b : m_Buildings) ar >> b.OpenToOutsiders >> b.DoorBroken >> b.BarricadeFamily >> b.BarricadeGroup >> b.BarricadeMinutes;
+            for (auto& h : Humans) { ar >> h.InsideBuilding >> h.LastZombieSeenSeconds; if (h.InsideBuilding >= (int)m_Buildings.size()) h.InsideBuilding = -1; }
+            long breakIns = 0; ar >> breakIns; m_BreakIns = breakIns;
+        } else {
+            // Older saves: locks drawn now; people standing in a building count as having gone in.
+            InitializeBuildingAccess();
+            for (auto& h : Humans) h.InsideBuilding = IntactBuildingAt(h.X, h.Y);
         }
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)

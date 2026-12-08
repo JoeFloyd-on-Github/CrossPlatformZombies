@@ -24,7 +24,7 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--sight-mask] [--light] [--armed-contact]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--sight-mask] [--light] [--armed-contact]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
@@ -109,6 +109,7 @@ int main(int argc, char** argv) {
         else if (a == "--humans") { std::string v = next("--humans"); p.HumanCount = v == "census" ? 0 : std::atoi(v.c_str()); }
         else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = p.UseArmedContactRange = false; }
         else if (a == "--no-los") p.UseLineOfSight = false;
+        else if (a == "--no-access") p.UseBuildingAccess = false;
         else if (a == "--sight-mask") p.UseSightMask = true;
         else if (a == "--light") p.UseLight = true;
         else if (a == "--armed-contact") p.UseArmedContactRange = true;
@@ -186,20 +187,21 @@ int main(int argc, char** argv) {
     const double startDays = elapsedDays();
 
     std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
-                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware,sun_deg,ambient_sight_m,sight_mask_mb\n");
+                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware,sun_deg,ambient_sight_m,sight_mask_mb,indoors,running_to_shelter,break_ins,barricaded\n");
     auto report = [&] {
         auto s = engine.GetSnapshot();
         if (!s) return;
         const SimStats& st = s->Stats;
         const SimParams& cur = engine.GetParams();
         double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
-        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld,%.1f,%.0f,%.1f\n",
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld,%.1f,%.0f,%.1f,%ld,%ld,%ld,%ld\n",
                     elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
                     st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
                     st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall,
                     st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep, st.StillAtWork, st.StillAtSchool, st.CommutingHome, st.HumansHiding, st.HumansTakingCover, st.DetectionsAvoided,
                     st.GridsMs, st.HumansMs, st.ZombiesMs, st.CombatMs, st.SocialMs, st.FineEntities, st.HotEntities,
-                    engine.SunAltitudeDeg(), (std::min)(engine.AmbientSightMeters(), 99999.0), engine.SightMaskBytes() / 1048576.0);
+                    engine.SunAltitudeDeg(), (std::min)(engine.AmbientSightMeters(), 99999.0), engine.SightMaskBytes() / 1048576.0,
+                    st.Indoors, st.RunningToShelter, st.BreakIns, st.BarricadedBuildings);
         std::fflush(stdout);
     };
 

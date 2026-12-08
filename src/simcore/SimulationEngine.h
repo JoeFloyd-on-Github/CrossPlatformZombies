@@ -337,6 +337,24 @@ private:
     // Picks and carries out an evasion for a panicked person; returns effort-metres moved, or < 0 to flee instead.
     double Evade(Human& h, int self, const int* seenZombies, int nSeen, double sprint, double walk, double dtSeconds, bool& moved);
 
+    // Building access (SimulationEngine_Access.cpp)
+    enum AccessResult { ACCESS_NO = 0, ACCESS_YES, ACCESS_BREAK_IN };
+    std::atomic<long> m_BreakIns{ 0 };
+    double SimSeconds() const { return m_Params.TotalSimDays * SECONDS_PER_DAY + m_Params.CurrentTimeOfDay * SECONDS_PER_HOUR; }
+    void InitializeBuildingAccess();                         // Which houses are unlocked to outsiders
+    AccessResult AccessFor(const Human& h, int b) const;
+    bool IsInside(const Human& h) const;                     // Entered a standing building and still in it
+    int ShelterBuildingOf(const Human& h) const { return IsInside(h) ? h.InsideBuilding : -1; }
+    void EnterBuilding(Human& h, int b);                     // Step in at the door (or own home point)
+    // At the door of b: enter if allowed, else force it (houses) over BREAK_IN_SECONDS. True once inside.
+    bool TryEnter(Human& h, int b, double dtSeconds, bool allowBreakIn);
+    // Nearest building whose door is within maxMeters, that h may enter (or break into), not towards the zombies.
+    int FindShelter(const Human& h, double maxMeters, const int* seen, int nSeen, bool allowBreakIn) const;
+    // Fleeing: run for an enterable building nearby (re-checked every FLEE_SHELTER_RECHECK_SECONDS) and go in.
+    // Returns effort-metres, or < 0 when there's no way in and they should just run.
+    double RunToShelter(Human& h, int self, const std::pair<double, int>* inRange, int nInRange, double sprint, double dtSeconds);
+    void UpdateBarricades(const std::unordered_map<int, std::pair<int, int>>& workers, double elapsedSeconds);
+
     // Homes and addresses (SimulationEngine_Homes.cpp)
     std::vector<SimHome> m_Homes;
     long m_HomeOverflowUnits = 0;          // Census housing units with no home in range

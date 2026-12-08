@@ -360,3 +360,21 @@ const double NOTICE_HUNTED_METERS = 30.0;          // A zombie hunting you this 
 const double HIDE_MAX_SECONDS = 600.0;             // After hiding this long with no zombie closing in, people move on...
 const double MOVE_ON_SECONDS = 600.0;              // ...and for this long ignore zombies too far away to notice them
 const double MOVE_ON_IGNORE_FRACTION = 0.5;        //    (farther than this share of the zombie detection range)
+
+// --- BUILDING ACCESS (SimulationEngine_Access.cpp) ---
+// Residents always get into their own home; other houses (and apartment buildings) are open to outsiders with
+// this chance (fixed per building at the start). Retail and office buildings are open until barricaded; then
+// only the barricading family / group gets in. Walls protect only people who have actually entered.
+const double HOUSE_OPEN_TO_OUTSIDERS_CHANCE = 0.10;
+const double DOOR_ENTER_METERS = 1.5;              // This close to a door/home point: step inside (if allowed)
+const double BREAK_IN_SECONDS = 120.0;             // Forcing a locked door takes this long at the door
+const double BREAK_IN_DAMAGE_FRACTION = 0.35;      // ...and costs the building this share of its normal strength
+const double BREAK_IN_SAFE_METERS = 80.0;          // Only tried when no zombie seen is closer than this
+const int BREAK_IN_MIN_AGE = 14;                   // Younger children don't force doors
+const double BREAK_IN_COST_METERS = 150.0;         // Forcing a door is weighed like this much extra exposure (a last resort)
+const double BROKEN_DOOR_SIEGE_FACTOR = 3.0;       // Zombies batter a building with a broken door this much faster
+const double BROKEN_DOOR_DETECT_FACTOR = 0.6;      // ...and notice people inside at this share of their range (vs SHELTER_DETECT_FACTOR)
+const double BARRICADE_PERSON_MINUTES = 60.0;      // Person-minutes of sheltering for a family/group to barricade a business
+const double FLEE_SHELTER_SEARCH_METERS = 120.0;   // People running from zombies look for a way in this far around
+const double FLEE_SHELTER_RECHECK_SECONDS = 10.0;  // ...this often
+const double HIDE_SIGHTING_WINDOW_SECONDS = 900.0; // People hide only if they've seen a zombie within this time

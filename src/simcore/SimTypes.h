@@ -33,7 +33,7 @@ enum HumanGoal { GOAL_NONE = 0, GOAL_GO_HOME, GOAL_AT_HOME, GOAL_FIND_FAMILY, GO
 enum RoadType { LOCAL = 0, SERVICE, TERTIARY, SECONDARY, PRIMARY, TRUNK, INTERSTATE, PATH };   // PATH: footway, path, track, cycleway, steps
 enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEING, STATE_COMMUTING, STATE_RETURNING, STATE_COMBAT, STATE_DEAD, STATE_ROAMING, STATE_RESTING, STATE_HIDING };
 enum ZombieState { Z_WANDERING, Z_HUNTING, Z_FOLLOWING, Z_DORMANT, Z_WAITING };
-enum EvasionKind { EVADE_NONE = 0, EVADE_HIDING, EVADE_TO_COVER, EVADE_TO_BUILDING };
+enum EvasionKind { EVADE_NONE = 0, EVADE_HIDING, EVADE_TO_COVER, EVADE_TO_BUILDING, EVADE_RUN_TO_SHELTER };
 enum OutingKind { OUTING_NONE = 0, OUTING_WORK, OUTING_SCHOOL, OUTING_SHOP };
 enum ResourceType { RES_GUN = 0, RES_WATER = 1, RES_FOOD = 2 };
 
@@ -81,7 +81,11 @@ struct SimStats {
     long CommutingHome = 0;          // Left work, school or a shop and on the way home
     long HumansHiding = 0;           // Keeping still in cover from zombies they've seen
     long HumansTakingCover = 0;      // Moving to a hiding spot or into a building
-    long DetectionsAvoided = 0;      // Zombie sightings blocked by buildings, terrain or forest (since the start)   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
+    long DetectionsAvoided = 0;
+    long BarricadedBuildings = 0;    // Businesses barricaded by a family or group
+    long BreakIns = 0;               // Doors forced (since the start)
+    long RunningToShelter = 0;       // Fleeing towards a building they can get into
+    long Indoors = 0;                // People inside a building (sheltered by its walls)      // Zombie sightings blocked by buildings, terrain or forest (since the start)   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -193,6 +197,11 @@ struct SimBuilding {
     // Main entrance: inside the footprint, on the edge facing the nearest road (centroid if no road nearby)
     double DoorX = 0, DoorY = 0;
     double DoorPerimeter = 0;        // Position of the door along the outline (metres from the first vertex)
+    // Access (SimulationEngine_Access.cpp)
+    bool OpenToOutsiders = false;    // Houses/apartments: unlocked to people who don't live there
+    bool DoorBroken = false;         // Forced open: anyone can enter, and zombies get in faster
+    int BarricadeFamily = -1, BarricadeGroup = -1;   // Barricaded business: only this family / group may enter
+    double BarricadeMinutes = 0;     // Person-minutes of sheltering towards a barricade
 };
 
 // One household's home: a point in its building (apartment units spread around the outline) and an address.
@@ -287,6 +296,13 @@ struct Human {
     int EvadeIndex = 0;
     double EvadeTimer = 0;           // Seconds until a decision to run is reconsidered / hiding time left
     double MoveOnSeconds = 0;        // Moving on after hiding: distant zombies are ignored while > 0
+    // Being indoors (SimulationEngine_Access.cpp): walls protect only someone who has entered
+    int InsideBuilding = -1;
+    double LastZombieSeenSeconds = -1e18;   // Sim time of the last zombie sighting (hiding is allowed for 15 min after)
+    int BreakInBuilding = -1;        // Forcing this building's door
+    double BreakInSeconds = 0;
+    int ShelterTarget = -1;          // Building being run / slipped to for shelter (EVADE_RUN_TO_SHELTER, EVADE_TO_BUILDING)
+    double ShelterRecheck = 0;       // Seconds until a fleeing person looks for a way in again
     double Loyalty = 0.7;           // Personality: 0 = treacherous, 1 = never betrays
     double HealthHP = 100.0;        // Injuries (betrayal violence) slow and can kill
 
@@ -390,6 +406,7 @@ struct SimParams {
     bool UseSightMask = false;        // Line of sight from a precomputed per-cell sight mask (off = trace every sight line)
     bool UseLight = false;
     bool UseArmedContactRange = false; // Only armed people get the 0.5 s contact step out to gun range (off = everyone)            // Sight limited by sun, moon, rain and street lighting (off = fixed day/night ranges)
+    bool UseBuildingAccess = true;    // Locked houses, break-ins, barricades; walls protect only people who went in
     bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)
 
     SimParams() {
