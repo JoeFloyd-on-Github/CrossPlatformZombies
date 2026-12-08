@@ -51,10 +51,12 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
 - `SimulationEngine_Cover.cpp` — line of sight, hiding / taking cover / entering buildings.
 - `SimulationEngine_Access.cpp` — who may enter which building (locks, break-ins, barricades), being indoors
   (`IsInside`: walls protect only people who went in), fleeing to shelter.
+- `SimulationEngine_Crowd.cpp` — no overlapping bodies, zombies spreading out, families/groups travelling and fleeing together.
 - Commute and school return live in `SimulationEngine_Population.cpp` (OutingKind) and `PursueGoal` (GOAL_WAIT).
 - `zsim` CSV has columns for every stat these add; `docs/ARCHITECTURE.md` §11 has the before/after numbers.
 - `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only;
-  `--no-access` turns off building access (anyone standing in a building counts as sheltered, as in MFC).
+  `--no-access` turns off building access (anyone standing in a building counts as sheltered, as in MFC);
+  `--no-crowd` turns off crowd dynamics.
 
 ## Region data in the sim
 `SimulationEngine_Data.cpp`: census homes, LODES jobs, POI supplies, building levels, NOAA climate. Each has a `SimParams::Use*`

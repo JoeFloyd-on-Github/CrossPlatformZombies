@@ -458,6 +458,58 @@ and "indoors" agree. With 10 zombies and almost no outbreak, these runs test mov
   `BREAK_IN_SAFE_METERS` and `FLEE_FORCE_DANGER_METERS` (80-200 m) away.
 Break-ins fell to 3 a day.
 
-### 11.6 Versions
+### 11.6 Crowd dynamics (`SimulationEngine_Crowd.cpp`, 2026-12-08)
+**Problem.** People and zombies could stand on the same spot, wandering zombies jittered in place (uniform random
+steps with no memory) so clumps never spread, and families walked home and fled independently.
+
+**Approach.**
+- No overlap outdoors: every `SEPARATION_INTERVAL_SECONDS` (2 s) of sim time, bodies closer than
+  `SEPARATION_HUMAN_METERS` (0.6), `SEPARATION_ZOMBIE_METERS` (0.7) or `SEPARATION_MIXED_METERS` (0.65; bites reach
+  1 m, so contact still bites) are pushed apart, half each, at most `SEPARATION_MAX_PUSH_METERS` per pass and
+  `SEPARATION_MAX_NEIGHBOURS` per body, never into a building, water or off the map. People inside buildings are
+  left alone: floor space isn't modelled (up to 16 people share a home point).
+- Wandering zombies spread like a diffusing gas: each keeps a heading that turns by `ZOMBIE_WANDER_TURN_SD`
+  (0.5 rad) per step and is pushed away from zombies within `ZOMBIE_SPREAD_METERS` (12 m) with weight
+  `ZOMBIE_SPREAD_WEIGHT`. Stat: mean distance to the nearest wandering zombie.
+- Travelling home, companions (family, and members of their strongest group if allegiance is at least
+  `PROTECT_MIN_ALLEGIANCE`) within `TRAVEL_COMPANION_METERS` (30 m) keep together: the one more than
+  `TRAVEL_LEAD_METERS` ahead waits, the one behind walks `TRAVEL_CATCH_UP` faster, otherwise everyone walks at
+  the slowest one's pace.
+- Fleeing, companions within `FLEE_COMPANION_METERS` (25 m) run at the slowest one's pace and steer back
+  together when more than `FLEE_REGROUP_METERS` (8 m) from their centre. Near the map edge (`FLEE_EDGE_METERS`)
+  people run along it instead of piling into it.
+- `SimParams::UseCrowdDynamics`; `zsim --no-crowd` (and `--legacy`).
+
+**Problems found while testing (200 zombies, 0.1 day).** About a million overlaps per step: fleeing people piled
+up against the map edge, and people who had "entered" a building whose door and centre fall in neighbours' grid
+cells stood outside its walls. Both fixed (run along the edge; enter at the building's nearest own cell). The
+overlap pass first used 2 m grid cells, which the dense spatial grid turned into ~9 million cells per tick
+(+3.5 s per step); 8 m cells and the 2 s interval bring it to ~0.3 s. Step time with 200 zombies:
+1.6-2.0 s with crowd dynamics, 1.1-1.5 s without.
+
+**Result.**
+
+Zombie spreading, tested directly: 200 zombies released at one point with nobody nearby (3 km pack):
+
+| Minutes | RMS spread, crowd | RMS spread, `--no-crowd` | Mean nearest neighbour, crowd | ...`--no-crowd` |
+|---|---|---|---|---|
+| 15 | 194 m | 57 m | 19 m | 7 m |
+| 60 | 524 m | 122 m | 54 m | 13 m |
+| 120 | 733 m | 169 m | 81 m | 20 m |
+
+The crowd pushes outward fast while dense, then slows as it thins, like a diffusing gas; the old uniform jitter
+barely spreads it. The closest pair stays at or above the 0.7 m minimum after the first pass (0.5 m without).
+
+One-day runs (10,000 humans, 10 zombies, two each):
+
+| | Infected | Indoors at 14:00 | Indoors after 1 day | Most people moving together | Step ms |
+|---|---|---|---|---|---|
+| Crowd dynamics | 1, 4 | 8,738, 8,640 | 9,598, 9,684 | 10,445, 8,252 | 511, 337 |
+| `--no-crowd` | 1, 0 | 8,800, 8,891 | 9,735, 9,773 | - | 336, 210 |
+
+Families waiting for each other get indoors slightly later. With 10 zombies every zombie is hunting or besieging
+within the first hour, so these runs can't show spreading; the release test above does.
+
+### 11.7 Versions
 Save format V8 (V7: homes, per-person home and outing data; V8: building access and who is indoors); world cache v4
 (OSM address, PATH roads).
