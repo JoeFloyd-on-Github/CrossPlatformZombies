@@ -66,7 +66,9 @@ void main() {
         if (sl > 1e-6) { side = sd.x / sl; away = sd.y > 0.0 ? 1.0 : 0.0; }
     }
 
-    float hPx = max(heightSize.w, heightSize.z * params.w * 0.5 * params.z / w);
+    // Sizes are exaggerated (x1.6) to read at a distance; close up, where 3D bodies take over, back to true size.
+    float px = heightSize.z * params.w * 0.5 * params.z / w;
+    float hPx = max(heightSize.w, px * mix(1.0, 1.0 / 1.6, smoothstep(12.0, 26.0, px / 1.6)));
     const float aspect = 0.6;                          // Half-width / height: room for reaching arms and weapons
     clip.x += corner.x * hPx * aspect * 2.0 / params.y * clip.w;
     clip.y += (corner.y + 1.0) * 0.5 * hPx * 2.0 / params.z * clip.w;

@@ -2,6 +2,7 @@
 #include "RegionPack.h"
 
 #include <QDate>
+#include <cstdio>
 #include <QDir>
 #include <QMetaObject>
 #include <QTimer>
@@ -33,6 +34,7 @@ SimController::SimController(QObject* parent) : QObject(parent) {
 
 SimController::~SimController() {
     if (m_LoadThread.joinable()) m_LoadThread.join();
+    if (m_AvatarThread.joinable()) m_AvatarThread.join();
     m_StopSim = true;
     if (m_SimThread.joinable()) m_SimThread.join();
 }
@@ -40,6 +42,27 @@ SimController::~SimController() {
 std::shared_ptr<const render::WorldMeshes> SimController::meshes() const {
     std::lock_guard<std::mutex> lk(m_MeshMutex);
     return m_Loaded ? m_Meshes : nullptr;
+}
+
+void SimController::loadAvatars(const QString& path, int limit) {
+    if (m_AvatarThread.joinable()) m_AvatarThread.join();
+    m_AvatarLimit = limit;
+    if (limit <= 0) return;
+    m_AvatarThread = std::thread([this, file = path.toStdString()] {
+        auto lib = std::make_shared<render::AvatarLibrary>();
+        std::string err;
+        if (!lib->Load(file, err)) {
+            std::fprintf(stderr, "3D people off: %s\n", err.c_str());
+            return;
+        }
+        std::lock_guard<std::mutex> lk(m_MeshMutex);
+        m_Avatars = std::move(lib);
+    });
+}
+
+std::shared_ptr<const render::AvatarLibrary> SimController::avatars() const {
+    std::lock_guard<std::mutex> lk(m_MeshMutex);
+    return m_AvatarLimit > 0 ? m_Avatars : nullptr;
 }
 
 bool SimController::running() const { return m_Loaded && !m_Engine->IsPaused(); }
@@ -183,8 +206,9 @@ QVariantList SimController::speedPresets() const { QVariantList l; for (double s
 
 // ---------------------------------------------------------------- Map actions
 
-void SimController::placeHuman(double x, double y) { if (m_Loaded) m_Engine->SpawnHumanAt(x, y); }
-void SimController::placeZombie(double x, double y) { if (m_Loaded) m_Engine->SpawnZombieAt(x, y); }
+// Placing shows at once, even while paused.
+void SimController::placeHuman(double x, double y) { if (m_Loaded) { m_Engine->SpawnHumanAt(x, y); m_Engine->PublishSnapshot(); } }
+void SimController::placeZombie(double x, double y) { if (m_Loaded) { m_Engine->SpawnZombieAt(x, y); m_Engine->PublishSnapshot(); } }
 void SimController::removeNearest(double x, double y, double r, bool human) { if (m_Loaded) m_Engine->RemoveNearestEntity(x, y, r, human); }
 void SimController::placeResource(double x, double y, int type, int kind, double amount) {
     if (!m_Loaded) return;

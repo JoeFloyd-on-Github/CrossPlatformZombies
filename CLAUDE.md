@@ -10,6 +10,10 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
 - `src/cli/zsim.cpp` — headless runner (load CSVs or a save, run N sim days, print stats CSV). Use it for balance runs
   and benchmarks instead of driving the UI.
 - `src/render/` — Qt-free world geometry for the GPU (terrain, buildings, roads in 1 km chunks; land-cover texture).
+  `AvatarPack` (file format, BC3/BC5 codecs) and `Avatars` (who looks like what, posing, `FigureAnimator`) for 3D people.
+- `src/avatars/` — `zsim import-avatars`: Rocketbox FBX/TGA → `data/avatars/avatars.bin` (ufbx in `third_party/ufbx`).
+  `src/gisdata/AvatarFetch.cpp` is `zsim fetch-avatars` (downloads Rocketbox, MIT, into `data/rocketbox`). ARCHITECTURE §14.
+  Re-run import-avatars after changing the importer (skin masks, categories): the pack is not rebuilt by the build.
 - `src/app/` — Qt 6 Quick application. `SimController` loads packs and runs the paced sim thread; `MapItem` /
   `MapRenderer` (`QQuickRhiItem`) draw with Qt RHI. Shaders share a uniform block that must match `Globals` in MapItem.cpp.
   `OverlayItem` draws combat lines/labels with QPainter using the same `ViewMath.h` camera; `SnapshotTimeline.h`
@@ -18,7 +22,9 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
   `render::ItemVertex` and MapRenderer's `ItemInstance` must match item.vert), on the drawn surface (`WorldMeshes::SurfaceAt`: terrain triangles, or a road ribbon).
   `agent.vert/frag` draw jointed figures (walk cycles from `Globals.world.w`, combat poses from the snapshot's `RF_*`
   flags); people indoors go in a second pass without the depth test (pale, through roofs). `AgentInstance` must match
-  agent.vert's inputs. `mesh.frag` draws homes' windows from `render::Vertex` wu/wv and the alpha byte; doors are geometry.
+  agent.vert's inputs. The nearest people outdoors (`--avatar-count`, default 48) are 3D bodies instead (`BuildAvatars`;
+  `avatar.vert/frag`, zombie decay in the shader); their sprites are uploaded with no size. `render::AvatarVertex` and
+  MapRenderer's `AvatarInstance` must match avatar.vert; the palette texture is a row per figure, 3 texels per bone. `mesh.frag` draws homes' windows from `render::Vertex` wu/wv and the alpha byte; doors are geometry.
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
@@ -42,11 +48,15 @@ build/src/cli/zsim --pack data/fairfax-3km-pack --humans 10000 --step 60 --days 
 build/src/cli/zsim --pack data/fairfax-3km-pack --humans census --legacy ...            # census head count; MFC model
 build/src/cli/zsim --data DIR_WITH_MFC_CSVS --radius 3000 ...                             # the MFC app's CSV files
 build/src/cli/zsim import-csv --data DIR_WITH_MFC_CSVS --out data/mfc-pack --lat .. --lon .. --radius ..
+build/src/cli/zsim fetch-avatars && build/src/cli/zsim import-avatars    # 3D people: data/rocketbox (7.4 GB) -> data/avatars/avatars.bin
+cmake -S . -B build -DCPZ_AVATAR_PACK=$PWD/data/avatars/avatars.bin    # adds avatar_test (feet on the ground; build/tests/avatar_test PACK DIR draws poses)
 cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && ctest)        # world-cache + homes tests
 ```
 `build/src/app/CrossPlatformZombies --pack data/fairfax-3km-pack --run --camera 30,40,350 --screenshot out.png`
 loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks). Test aids:
-`--street EYE[,PITCH]`, `--follow human|zombie`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`. Slow-motion holds the clock while
+`--street EYE[,PITCH]`, `--follow human|zombie`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`,
+`--spawn human|zombie,X,Y[,N]` (a group at a spot; shows even while paused), `--avatars FILE`, `--avatar-count N` (0 = sprites only);
+env `CPZ_DECAY=spread|D` (zombie decay shown, for screenshots), `CPZ_AVATAR_DEBUG=1` (CPU ms per frame of the 3D people). Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
 
@@ -101,6 +111,7 @@ SimWorldLoader's output changes**, or stale worlds will load.
 - Save format: `ZOMBIESIM_V9` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
   older versions loadable.
 - World cache: `WORLD_CACHE_VERSION` (now 7) whenever SimWorldLoader output changes.
+- Avatar pack: `kAvatarPackVersion` (AvatarPack.h, now 1) whenever the pack layout changes; then re-run import-avatars.
 
 ## Balance runs
 Compare two or more runs per variant (single runs vary a lot). Copy the zsim binary first (`cp build/src/cli/zsim data/runs/zsim_x`)

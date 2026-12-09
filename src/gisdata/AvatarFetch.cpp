@@ -1,4 +1,5 @@
 #include "AvatarFetch.h"
+#include "AvatarPack.h"
 
 #include <cpl_http.h>
 #include <cpl_json.h>
@@ -54,17 +55,6 @@ bool EndsWith(const std::string& s, const std::string& end) { return s.size() >=
 
 } // namespace
 
-const std::vector<std::string>& RocketboxClips() {
-    static const std::vector<std::string> clips = {
-        "xy/m_walk_neutral_01", "xy/m_walk_neutral_02", "xy/m_walk_neutral_03", "xy/f_walk_neutral_01", "xy/f_walk_neutral_02", "xy/f_walk_neutral_03",
-        "xy/m_walk_slow_01", "xy/f_walk_slow_01", "xy/m_walk_fast_01", "xy/f_walk_fast_01", "xy/m_run_neutral_01", "xy/f_run_neutral_01",
-        "xy/m_run_fast_01", "xy/f_run_fast_01", "xy/f_walk_injured", "xy/f_walk_bruised", "xy/m_walk_bruised", "xy/f_walk_drunk", "xy/m_walk_drunk",
-        "xy/f_run_injured", "xy/m_run_injured",
-        "static/m_idle_neutral_01", "static/m_idle_neutral_02", "static/f_idle_neutral_01", "static/f_idle_neutral_02", "static/m_idle_look_around_01",
-        "static/f_idle_look_around_01", "static/m_idle_breathe_01", "static/f_idle_breathe_01", "static/m_crouch_idle", "static/f_crouch_idle" };
-    return clips;
-}
-
 bool FetchAvatars(const AvatarFetchOptions& opts, std::string& error, const std::function<void(const std::string&)>& log) {
     // The repository's file list (one request), then the files wanted from it.
     const std::string treeUrl = "https://api.github.com/repos/" + opts.repo + "/git/trees/" + opts.branch + "?recursive=1";
@@ -107,7 +97,7 @@ bool FetchAvatars(const AvatarFetchOptions& opts, std::string& error, const std:
         }
     }
     size_t clips = 0;
-    for (const std::string& c : RocketboxClips()) {
+    for (const std::string& c : render::RocketboxClips()) {
         const size_t slash = c.find('/');
         if (add("Assets/Animations/all_animations_max_motextr_" + c.substr(0, slash) + "/" + c.substr(slash + 1) + ".max.fbx")) ++clips;
         else log("not in the repository: clip " + c);

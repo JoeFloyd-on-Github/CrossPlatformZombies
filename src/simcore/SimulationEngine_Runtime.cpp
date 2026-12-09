@@ -230,6 +230,7 @@ void SimulationEngine::PublishSnapshot() {
                 }
                 r.MeleeType = h.MeleeType;
                 r.Name = h.Name;
+                r.Look = PersonLook(h.ID);
                 r.Via = via(h.Track);
             }
         });
@@ -261,7 +262,8 @@ void SimulationEngine::PublishSnapshot() {
             if (z.StunSeconds > 0.0) r.Flags |= RF_STUNNED;
             else if (z.State == Z_HUNTING && FastHypot(z.LastSeenX - z.X, z.LastSeenY - z.Y) <= RENDER_BITE_METERS) r.Flags |= RF_BITING;
             r.Via = via(z.Track);
-            r.Name = z.Name; r.FormerSex = z.FormerSex;
+            r.Name = z.Name; r.FormerSex = z.FormerSex; r.FormerAge = z.FormerAge;
+            r.Look = ZombieLook(z.OriginalHumanID, z.ID);
         }
         m_Stats.FollowingSounds = followingMoans;
         long onGround = 0;

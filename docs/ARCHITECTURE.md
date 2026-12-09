@@ -32,12 +32,14 @@ all tuning in `SimConstants.h`.
 | GPU | **Qt RHI** via `QQuickRhiItem` (Vulkan / Metal / D3D12 / OpenGL picked at runtime), shaders in GLSL 450 compiled by `qsb` (Qt ShaderTools) | One renderer, native backend per OS |
 | GIS I/O | **GDAL/OGR 3.8+** (GeoPackage, GeoTIFF/COG, OSM PBF, Shapefile, GeoParquet, FlatGeobuf), **PROJ** | Reads every format the data sources ship in |
 | Triangulation | `earcut.hpp` (polygons), own ribbon builder for roads | Small, header-only |
+| People's bodies | Microsoft **Rocketbox** avatars and motion clips (MIT), read by **ufbx** (`third_party/ufbx`, MIT / public domain) | 115 photo-textured, rigged people with mocap, free to ship |
 | Offline storage | GeoPackage (SQLite) for vectors, Cloud-Optimized GeoTIFF for rasters, plus a binary **world cache** (memory-mapped) | Standard, inspectable in QGIS; cache gives sub-second loads |
 | Networking | `QNetworkAccessManager` (downloader only) | The simulation never touches the network |
 | Tests | Catch2 + a headless `zsim` CLI | Balance runs and benchmarks without a window (replaces the PowerShell UI scripting) |
 
 Licence note: Qt under LGPLv3 (dynamic linking) is fine for this project; OSM data is ODbL and needs
-on-screen attribution, which the map will show.
+on-screen attribution, which the map will show. Rocketbox is MIT: its `LICENSE.md` is downloaded with
+the avatars (`data/rocketbox/LICENSE.md`) and must go with any copy of the converted pack.
 
 ---
 
@@ -715,3 +717,92 @@ Other GIS-side candidates:
   snapping queries;
 - caching the grid legs between building doors and their road access nodes, since routing is ~14 % of CPU and
   each plan re-runs grid A* at both ends.
+
+## 14. People in 3D (2026-12-09)
+
+People near the camera are drawn as photo-textured, skinned 3D bodies instead of sprites. Each person keeps one
+body for life, and a zombie keeps the body of the person it was, now visibly dead.
+
+### 14.1 Data: Rocketbox → avatar pack
+- `zsim fetch-avatars` (`src/gisdata/AvatarFetch.cpp`) downloads the needed part of
+  [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) into `data/rocketbox`: about 7.4 GB, 821
+  files, resumable. That is each avatar's FBX with its colour and normal textures (no specular), 31 motion clips and the licence.
+- `zsim import-avatars` (`src/avatars/AvatarImport.cpp`, ufbx, own TGA reader and BC encoders) writes
+  `data/avatars/avatars.bin` (303 MB) in about 10 s:
+  - **Bodies:** 115 avatars: 40 in Adults, 4 children, 71 in Professions (business, sports, work clothes, uniforms).
+    0.99 M triangles and 82 shared skeleton bones in all; children's `Bip02` bones are renamed `Bip01`.
+    Upstream lists Female_Party_01/02 a second time under Professions, as an FBX with no textures; those copies are
+    skipped. Bodies whose body texture is at least half skin (a swimsuit, swimming trunks) are marked
+    `AC_SWIMWEAR` and never chosen.
+  - **Textures:** 353 layers, one per material, at 512² with full mip chains: colour as BC3, normals as BC5.
+    Skin layers carry a skin mask in alpha: closeness in chroma (ycbcr) to the face's skin tone, measured at the
+    cheeks and nose. On the body it is also matched to the hands' tone, which is often another shade, when that is
+    close to the face's (so gloves don't count). Hair and lashes carry coverage.
+  - **Vertices:** up to four bone weights, tangents, and a region (eye, mouth, hand) taken from the bone they move with.
+  - **Clips:** sampled at 30 fps. Forward travel is measured, giving the clip's natural speed, then taken out so clips
+    play on the spot; the hip motion is centred.
+- Stature is measured to the eyes (eye height ÷ 0.933), so hats and big hair don't count.
+
+### 14.2 Who looks like what (`render::AvatarLibrary::Choose`)
+Everything comes from `PersonLook(ID)` (SimTypes.h), a hash of the human's ID; zombies use `OriginalHumanID`.
+Nothing is saved.
+- **Body:** chosen by sex. Adults wear everyday clothes 79% of the time (adult, party and business outfits),
+  work clothes 12% (chef, construction, delivery, gardener, medical, forestry), uniforms 6% (police, fire,
+  military, pilot, security) and a sports kit 3% (under 60). Children under 13 get a child body; teenagers get everyday adults, scaled.
+- **Height:** CDC median stature for age and sex (adults 1.757 m men, 1.62 m women), a normal spread (sd 7–7.5 cm;
+  4.5% for children), and shrinking after 50.
+- **Build:** 0.93–1.08 sideways and front to back, a little wider after 40.
+- **Clothes:** everyday clothes are recoloured: above the hips, a hue turn (60% of people), saturation and value;
+  below, mostly value. Work clothes and uniforms are left as they are.
+- **Age:** grey hair from 45 (on the hair cards and the hair painted on the head). A stoop from 75, slow walk from 70.
+- **Gait:** each person has their own walk and idle clip, chosen among the variants for their sex.
+
+### 14.3 Animation (`render::FigureAnimator`, `AvatarLibrary::Pose`)
+- **Clips:**
+  - picked by what the person is doing: idle, look around, breathe; crouch when hiding;
+  - walking picked by simulated speed: walk slow, walk, walk fast, run, run fast; the elderly walk slow;
+  - zombies: injured, bruised or drunk walks; injured runs above 2.2 m/s.
+  - Changes cross-fade over 0.3 s.
+- **Walk cycles:** follow the ground covered on screen, so feet don't slide, up to 1.7× the clip's own pace (beyond
+  that, in time-lapse, they glide).
+- **Retargeting:** each body keeps its own bone lengths and takes the clip's rotations; the hip height is scaled by
+  the ratio of the hip heights.
+- **Overrides:** swing a bone about its pivot in skeleton space, weighted:
+  - melee swing (raise, strike, recover);
+  - shouldered gun;
+  - drawn bow;
+  - zombie bite lunge with grabbing arms;
+  - stun stagger;
+  - zombie arms held out (45% of zombies when standing, every zombie when hunting);
+  - stoop.
+- **Turning:** at up to 7 rad/s towards the way they move, or towards the fight.
+- **Check:** `tests/avatar_test` walks every body through a cycle and checks the feet stay within 6 cm of the ground,
+  the height, and that they face +x. With an output folder it draws side and front views of every pose.
+
+### 14.4 Drawing (`MapRenderer::BuildAvatars`, `shaders/avatar.vert/frag`)
+- **Which people:** everyone outdoors in view who would stand at least 26 px tall, nearest first, up to
+  `--avatar-count` (default 48). The rest, and everyone indoors, stay sprites; a sprite drawn as a body is uploaded with no size.
+  Sprites shrink from their 1.6× exaggeration to true size between 12 and 26 px, so the hand-over doesn't jump.
+- **Finding them:** only people whose walk this step passes within reach are looked at. They are gathered once per
+  snapshot, or again when the camera moves 100 m, so the full population is never scanned per frame.
+- **Posing:** on the CPU into a palette texture (RGBA32F, a row per figure, 3 texels per bone); the GPU skins with
+  four bones. One instanced draw per body.
+- **Textures:** BC3/BC5 texture arrays, or decoded RGBA8/RG8 from the second mip level on GPUs without them.
+- **Shading:** as the 3D items: hemisphere and sun, wrapped light on skin, normal maps, alpha-tested hair. Shadows
+  are a soft patch at the feet plus an ellipse cast from the sun, drawn with the items' shadows.
+- **Zombie decay** (`Decay` 0..1; even a fresh zombie is plainly dead):
+  - **Skin:** drained grey-green, livid mottling and veins; brown rot and open wet wounds as it decays.
+  - **Face:** milky eyes; patchy blood round the mouth running down the chin and front.
+  - **Clothes:** dirt, old brown blood, blood on the upper front, and from decay 0.15 rips with frayed edges showing
+    shadowed flesh.
+  - **Hair:** thinning and matted.
+  - **Placement:** stains are placed in the bind pose, so they move with the body.
+
+### 14.5 Cost
+On this VM (llvmpipe, no GPU), with 100,000 people, a street-level view and 48 bodies, the CPU side takes
+0.6–1.1 ms per frame: 0.2 ms choosing, about 1 ms posing (21 µs per body). Before the gathering above, choosing
+scanned every snapshot record each frame and took 3.5 ms.
+The GPU side is up to 48 × ~8.6k triangles and 125 + 125 MB of BC textures (here 188 MB decoded at half size).
+llvmpipe draws close-ups full of bodies at 1–3 fps; frame rates have to be measured on real hardware.
+`--avatar-count 0` turns 3D people off, as does a missing pack (the app prints why).
+

@@ -5,6 +5,7 @@
 #include "SimulationEngine.h"
 #include "RegionFetch.h"
 #include "AvatarFetch.h"
+#include "AvatarImport.h"
 #include "RegionPack.h"
 #include "SimProfile.h"
 #include "SampleProfiler.h"
@@ -126,11 +127,33 @@ int FetchAvatarsMain(int argc, char** argv) {
     return 0;
 }
 
+// zsim import-avatars --src DIR --out FILE [--tex N] [--only A,B]: Rocketbox library -> avatar pack for the app.
+int ImportAvatarsMain(int argc, char** argv) {
+    avatars::ImportOptions o;
+    o.sourceDir = "data/rocketbox";
+    o.outFile = "data/avatars/avatars.bin";
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--src") o.sourceDir = next();
+        else if (a == "--out") o.outFile = next();
+        else if (a == "--tex") o.textureSize = std::atoi(next().c_str());
+        else if (a == "--only") o.only = next();
+        else if (a == "--threads") o.threads = std::atoi(next().c_str());
+        else { std::fprintf(stderr, "usage: zsim import-avatars [--src data/rocketbox] [--out data/avatars/avatars.bin] [--tex 512] [--only NAME,...] [--threads N]\n"); return 2; }
+    }
+    std::string err;
+    const bool ok = avatars::ImportRocketbox(o, err, [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); });
+    if (!ok) { std::fprintf(stderr, "import-avatars: %s\n", err.c_str()); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     int namesToPrint = 0;
+    if (argc > 1 && std::string(argv[1]) == "import-avatars") return ImportAvatarsMain(argc, argv);
+    if (argc > 1 && std::string(argv[1]) == "fetch-avatars") return FetchAvatarsMain(argc, argv);
     if (argc > 1 && std::string(argv[1]) == "fetch") return FetchMain(argc, argv, false);
     if (argc > 1 && std::string(argv[1]) == "import-csv") return FetchMain(argc, argv, true);
-    if (argc > 1 && std::string(argv[1]) == "fetch-avatars") return FetchAvatarsMain(argc, argv);
 
     SimParams p;
     std::string packDir;

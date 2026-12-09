@@ -36,8 +36,11 @@ int main(int argc, char* argv[]) {
     QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
     QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
     QCommandLineOption noSlowMoOpt("no-slowmo", "Don't slow down for combat in view.");
+    QCommandLineOption avatarsOpt("avatars", "People's 3D bodies: avatar pack (zsim import-avatars; default data/avatars/avatars.bin).", "file", "data/avatars/avatars.bin");
+    QCommandLineOption avatarCountOpt("avatar-count", "Most people drawn as 3D bodies at once, nearest first (default 48; 0 = sprites only).", "n", "48");
+    QCommandLineOption spawnOpt("spawn", "Testing: once loaded, place N people or zombies round a point (repeatable): human|zombie,X,Y[,N].", "spec");
     QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
-    cli.addOptions({ dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    cli.addOptions({ avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -95,6 +98,17 @@ int main(int argc, char* argv[]) {
                 });
                 poll->start(500);
             }
+        for (const QString& sp : cli.values(spawnOpt)) {
+            const QStringList f = sp.split(',');
+            const bool zombie = f.value(0) == "zombie";
+            const double x = f.value(1).toDouble(), y = f.value(2).toDouble();
+            const int n = std::max(1, f.value(3, "1").toInt());
+            for (int i = 0; i < n; ++i) {   // A loose cluster (golden-angle spiral, ~1.2 m apart)
+                const double r = 1.2 * std::sqrt(double(i)), a = i * 2.39996;
+                if (zombie) controller.placeZombie(x + r * std::cos(a), y + r * std::sin(a));
+                else controller.placeHuman(x + r * std::cos(a), y + r * std::sin(a));
+            }
+        }
         for (const QString& d : cli.values(dropOpt)) {
             int type = 0, kind = 0; double x = 0, y = 0, amount = -1;
             if (SimulationEngine::ParseDrop(d.toStdString(), type, kind, x, y, amount)) controller.placeResource(x, y, type, kind, amount);
@@ -132,6 +146,7 @@ int main(int argc, char* argv[]) {
         }
     });
 
+    controller.loadAvatars(cli.value(avatarsOpt), cli.value(avatarCountOpt).toInt());
     if (cli.isSet(openOpt)) controller.loadSave(cli.value(openOpt));
     else if (cli.isSet(packOpt))
         controller.loadPack(cli.value(packOpt), cli.value(humansOpt) == "census" ? -1 : cli.value(humansOpt).toInt(),

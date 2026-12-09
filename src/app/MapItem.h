@@ -19,6 +19,7 @@
 #include "ViewMath.h"
 #include "WorldMeshes.h"
 #include "ItemModels.h"
+#include "Avatars.h"
 
 class MapItem : public QQuickRhiItem {
     Q_OBJECT
@@ -131,6 +132,7 @@ private:
     struct Pile { float x, y, z, radius, height; quint32 first, count, shadowFirst, shadowCount; };
 
     void CreatePipelines();
+    void CreateAvatarPipeline();
     void RebuildBindings();
     void BuildPiles();                                 // New snapshot: lay out every pile on the ground
     void BuildItemInstances(const ViewSetup& v);       // Each frame: the piles big enough to see, grouped by model
@@ -138,6 +140,20 @@ private:
     void UploadMesh(QRhiResourceUpdateBatch* rub, GpuMesh& gm, const render::Mesh& m);
     void UploadBuildingStatus(QRhiResourceUpdateBatch* rub);
     void BuildInstances();
+    // People's 3D bodies (render::AvatarLibrary): the nearest figures in view (up to SimController::avatarLimit),
+    // posed on the CPU into a palette texture and skinned on the GPU; their sprites are hidden. Everyone else,
+    // and everyone indoors, stays a sprite.
+    struct AvatarInstance {   // 80 bytes, matches avatar.vert's per-instance inputs
+        float posYaw[4];      // x, y, ground z, heading (radians)
+        float scale[4];       // height scale, width scale, palette row, hip height (cm, bind pose)
+        float top[4];         // clothes above the hips: hue turn, saturation, value; grey hair 0..1
+        float bottom[4];      // below the hips: hue turn, saturation, value; zombie decay (-1: alive)
+        float extra[4];       // seed 0..1, eye height (cm, bind pose), avatar index (not used by the shader), unused
+    };
+    struct AvatarDraw { quint32 avatar, first, count; };
+    bool UploadAvatars(QRhiResourceUpdateBatch* rub);   // Once the library has loaded; false if it can't be shown
+    void BuildAvatars(const ViewSetup& v);              // Each frame: choose, animate and pose the 3D figures
+    void UploadSprites(QRhiResourceUpdateBatch* rub, bool full);   // Sprites, hiding those drawn in 3D
 
     QRhi* m_Rhi = nullptr;
     QRhiRenderPassDescriptor* m_RpDesc = nullptr;
@@ -159,6 +175,28 @@ private:
     std::vector<AgentInstance> m_Instances;
     quint32 m_InstanceCapacity = 0, m_InstanceCount = 0, m_OutdoorCount = 0;   // Outdoor figures first, then indoor ones
     QElapsedTimer m_AnimClock;   // Animation time for walk cycles and fights (Globals.world.w)
+    std::vector<quint32> m_HumanSprite, m_ZombieSprite;   // Sprite instance of each snapshot human / zombie (~0u indoors)
+
+    std::shared_ptr<const render::AvatarLibrary> m_AvatarLib, m_UploadedAvatarLib;
+    bool m_AvatarsFailed = false;
+    int m_AvatarLimit = 0, m_PaletteRows = 0, m_PaletteWidth = 0;
+    std::unique_ptr<QRhiBuffer> m_AvatarVbuf, m_AvatarIbuf, m_AvatarInstBuf;
+    std::unique_ptr<QRhiTexture> m_AvatarColor, m_AvatarNormal, m_Palette;
+    std::unique_ptr<QRhiSampler> m_AvatarSampler;
+    std::unique_ptr<QRhiShaderResourceBindings> m_AvatarSrb;
+    std::unique_ptr<QRhiGraphicsPipeline> m_AvatarPipe;
+    render::FigureAnimator m_Animator;
+    std::vector<AvatarInstance> m_AvatarInstances;
+    std::vector<AvatarDraw> m_AvatarDraws;
+    std::vector<float> m_PaletteData;
+    std::vector<quint32> m_HiddenSprites, m_HiddenOnGpu;   // Sprite instances shown as 3D bodies (this frame / uploaded)
+    std::vector<ItemInstance> m_AvatarShadows;             // Their shadows (drawn with the items' shadows)
+    double m_LastAvatarTime = -1.0;
+    // People near the camera (latest positions), gathered once per snapshot or when the camera moves far:
+    // the per-frame choice only looks at these. Index i < humans: human i, else zombie i - humans.
+    std::vector<quint32> m_NearPeople;
+    const RenderSnapshot* m_NearSnapshot = nullptr;
+    float m_NearX = 0, m_NearY = 0, m_NearReach = 0;
 
     // Things on the ground: 3D models (render::ItemModels) drawn per model with instancing, over soft shadows.
     std::unique_ptr<QRhiGraphicsPipeline> m_ItemPipe, m_ItemShadowPipe;

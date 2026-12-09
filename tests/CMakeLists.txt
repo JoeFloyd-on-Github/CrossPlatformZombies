@@ -39,3 +39,11 @@ add_test(NAME grids COMMAND grid_test)
 # Spatial index benchmark (grids vs k-d tree vs quadtree on simulation-shaped data); not a ctest.
 add_executable(spatial_bench spatial_bench.cpp)
 target_link_libraries(spatial_bench PRIVATE simcore)
+
+# Avatar posing (needs an avatar pack: zsim import-avatars, then cmake -DCPZ_AVATAR_PACK=data/avatars/avatars.bin).
+add_executable(avatar_test avatar_test.cpp)
+target_link_libraries(avatar_test PRIVATE render)
+set(CPZ_AVATAR_PACK "" CACHE FILEPATH "Avatar pack used by avatar_test")
+if(CPZ_AVATAR_PACK)
+  add_test(NAME avatars COMMAND avatar_test ${CPZ_AVATAR_PACK})
+endif()

@@ -7,7 +7,10 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <algorithm>
+#include <iterator>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -407,6 +410,9 @@ void MapRenderer::initialize(QRhiCommandBuffer* cb) {
         m_UploadedWorld.reset(); m_UploadedStatus.reset();
         m_Terrain = {}; m_Buildings = {}; m_Roads = {};
         m_Ubuf.reset(); m_LandTex.reset(); m_StatusTex.reset(); m_InstanceBuf.reset(); m_InstanceCapacity = 0;
+        m_AvatarPipe.reset(); m_AvatarSrb.reset(); m_AvatarVbuf.reset(); m_AvatarIbuf.reset(); m_AvatarInstBuf.reset();
+        m_AvatarColor.reset(); m_AvatarNormal.reset(); m_Palette.reset(); m_AvatarSampler.reset();
+        m_UploadedAvatarLib.reset(); m_AvatarsFailed = false; m_HiddenOnGpu.clear();
         m_Rhi = rhi();
     }
     if (!m_TerrainPipe || m_RpDesc != renderTarget()->renderPassDescriptor() || m_SampleCount != renderTarget()->sampleCount())
@@ -561,6 +567,132 @@ void MapRenderer::CreatePipelines() {
     };
     m_ItemPipe = makeItemPipe(false);
     m_ItemShadowPipe = makeItemPipe(true);
+    if (m_AvatarSrb) CreateAvatarPipeline();
+}
+
+void MapRenderer::CreateAvatarPipeline() {
+    std::unique_ptr<QRhiGraphicsPipeline> p(m_Rhi->newGraphicsPipeline());
+    p->setShaderStages({ { QRhiShaderStage::Vertex, LoadShader(":/shaders/avatar.vert.qsb") },
+                         { QRhiShaderStage::Fragment, LoadShader(":/shaders/avatar.frag.qsb") } });
+    QRhiVertexInputLayout layout;
+    layout.setBindings({ { sizeof(render::AvatarVertex) }, { sizeof(AvatarInstance), QRhiVertexInputBinding::PerInstance } });
+    layout.setAttributes({
+        { 0, 0, QRhiVertexInputAttribute::Float3, 0 },
+        { 0, 1, QRhiVertexInputAttribute::Float3, 12 },
+        { 0, 2, QRhiVertexInputAttribute::Float4, 24 },
+        { 0, 3, QRhiVertexInputAttribute::Float2, 40 },
+        { 0, 4, QRhiVertexInputAttribute::UNormByte4, 48 },
+        { 0, 5, QRhiVertexInputAttribute::UNormByte4, 52 },
+        { 0, 6, QRhiVertexInputAttribute::UNormByte4, 56 },
+        { 1, 7, QRhiVertexInputAttribute::Float4, 0 },
+        { 1, 8, QRhiVertexInputAttribute::Float4, 16 },
+        { 1, 9, QRhiVertexInputAttribute::Float4, 32 },
+        { 1, 10, QRhiVertexInputAttribute::Float4, 48 },
+        { 1, 11, QRhiVertexInputAttribute::Float4, 64 },
+    });
+    p->setVertexInputLayout(layout);
+    p->setShaderResourceBindings(m_AvatarSrb.get());
+    p->setRenderPassDescriptor(m_RpDesc);
+    p->setSampleCount(m_SampleCount);
+    p->setDepthTest(true);
+    p->setDepthWrite(true);
+    p->setCullMode(QRhiGraphicsPipeline::None);   // Hair cards are single sheets
+    p->create();
+    m_AvatarPipe = std::move(p);
+}
+
+// The avatar pack on the GPU: one vertex and index buffer for every body, colour and normal texture arrays (BC3 /
+// BC5 as stored, or decoded from the second mip level where the GPU lacks them), and the pose palette texture.
+bool MapRenderer::UploadAvatars(QRhiResourceUpdateBatch* rub) {
+    const render::AvatarPack& pack = m_AvatarLib->Pack();
+    if (!m_Rhi->isFeatureSupported(QRhi::TextureArrays) || !m_Rhi->isTextureFormatSupported(QRhiTexture::RGBA32F)) {
+        std::fprintf(stderr, "3D people off: the GPU backend lacks texture arrays or float textures\n");
+        return false;
+    }
+    if ((int)pack.layerCount > m_Rhi->resourceLimit(QRhi::TextureArraySizeMax)) {
+        std::fprintf(stderr, "3D people off: %u texture layers, the GPU allows %d\n", pack.layerCount, m_Rhi->resourceLimit(QRhi::TextureArraySizeMax));
+        return false;
+    }
+    m_AvatarVbuf.reset(m_Rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(pack.vertices.size() * sizeof(render::AvatarVertex))));
+    m_AvatarVbuf->create();
+    rub->uploadStaticBuffer(m_AvatarVbuf.get(), pack.vertices.data());
+    m_AvatarIbuf.reset(m_Rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, quint32(pack.indices.size() * sizeof(quint32))));
+    m_AvatarIbuf->create();
+    rub->uploadStaticBuffer(m_AvatarIbuf.get(), pack.indices.data());
+
+    const bool bc = m_Rhi->isTextureFormatSupported(QRhiTexture::BC3) && m_Rhi->isTextureFormatSupported(QRhiTexture::BC5);
+    const int skip = bc ? 0 : 1;   // Decoded: from half size, to keep memory in bounds
+    const int size = int(pack.texSize) >> skip, levels = int(pack.mipLevels) - skip;
+    m_AvatarColor.reset(m_Rhi->newTextureArray(bc ? QRhiTexture::BC3 : QRhiTexture::RGBA8, int(pack.layerCount), QSize(size, size), 1, QRhiTexture::MipMapped));
+    m_AvatarNormal.reset(m_Rhi->newTextureArray(bc ? QRhiTexture::BC5 : QRhiTexture::RG8, int(pack.layerCount), QSize(size, size), 1, QRhiTexture::MipMapped));
+    if (!m_AvatarColor->create() || !m_AvatarNormal->create()) {
+        std::fprintf(stderr, "3D people off: could not create the avatar textures\n");
+        return false;
+    }
+    QList<QRhiTextureUploadEntry> colorEntries, normalEntries;
+    std::vector<quint8> rgba, rg;
+    for (quint32 l = 0; l < pack.layerCount; ++l) {
+        size_t offset = l * pack.LayerBytes();
+        for (int m = 0; m < int(pack.mipLevels); ++m) {
+            const size_t bytes = pack.MipBytes(quint32(m));
+            const quint8* c = pack.colorData.data() + offset;
+            const quint8* n = pack.normalData.data() + offset;
+            offset += bytes;
+            if (m < skip) continue;
+            if (bc) {
+                colorEntries.append(QRhiTextureUploadEntry(int(l), m, QRhiTextureSubresourceUploadDescription(c, quint32(bytes))));
+                normalEntries.append(QRhiTextureUploadEntry(int(l), m, QRhiTextureSubresourceUploadDescription(n, quint32(bytes))));
+                continue;
+            }
+            const int s = std::max(1, int(pack.texSize) >> m), blocks = std::max(1, s / 4);
+            rgba.assign(size_t(s) * s * 4, 0);
+            rg.assign(size_t(s) * s * 2, 0);
+            for (int by = 0; by < blocks; ++by)
+                for (int bx = 0; bx < blocks; ++bx) {
+                    quint8 cb[64], nb[32];
+                    render::DecodeBC3Block(c + (size_t(by) * blocks + bx) * 16, cb);
+                    render::DecodeBC5Block(n + (size_t(by) * blocks + bx) * 16, nb);
+                    for (int y = 0; y < 4 && by * 4 + y < s; ++y)
+                        for (int x = 0; x < 4 && bx * 4 + x < s; ++x) {
+                            const size_t px = size_t(by * 4 + y) * s + bx * 4 + x;
+                            std::memcpy(&rgba[px * 4], &cb[(y * 4 + x) * 4], 4);
+                            std::memcpy(&rg[px * 2], &nb[(y * 4 + x) * 2], 2);
+                        }
+                }
+            colorEntries.append(QRhiTextureUploadEntry(int(l), m - skip, QRhiTextureSubresourceUploadDescription(rgba.data(), quint32(rgba.size()))));
+            normalEntries.append(QRhiTextureUploadEntry(int(l), m - skip, QRhiTextureSubresourceUploadDescription(rg.data(), quint32(rg.size()))));
+        }
+    }
+    (void)levels;
+    QRhiTextureUploadDescription colorDesc, normalDesc;
+    colorDesc.setEntries(colorEntries.begin(), colorEntries.end());
+    normalDesc.setEntries(normalEntries.begin(), normalEntries.end());
+    rub->uploadTexture(m_AvatarColor.get(), colorDesc);
+    rub->uploadTexture(m_AvatarNormal.get(), normalDesc);
+
+    m_PaletteWidth = std::max(1, m_AvatarLib->MaxClusters() * 3);
+    m_PaletteRows = std::max(1, m_AvatarLimit);
+    m_Palette.reset(m_Rhi->newTexture(QRhiTexture::RGBA32F, QSize(m_PaletteWidth, m_PaletteRows)));
+    m_Palette->create();
+    m_PaletteData.assign(size_t(m_PaletteWidth) * m_PaletteRows * 4, 0.0f);
+    m_AvatarInstBuf.reset(m_Rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, quint32(m_PaletteRows * sizeof(AvatarInstance))));
+    m_AvatarInstBuf->create();
+    m_AvatarSampler.reset(m_Rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Repeat, QRhiSampler::Repeat));
+    m_AvatarSampler->create();
+    m_AvatarSrb.reset(m_Rhi->newShaderResourceBindings());
+    const auto uboStages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+    m_AvatarSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(0, uboStages, m_Ubuf.get()),
+        QRhiShaderResourceBinding::sampledTexture(3, QRhiShaderResourceBinding::VertexStage, m_Palette.get(), m_NearestSampler.get()),
+        QRhiShaderResourceBinding::sampledTexture(4, QRhiShaderResourceBinding::FragmentStage, m_AvatarColor.get(), m_AvatarSampler.get()),
+        QRhiShaderResourceBinding::sampledTexture(5, QRhiShaderResourceBinding::FragmentStage, m_AvatarNormal.get(), m_AvatarSampler.get()),
+    });
+    m_AvatarSrb->create();
+    CreateAvatarPipeline();
+    m_UploadedAvatarLib = m_AvatarLib;
+    std::fprintf(stderr, "3D people: %zu bodies, %u texture layers (%s), up to %d at once\n", pack.avatars.size(), pack.layerCount,
+                 bc ? "BC3/BC5" : "decoded, half size", m_PaletteRows);
+    return true;
 }
 
 void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
@@ -568,6 +700,8 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     m_Camera = item->camera();
     m_Controller = item->controller();
     m_World = m_Controller ? m_Controller->meshes() : nullptr;
+    m_AvatarLib = m_Controller ? m_Controller->avatars() : nullptr;
+    m_AvatarLimit = m_Controller ? m_Controller->avatarLimit() : 0;
     if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
         if (m_Timeline.Update(eng->GetSnapshot())) m_InstancesDirty = true;
     } else if (m_Timeline.Current()) {
@@ -580,8 +714,9 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
         m_Fps = m_Frames * 1000.0 / m_FpsTimer.restart();
         m_Frames = 0;
     }
-    const QString stats = m_World ? QString("%1 fps  |  %2k of %3k tris drawn  |  %4 agents").arg(m_Fps, 0, 'f', 0)
+    const QString stats = m_World ? QString("%1 fps  |  %2k of %3k tris drawn  |  %4 agents, %5 in 3D").arg(m_Fps, 0, 'f', 0)
                                         .arg(m_DrawnTriangles / 1000).arg(m_World->TriangleCount() / 1000).arg(m_InstanceCount)
+                                        .arg(m_AvatarInstances.size())
                                   : QString("%1 fps").arg(m_Fps, 0, 'f', 0);
     item->reportFrame(m_Rhi ? QString::fromLatin1(m_Rhi->backendName()) : QString(), stats);
 }
@@ -655,6 +790,8 @@ static quint8 DrawnWeapon(unsigned char meleeType) {
 void MapRenderer::BuildInstances() {
     m_Instances.clear();
     m_OutdoorCount = 0;
+    m_HumanSprite.clear();
+    m_ZombieSprite.clear();
     const RenderSnapshot* cur = m_Timeline.Current();
     if (!cur || !m_World) return;
     const render::HeightField& hf = m_World->height;
@@ -669,7 +806,9 @@ void MapRenderer::BuildInstances() {
         a.heightSize[2] = size; a.heightSize[3] = minPx;
         std::memcpy(a.color, c, 4);
         std::memcpy(a.anim, anim, 4);
+        const quint32 index = (anim[0] & AF_INSIDE) ? ~0u : quint32(m_Instances.size());   // Outdoor ones may be drawn in 3D
         ((anim[0] & AF_INSIDE) ? indoor : m_Instances).push_back(a);
+        return index;
     };
     auto angleByte = [](float dx, float dy) {
         float ang = std::atan2(dy, dx);
@@ -695,7 +834,7 @@ void MapRenderer::BuildInstances() {
         if ((h.FaceX != 0.0f || h.FaceY != 0.0f) && anim[1] != ACT_NONE) { anim[0] |= AF_FACE; anim[2] = angleByte(h.FaceX, h.FaceY); }
         // Figure height by age (children are smaller); at least 7 px on screen. Indoors a little smaller.
         const float height = (h.Age < 6 ? 1.0f : h.Age < 13 ? 1.35f : 1.75f) * ((h.Flags & RF_INSIDE) ? 0.85f : 1.0f);
-        add(px, py, h.Via, h.X, h.Y, height * 1.6f, h.Age < 13 ? 6.0f : 8.0f, c, anim);   // x1.6: readable at street scale
+        m_HumanSprite.push_back(add(px, py, h.Via, h.X, h.Y, height * 1.6f, h.Age < 13 ? 6.0f : 8.0f, c, anim));   // x1.6: readable at street scale
     }
     // Zombies last so they draw over humans at the same depth, and a little bigger.
     for (const RenderZombie& z : cur->Zombies) {
@@ -712,7 +851,7 @@ void MapRenderer::BuildInstances() {
             const float dx = z.TargetX - z.X, dy = z.TargetY - z.Y;
             if (dx != 0.0f || dy != 0.0f) { anim[0] |= AF_FACE; anim[2] = angleByte(dx, dy); }
         }
-        add(px, py, z.Via, z.X, z.Y, 1.8f * 1.6f, 10.0f, c, anim);
+        m_ZombieSprite.push_back(add(px, py, z.Via, z.X, z.Y, 1.8f * 1.6f, 10.0f, c, anim));
     }
     m_OutdoorCount = quint32(m_Instances.size());
     m_Instances.insert(m_Instances.end(), indoor.begin(), indoor.end());
@@ -766,7 +905,7 @@ void MapRenderer::BuildPiles() {
 void MapRenderer::BuildItemInstances(const ViewSetup& v) {
     m_ItemInstances.clear();
     std::fill(std::begin(m_ItemCount), std::end(m_ItemCount), 0u);
-    if (m_Piles.empty()) return;
+    if (m_Piles.empty() && m_AvatarShadows.empty()) return;
     const QMatrix4x4& m = v.viewProj;
     const QVector4D r0 = m.row(0), r1 = m.row(1), r2 = m.row(2), r3 = m.row(3);
     const QVector4D planes[5] = { r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2 };
@@ -783,11 +922,14 @@ void MapRenderer::BuildItemInstances(const ViewSetup& v) {
         m_ItemCount[render::IM_SHADOW] += p.shadowCount;
         for (quint32 i = 0; i < p.count; ++i) ++m_ItemCount[m_PileObjects[p.first + i].model];
     }
+    m_ItemCount[render::IM_SHADOW] += quint32(m_AvatarShadows.size());   // Under the 3D people
     quint32 total = 0;
     for (int k = 0; k < render::IM_COUNT; ++k) { m_ItemFirst[k] = total; total += m_ItemCount[k]; }
     m_ItemInstances.resize(total);
     quint32 next[render::IM_COUNT];
     std::copy(std::begin(m_ItemFirst), std::end(m_ItemFirst), next);
+    std::copy(m_AvatarShadows.begin(), m_AvatarShadows.end(), m_ItemInstances.begin() + next[render::IM_SHADOW]);
+    next[render::IM_SHADOW] += quint32(m_AvatarShadows.size());
     for (const Pile* p : shown) {
         std::copy_n(m_PileShadows.begin() + p->shadowFirst, p->shadowCount, m_ItemInstances.begin() + next[render::IM_SHADOW]);
         next[render::IM_SHADOW] += p->shadowCount;
@@ -799,6 +941,211 @@ void MapRenderer::BuildItemInstances(const ViewSetup& v) {
             std::memcpy(it.tint, o.tint, 4);
         }
     }
+}
+
+// The people near the camera as 3D bodies: everyone outdoors in view whose figure would stand at least
+// kAvatarMinPx tall on screen, nearest first, up to the limit. Each is animated (render::FigureAnimator), posed into
+// its palette row, given a soft shadow cast away from the sun, and its sprite is hidden.
+// The sprites: all of them when a new snapshot arrives, else just those that started or stopped being drawn in
+// 3D. A hidden sprite is uploaded with no size (agent.vert then draws nothing).
+void MapRenderer::UploadSprites(QRhiResourceUpdateBatch* rub, bool full) {
+    auto hidden = [](AgentInstance a) { a.heightSize[2] = 0.0f; a.heightSize[3] = 0.0f; return a; };
+    std::sort(m_HiddenSprites.begin(), m_HiddenSprites.end());
+    if (full) {
+        m_InstanceCount = quint32(m_Instances.size());
+        if (m_InstanceCount > m_InstanceCapacity || !m_InstanceBuf) {
+            m_InstanceCapacity = std::max<quint32>(1024, m_InstanceCount + m_InstanceCount / 4);
+            m_InstanceBuf.reset(m_Rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, m_InstanceCapacity * sizeof(AgentInstance)));
+            m_InstanceBuf->create();
+        }
+        if (m_InstanceCount) {
+            if (m_HiddenSprites.empty()) {
+                rub->updateDynamicBuffer(m_InstanceBuf.get(), 0, m_InstanceCount * sizeof(AgentInstance), m_Instances.data());
+            } else {
+                std::vector<AgentInstance> copy = m_Instances;
+                for (quint32 i : m_HiddenSprites) if (i < copy.size()) copy[i] = hidden(copy[i]);
+                rub->updateDynamicBuffer(m_InstanceBuf.get(), 0, m_InstanceCount * sizeof(AgentInstance), copy.data());
+            }
+        }
+    } else if (m_InstanceBuf) {
+        std::vector<quint32> show, hide;
+        std::set_difference(m_HiddenOnGpu.begin(), m_HiddenOnGpu.end(), m_HiddenSprites.begin(), m_HiddenSprites.end(), std::back_inserter(show));
+        std::set_difference(m_HiddenSprites.begin(), m_HiddenSprites.end(), m_HiddenOnGpu.begin(), m_HiddenOnGpu.end(), std::back_inserter(hide));
+        for (quint32 i : show)
+            if (i < m_Instances.size()) rub->updateDynamicBuffer(m_InstanceBuf.get(), i * sizeof(AgentInstance), sizeof(AgentInstance), &m_Instances[i]);
+        for (quint32 i : hide)
+            if (i < m_Instances.size()) { const AgentInstance a = hidden(m_Instances[i]); rub->updateDynamicBuffer(m_InstanceBuf.get(), i * sizeof(AgentInstance), sizeof(AgentInstance), &a); }
+    }
+    m_HiddenOnGpu = m_HiddenSprites;
+}
+
+static const float kAvatarMinPx = 26.0f;
+
+void MapRenderer::BuildAvatars(const ViewSetup& v) {
+    QElapsedTimer cpu;
+    cpu.start();
+    struct Report {   // CPZ_AVATAR_DEBUG: CPU time of this pass (choosing, then animating and posing), once a second
+        QElapsedTimer& t; size_t& n; double& select;
+        ~Report() {
+            static double sum = 0, sel = 0, frames = 0; static QElapsedTimer clock;
+            if (!std::getenv("CPZ_AVATAR_DEBUG")) return;
+            if (!clock.isValid()) clock.start();
+            sum += t.nsecsElapsed() / 1e6; sel += select; ++frames;
+            if (clock.elapsed() > 1000) {
+                std::fprintf(stderr, "3D people: %zu, %.2f ms CPU per frame (choosing %.2f)\n", n, sum / frames, sel / frames);
+                sum = sel = frames = 0; clock.restart();
+            }
+        }
+    };
+    size_t count = 0;
+    double selectMs = 0;
+    Report report{ cpu, count, selectMs };
+    m_AvatarInstances.clear();
+    m_AvatarDraws.clear();
+    m_HiddenSprites.clear();
+    m_AvatarShadows.clear();
+    const RenderSnapshot* cur = m_Timeline.Current();
+    if (!cur || !m_World || !m_UploadedAvatarLib || !m_AvatarPipe || m_AvatarLimit <= 0) { m_Animator.Clear(); return; }
+    const render::AvatarLibrary& lib = *m_UploadedAvatarLib;
+    if (!m_AnimClock.isValid()) m_AnimClock.start();
+    const double now = m_AnimClock.elapsed() / 1000.0;
+    const float dt = m_LastAvatarTime < 0 ? 0.0f : float(now - m_LastAvatarTime);
+    m_LastAvatarTime = now;
+
+    const QMatrix4x4& m = v.viewProj;
+    const QVector4D r0 = m.row(0), r1 = m.row(1), r2 = m.row(2), r3 = m.row(3);
+    const QVector4D planes[5] = { r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2 };
+    const float maxDist = 1.8f * v.focalPx / kAvatarMinPx;
+    const render::HeightField& hf = m_World->height;
+    struct Cand { float dist, x, y; int index; bool zombie; };
+    std::vector<Cand> cands;
+    auto consider = [&](float x, float y, int index, bool zombie) {
+        const float dx = x - v.eye.x(), dy = y - v.eye.y();
+        if (dx * dx + dy * dy > maxDist * maxDist) return;
+        const QVector3D c(x, y, hf.At(x, y) + 0.9f);
+        const float dist = (c - v.eye).length();
+        if (dist > maxDist) return;
+        for (const QVector4D& pl : planes)
+            if (QVector3D::dotProduct(pl.toVector3D(), c) + pl.w() < -1.2f * pl.toVector3D().length()) return;
+        cands.push_back({ dist, x, y, index, zombie });
+    };
+    // Cheap rejections first: nothing can be close enough when the camera is high. Otherwise only people whose
+    // walk this step (previous position, corners, latest) passes within reach are looked at; they are gathered once
+    // per snapshot, or again when the camera has moved 100 m.
+    const bool lowCamera = v.eye.z() - hf.At(v.eye.x(), v.eye.y()) < maxDist;
+    const size_t nh = std::min(cur->Humans.size(), m_HumanSprite.size()), nz = std::min(cur->Zombies.size(), m_ZombieSprite.size());
+    if (lowCamera && (m_NearSnapshot != cur || std::fabs(v.eye.x() - m_NearX) > 100.0f || std::fabs(v.eye.y() - m_NearY) > 100.0f || m_NearReach < maxDist)) {
+        m_NearPeople.clear();
+        m_NearSnapshot = cur; m_NearX = v.eye.x(); m_NearY = v.eye.y(); m_NearReach = maxDist;
+        const float r = maxDist + 100.0f;
+        auto passes = [&](float px, float py, const RenderVia& via, float x, float y) {
+            float lx = std::min(px, x), hx = std::max(px, x), ly = std::min(py, y), hy = std::max(py, y);
+            for (int k = 0; k < via.N && k < 2; ++k) { lx = std::min(lx, via.X[k]); hx = std::max(hx, via.X[k]); ly = std::min(ly, via.Y[k]); hy = std::max(hy, via.Y[k]); }
+            return hx >= m_NearX - r && lx <= m_NearX + r && hy >= m_NearY - r && ly <= m_NearY + r;
+        };
+        float px, py;
+        for (size_t i = 0; i < nh; ++i) {
+            const RenderHuman& h = cur->Humans[i];
+            if (m_HumanSprite[i] == ~0u) continue;   // Indoors: sprites through the roof
+            m_Timeline.PrevHuman(h, px, py);
+            if (passes(px, py, h.Via, h.X, h.Y)) m_NearPeople.push_back(quint32(i));
+        }
+        for (size_t i = 0; i < nz; ++i) {
+            const RenderZombie& z = cur->Zombies[i];
+            m_Timeline.PrevZombie(z, px, py);
+            if (passes(px, py, z.Via, z.X, z.Y)) m_NearPeople.push_back(quint32(nh + i));
+        }
+    }
+    for (size_t k = 0; lowCamera && k < m_NearPeople.size(); ++k) {
+        const quint32 i = m_NearPeople[k];
+        float x, y;
+        if (i < nh) { m_Timeline.Display(cur->Humans[i], x, y); consider(x, y, int(i), false); }
+        else { m_Timeline.Display(cur->Zombies[i - nh], x, y); consider(x, y, int(i - nh), true); }
+    }
+    const size_t shown = std::min(cands.size(), size_t(std::min(m_AvatarLimit, m_PaletteRows)));
+    std::partial_sort(cands.begin(), cands.begin() + shown, cands.end(), [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+    selectMs = cpu.nsecsElapsed() / 1e6;
+
+    auto pathLength = [](float px, float py, const RenderVia& via, float x, float y) {
+        float len = 0, ax = px, ay = py;
+        for (int k = 0; k < via.N && k < 2; ++k) { len += std::hypot(via.X[k] - ax, via.Y[k] - ay); ax = via.X[k]; ay = via.Y[k]; }
+        return len + std::hypot(x - ax, y - ay);
+    };
+    const float step = float(std::max(cur->StepSeconds, 1e-3));
+    const QVector3D sun = kSunDir.normalized();
+    const float sunLen = std::sqrt(sun.x() * sun.x() + sun.y() * sun.y()), sunH = sunLen / sun.z();
+    const float awayX = -sun.x() / std::max(sunLen, 1e-3f), awayY = -sun.y() / std::max(sunLen, 1e-3f);
+    const float shadowYaw = std::atan2(awayY, awayX);
+    const char* decayTest = std::getenv("CPZ_DECAY");   // Screenshots: a fixed decay, or "spread" (by ID)
+    for (size_t k = 0; k < shown; ++k) {
+        const Cand& cd = cands[k];
+        render::FigureFrame f;
+        f.x = cd.x; f.y = cd.y;
+        float px, py;
+        float decay = -1.0f;
+        if (!cd.zombie) {
+            const RenderHuman& h = cur->Humans[cd.index];
+            m_Timeline.PrevHuman(h, px, py);
+            f.key = quint32(h.ID) * 2u;
+            f.simSpeed = pathLength(px, py, h.Via, h.X, h.Y) / step;
+            f.look = h.Look; f.female = h.Sex == GENDER_FEMALE; f.age = h.Age;
+            f.hiding = (h.Flags & RF_HIDING) != 0;
+            f.hurrying = h.State == STATE_FLEEING;
+            f.action = (h.Flags & RF_MELEE) ? render::PA_MELEE : (h.Flags & RF_BOW) ? render::PA_BOW : (h.Flags & RF_SHOOTING) ? render::PA_GUN : render::PA_NONE;
+            if (f.action != render::PA_NONE) { f.faceX = h.FaceX; f.faceY = h.FaceY; }
+            m_HiddenSprites.push_back(m_HumanSprite[cd.index]);
+        } else {
+            const RenderZombie& z = cur->Zombies[cd.index];
+            m_Timeline.PrevZombie(z, px, py);
+            f.key = quint32(z.ID) * 2u + 1u;
+            f.simSpeed = pathLength(px, py, z.Via, z.X, z.Y) / step;
+            f.look = z.Look; f.female = z.FormerSex == GENDER_FEMALE; f.age = z.FormerAge ? z.FormerAge : 35;
+            f.zombie = true;
+            f.hurrying = z.State == Z_HUNTING;
+            if (z.Flags & RF_STUNNED) f.action = render::PA_STUN;
+            else if (z.Flags & RF_BITING) { f.action = render::PA_BITE; f.faceX = z.TargetX - z.X; f.faceY = z.TargetY - z.Y; }
+            decay = std::clamp(z.Decay, 0.0f, 1.0f);
+            if (decayTest) decay = decayTest[0] == 's' ? float(z.ID % 5) / 4.0f : float(std::atof(decayTest));   // Test aid
+            m_HiddenSprites.push_back(m_ZombieSprite[cd.index]);
+        }
+        render::PoseInput pose;
+        render::Appearance look;
+        float yaw = 0;
+        m_Animator.Update(lib, f, now, dt, pose, look, yaw);
+        if (look.avatar < 0) { m_HiddenSprites.pop_back(); continue; }
+        const quint32 row = quint32(m_AvatarInstances.size());
+        lib.Pose(look.avatar, pose, &m_PaletteData[size_t(row) * m_PaletteWidth * 4]);
+        const render::AvatarInfo& av = lib.Pack().avatars[look.avatar];
+        const float ground = m_World->SurfaceAt(cd.x, cd.y);
+        AvatarInstance a;
+        a.posYaw[0] = cd.x; a.posYaw[1] = cd.y; a.posYaw[2] = ground; a.posYaw[3] = yaw;
+        a.scale[0] = look.height / std::max(0.5f, av.height); a.scale[1] = look.width; a.scale[2] = float(row); a.scale[3] = av.rootHeight;
+        a.top[0] = look.topHue; a.top[1] = look.topSat; a.top[2] = look.topValue; a.top[3] = look.grey;
+        a.bottom[0] = look.bottomHue; a.bottom[1] = look.bottomSat; a.bottom[2] = look.bottomValue; a.bottom[3] = decay;
+        a.extra[0] = float((f.look >> 8) & 1023) / 1023.0f; a.extra[1] = av.height * 93.3f; a.extra[2] = float(look.avatar); a.extra[3] = 0;   // z: which body (for grouping)
+        m_AvatarInstances.push_back(a);
+        // Shadow: a dark patch round the feet and a lighter ellipse away from the sun, as long as the figure's shadow.
+        const float len = std::min(look.height * sunH, 3.0f);
+        ItemInstance sh;
+        std::fill(std::begin(sh.tint), std::end(sh.tint), quint8(255));
+        sh.posYaw[0] = cd.x + awayX * 0.05f; sh.posYaw[1] = cd.y + awayY * 0.05f; sh.posYaw[2] = ground + 0.01f; sh.posYaw[3] = shadowYaw;
+        sh.tiltScale[0] = 0.0f; sh.tiltScale[1] = 0.42f * look.width; sh.tiltScale[2] = ground; sh.tiltScale[3] = 0.34f * look.width;
+        m_AvatarShadows.push_back(sh);
+        sh.posYaw[0] = cd.x + awayX * len * 0.5f; sh.posYaw[1] = cd.y + awayY * len * 0.5f;
+        sh.tiltScale[1] = len * 0.62f + 0.1f; sh.tiltScale[3] = 0.24f * look.width;
+        m_AvatarShadows.push_back(sh);
+    }
+    // One instanced draw per body: instances sorted by avatar (each keeps its palette row).
+    std::stable_sort(m_AvatarInstances.begin(), m_AvatarInstances.end(), [&](const AvatarInstance& a, const AvatarInstance& b) {
+        return a.extra[2] < b.extra[2];
+    });
+    for (quint32 i = 0; i < quint32(m_AvatarInstances.size()); ++i) {
+        const quint32 avatar = quint32(m_AvatarInstances[i].extra[2]);
+        if (m_AvatarDraws.empty() || m_AvatarDraws.back().avatar != avatar) m_AvatarDraws.push_back({ avatar, i, 0 });
+        ++m_AvatarDraws.back().count;
+    }
+    m_Animator.Expire(now);
+    count = m_AvatarInstances.size();
 }
 
 void MapRenderer::render(QRhiCommandBuffer* cb) {
@@ -814,24 +1161,27 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
         m_ItemModelBuf->create();
         rub->uploadStaticBuffer(m_ItemModelBuf.get(), im.vertices.data());
     }
-    if (m_InstancesDirty) {
-        BuildPiles();
-        BuildInstances();
-        m_InstancesDirty = false;
-        m_InstanceCount = quint32(m_Instances.size());
-        if (m_InstanceCount > m_InstanceCapacity || !m_InstanceBuf) {
-            m_InstanceCapacity = std::max<quint32>(1024, m_InstanceCount + m_InstanceCount / 4);
-            m_InstanceBuf.reset(m_Rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, m_InstanceCapacity * sizeof(AgentInstance)));
-            m_InstanceBuf->create();
-        }
-        if (m_InstanceCount)
-            rub->updateDynamicBuffer(m_InstanceBuf.get(), 0, m_InstanceCount * sizeof(AgentInstance), m_Instances.data());
-    }
+    if (m_AvatarLib && m_AvatarLib != m_UploadedAvatarLib && !m_AvatarsFailed && !UploadAvatars(rub)) m_AvatarsFailed = true;
 
     const QSize size = renderTarget()->pixelSize();
     const float radius = m_World ? m_World->radius : 5000.0f;
     const float targetZ = m_World ? m_World->height.At(m_Camera.targetX, m_Camera.targetY) : 0.0f;
     const ViewSetup v = ComputeView(m_Camera, size, targetZ, radius, m_Rhi->clipSpaceCorrMatrix());
+
+    const bool newSnapshot = m_InstancesDirty;
+    if (m_InstancesDirty) {
+        BuildPiles();
+        BuildInstances();
+        m_InstancesDirty = false;
+    }
+    BuildAvatars(v);
+    UploadSprites(rub, newSnapshot);
+    if (!m_AvatarInstances.empty()) {
+        rub->updateDynamicBuffer(m_AvatarInstBuf.get(), 0, quint32(m_AvatarInstances.size() * sizeof(AvatarInstance)), m_AvatarInstances.data());
+        QRhiTextureSubresourceUploadDescription sub(m_PaletteData.data(), quint32(m_AvatarInstances.size() * m_PaletteWidth * 4 * sizeof(float)));
+        sub.setSourceSize(QSize(m_PaletteWidth, int(m_AvatarInstances.size())));
+        rub->uploadTexture(m_Palette.get(), QRhiTextureUploadDescription({ 0, 0, sub }));
+    }
 
     Globals g{};
     std::memcpy(g.viewProj, v.viewProj.constData(), sizeof g.viewProj);
@@ -904,6 +1254,18 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
                 cb->draw(im.models[k].count, m_ItemCount[k], im.models[k].first, 0);
                 m_DrawnTriangles += quint64(im.models[k].count / 3) * m_ItemCount[k];
             }
+        }
+    }
+    if (!m_AvatarDraws.empty()) {   // People near the camera as 3D bodies
+        const render::AvatarPack& pack = m_UploadedAvatarLib->Pack();
+        cb->setGraphicsPipeline(m_AvatarPipe.get());
+        cb->setShaderResources(m_AvatarSrb.get());
+        for (const AvatarDraw& d : m_AvatarDraws) {
+            const render::AvatarInfo& av = pack.avatars[d.avatar];
+            const QRhiCommandBuffer::VertexInput vins[] = { { m_AvatarVbuf.get(), 0 }, { m_AvatarInstBuf.get(), quint32(d.first * sizeof(AvatarInstance)) } };
+            cb->setVertexInput(0, 2, vins, m_AvatarIbuf.get(), 0, QRhiCommandBuffer::IndexUInt32);
+            cb->drawIndexed(av.indexCount, d.count, av.firstIndex);
+            m_DrawnTriangles += quint64(av.indexCount / 3) * d.count;
         }
     }
     if (m_OutdoorCount) {

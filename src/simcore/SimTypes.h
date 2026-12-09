@@ -144,13 +144,23 @@ struct CombatLink {
 struct RenderVia { unsigned char N = 0; float X[2] = {}, Y[2] = {}; };
 // RenderHuman/RenderZombie::Flags: what the figure is doing, for the renderer's poses.
 const unsigned char RF_INSIDE = 1, RF_HIDING = 2, RF_MELEE = 4, RF_SHOOTING = 8, RF_BOW = 16, RF_STUNNED = 32, RF_BITING = 64;
+// How someone looks (body, face, clothes: the renderer's avatar choice and variety), from who they are: a human's
+// ID, or for a zombie the human it was (OriginalHumanID), so a zombie looks like the person it was. Not saved.
+inline unsigned PersonLook(int key) {
+    unsigned x = (unsigned)key * 0x9E3779B1u + 0x7F4A7C15u;
+    x ^= x >> 16; x *= 0x85EBCA6Bu; x ^= x >> 13; x *= 0xC2B2AE35u; x ^= x >> 16;
+    return x;
+}
+inline unsigned ZombieLook(int originalHumanId, int zombieId) { return PersonLook(originalHumanId >= 0 ? originalHumanId : 0x40000000 + zombieId); }
+
 struct RenderHuman { int ID; float X, Y; float FoodDays, WaterDays; unsigned char State; float DirX, DirY; float Energy;
                      unsigned char Age, Sex, Goal, IsLeader; int HomeID;
                      unsigned char Flags = 0, MeleeType = 0;    // RF_*; hand weapon (MeleeType) for the swing
                      float FaceX = 0, FaceY = 0;               // Facing while fighting (0, 0: the way they move)
-                     RenderVia Via; PersonName Name; };
+                     RenderVia Via; PersonName Name; unsigned Look = 0; };
 struct RenderZombie { int ID; float X, Y; float Health; unsigned char State; float TargetX, TargetY; float Decay;  // Target valid when hunting/following
-                      unsigned char Flags = 0; RenderVia Via; PersonName Name; unsigned char FormerSex = 0; };
+                      unsigned char Flags = 0; RenderVia Via; PersonName Name; unsigned char FormerSex = 0, FormerAge = 0;
+                      unsigned Look = 0; };   // FormerSex/Age/Look: the person it was
 struct RenderResource { float X, Y; unsigned char Type, Kind = 0; float Amount = 0; int ID = 0; };
 
 // Attack log tail and combat history for the panes, republished only when they change.

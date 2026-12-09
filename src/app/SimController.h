@@ -17,6 +17,7 @@
 
 #include "SimulationEngine.h"
 #include "WorldMeshes.h"
+#include "Avatars.h"
 
 class SimController : public QObject {
     Q_OBJECT
@@ -107,6 +108,11 @@ public:
     // Safe from the GUI thread (and the render thread during synchronize) while loaded().
     SimulationEngine* engine() const { return m_Loaded ? m_Engine.get() : nullptr; }
     std::shared_ptr<const render::WorldMeshes> meshes() const;
+    // People's 3D bodies (render/Avatars.h): loaded in the background, null until then (or without a pack).
+    // limit: most people drawn as 3D bodies at once (the nearest); 0 = sprites only.
+    void loadAvatars(const QString& path, int limit);
+    std::shared_ptr<const render::AvatarLibrary> avatars() const;
+    int avatarLimit() const { return m_AvatarLimit; }
 
 signals:
     void loadedChanged();
@@ -129,7 +135,9 @@ private:
     std::unique_ptr<SimulationEngine> m_Engine;
     std::shared_ptr<const render::WorldMeshes> m_Meshes;
     mutable std::mutex m_MeshMutex;
-    std::thread m_LoadThread, m_SimThread;
+    std::thread m_LoadThread, m_SimThread, m_AvatarThread;
+    std::shared_ptr<const render::AvatarLibrary> m_Avatars;
+    std::atomic<int> m_AvatarLimit{ 0 };
     std::atomic<bool> m_StopSim{ false };
     bool m_Loaded = false, m_CombatInFocus = false;
     QString m_Status = "No world loaded", m_Progress, m_WorldInfo, m_PackDir;
