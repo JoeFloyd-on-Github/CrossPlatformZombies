@@ -78,7 +78,14 @@ bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int 
     const double R = m_Params.RadiusMeters, cell = m_CostGridCell;
     auto toCell = [&](double v) { return std::clamp((int)((v + R) / cell), 0, gs - 1); };
     const int sxC = toCell(sx), syC = toCell(sy), txC = toCell(tx), tyC = toCell(ty);
-    const int startB = WorldGrid[syC * gs + sxC].BuildingRefID, goalB = WorldGrid[tyC * gs + txC].BuildingRefID;
+    int startB = WorldGrid[syC * gs + sxC].BuildingRefID, goalB = WorldGrid[tyC * gs + txC].BuildingRefID;
+    if (SolidWalls()) {
+        // The buildings the trip really starts and ends in (by outline): a traveller standing beside a building, in
+        // one of its 10 m cells, must go round it, not through it. The goal cell itself is always enterable.
+        startB = WallAt(sx, sy, -1, -1);
+        goalB = WallAt(tx, ty, -1, -1);
+    }
+    const int goalCell = tyC * gs + txC;
 
     // Search window: the start/goal box plus a margin, capped.
     const int margin = (int)(marginMeters / cell);
@@ -101,6 +108,7 @@ bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int 
     };
     auto cost = [&](int idx) {
         double c = CellCost(idx, startB, goalB);
+        if (c < 0 && idx == goalCell) c = ROUTE_COST_OWN_BUILDING;
         if (c >= 0 && extraCost) c *= (*extraCost)(idx);
         return c;
     };
@@ -154,6 +162,18 @@ bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int 
         }
         return sum;
     };
+    // With solid walls a shortcut must also stay clear of the real outlines (the 10 m cells only approximate them),
+    // apart from the buildings the trip starts and ends in.
+    const bool walls = SolidWalls();
+    const int startWall = walls ? startB : -1, goalWall = walls ? goalB : -1;
+    auto clearOfWalls = [&](const SimPoint& a, const SimPoint& b) {
+        if (!walls) return true;
+        const double len = FastHypot(b.x - a.x, b.y - a.y);
+        const int n = std::max(1, (int)std::ceil(len / WALL_PROBE_METERS));
+        for (int k = 1; k < n; ++k)
+            if (WallAt(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n, startWall, goalWall) >= 0) return false;
+        return true;
+    };
     out.push_back({ sx, sy });
     size_t anchor = 0;
     SimPoint anchorPt{ sx, sy };
@@ -162,6 +182,7 @@ bool SimulationEngine::GridPath(double sx, double sy, double tx, double ty, int 
         for (size_t j = anchor + 2; j < cells.size(); ++j) {
             const double lc = lineCost(anchorPt, centre(cells[j]));
             if (lc < 0 || lc > (g[cells[j]] - g[cells[anchor]]) * 1.02 + cell * 0.5) break;
+            if (!clearOfWalls(anchorPt, centre(cells[j]))) break;
             best = j;
         }
         anchor = best;
@@ -180,12 +201,33 @@ bool SimulationEngine::PlanTrip(Human& h, double gx, double gy, bool& deferred) 
     long long used = 0;
     const double d = FastHypot(gx - h.X, gy - h.Y);
 
+    // A moan or gunshot heard recently (UseHearingAvoidance): routes keep clear of it, unless the trip ends there.
+    std::function<double(int)> gridAvoid, nodeAvoid;
+    const std::function<double(int)>* pGrid = nullptr;
+    const std::function<double(int)>* pNode = nullptr;
+    if (m_Params.UseHearingAvoidance) {
+        const double age = SimSeconds() - h.HeardSeconds;
+        const double hx = h.HeardX, hy = h.HeardY;
+        if (age < HEARD_MEMORY_SECONDS && FastHypot(gx - hx, gy - hy) > HEARD_AVOID_METERS) {
+            const double k = HEARD_ROUTE_COST * (1.0 - age / HEARD_MEMORY_SECONDS), invR = 1.0 / HEARD_AVOID_METERS;
+            auto pen = [hx, hy, k, invR](double x, double y) {
+                const double t = 1.0 - FastHypot(x - hx, y - hy) * invR;
+                return t > 0.0 ? 1.0 + k * t * t : 1.0;
+            };
+            const int gs = m_CostGridSize;
+            const double cell = m_CostGridCell, R = m_Params.RadiusMeters;
+            gridAvoid = [pen, gs, cell, R](int idx) { return pen((idx % gs + 0.5) * cell - R, (idx / gs + 0.5) * cell - R); };
+            nodeAvoid = [pen, this](int node) { const SimPoint p = m_RoadGraph.NodePos(node); return pen(p.x, p.y); };
+            pGrid = &gridAvoid; pNode = &nodeAvoid;
+        }
+    }
+
     // Option 1: straight over the grid (short trips only).
     std::vector<SimPoint> direct;
     double directCost = 1e300;
     if (d <= ROUTE_GRID_DIRECT_MAX_METERS) {
         double c; int ex;
-        if (GridPath(h.X, h.Y, gx, gy, ROUTE_GRID_MAX_EXPANSIONS, direct, c, ex)) directCost = c;
+        if (GridPath(h.X, h.Y, gx, gy, ROUTE_GRID_MAX_EXPANSIONS, direct, c, ex, pGrid)) directCost = c;
         used += ex;
     }
 
@@ -210,9 +252,9 @@ bool SimulationEngine::PlanTrip(Human& h, double gx, double gy, bool& deferred) 
             const SimPoint pa = m_RoadGraph.NodePos(a), pb = m_RoadGraph.NodePos(b);
             std::vector<SimPoint> access, road, egress;
             double ca, cr = 0, ce, len; int ex1 = 0, ex2 = 0, ex3 = 0;
-            const bool okA = GridPath(h.X, h.Y, pa.x, pa.y, ROUTE_GRID_MAX_EXPANSIONS, access, ca, ex1);
-            const bool okR = okA && (a == b ? (road = { pa }, true) : m_RoadGraph.FindPath(a, b, road, len, ROUTE_MAX_EXPANSIONS, &cr, &ex2));
-            const bool okE = okR && GridPath(pb.x, pb.y, gx, gy, ROUTE_GRID_MAX_EXPANSIONS, egress, ce, ex3);
+            const bool okA = GridPath(h.X, h.Y, pa.x, pa.y, ROUTE_GRID_MAX_EXPANSIONS, access, ca, ex1, pGrid);
+            const bool okR = okA && (a == b ? (road = { pa }, true) : m_RoadGraph.FindPath(a, b, road, len, ROUTE_MAX_EXPANSIONS, &cr, &ex2, pNode));
+            const bool okE = okR && GridPath(pb.x, pb.y, gx, gy, ROUTE_GRID_MAX_EXPANSIONS, egress, ce, ex3, pGrid);
             used += ex1 + ex2 + ex3;
             if (okE) {
                 roadCost = ca + cr + ce;

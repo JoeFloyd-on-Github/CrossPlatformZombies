@@ -187,11 +187,18 @@ void SimulationEngine::PublishSnapshot() {
         const unsigned slices = m_pWorkers ? m_pWorkers->Size() : 1u;
         std::vector<std::vector<RenderHuman>> parts(slices);
         std::vector<long> armedP(slices, 0), fleeingP(slices, 0), restingP(slices, 0), workP(slices, 0), schoolP(slices, 0), commuteP(slices, 0), hideP(slices, 0), coverP(slices, 0), runP(slices, 0), indoorP(slices, 0);
+        const double simNow = SimSeconds(), recent = (std::max)(RENDER_ACTION_SECONDS, m_LastStepSeconds);
+        auto via = [](MoveTrack& t) {
+            RenderVia v;
+            if (t.N > 0) { v.N = t.N > 1 ? 2 : 1; v.X[0] = t.X[0]; v.Y[0] = t.Y[0]; v.X[1] = t.X[t.N - 1]; v.Y[1] = t.Y[t.N - 1]; }
+            t.Clear();   // The next snapshot starts from here
+            return v;
+        };
         ParallelFor((int)Humans.size(), [&](int begin, int end, unsigned s) {
             auto& out = parts[s];
             out.reserve(end - begin);
             for (int i = begin; i < end; ++i) {
-                const Human& h = Humans[i];
+                Human& h = Humans[i];
                 if (!h.IsActive) continue;
                 if (h.NumGuns > 0 && h.AmmoCount > 0) armedP[s]++;
                 if (h.State == STATE_FLEEING) fleeingP[s]++;
@@ -211,6 +218,19 @@ void SimulationEngine::PublishSnapshot() {
                                 (float)h.MoveDirX, (float)h.MoveDirY, (float)h.Energy,
                                 (unsigned char)(std::min)(h.Age, 255), (unsigned char)h.Sex, (unsigned char)h.Goal,
                                 (unsigned char)(h.IsLeader ? 1 : 0) , h.HomeID});
+                RenderHuman& r = out.back();
+                const bool inside = IsInside(h);
+                if (inside) r.Flags |= RF_INSIDE;
+                if (h.Evasion == EVADE_HIDING) r.Flags |= RF_HIDING;
+                if (!inside) {
+                    if (simNow - h.LastMeleeSeconds <= recent) r.Flags |= RF_MELEE;
+                    else if (simNow - h.LastBowSeconds <= recent) r.Flags |= RF_SHOOTING | RF_BOW;
+                    else if (simNow - h.LastShotSeconds <= recent) r.Flags |= RF_SHOOTING;
+                    if (r.Flags & (RF_MELEE | RF_SHOOTING)) { r.FaceX = h.FaceX; r.FaceY = h.FaceY; }
+                }
+                r.MeleeType = h.MeleeType;
+                r.Name = h.Name;
+                r.Via = via(h.Track);
             }
         });
         size_t total = 0;
@@ -230,16 +250,27 @@ void SimulationEngine::PublishSnapshot() {
         for (auto& p : parts) snap->Humans.insert(snap->Humans.end(), p.begin(), p.end());
         snap->Zombies.reserve(Zombies.size());
         double decaySum = 0.0;
-        for (const auto& z : Zombies) {
-            if (!z.IsActive) continue;
+        long followingMoans = 0;
+        for (auto& z : Zombies) {
+            if (!z.IsActive) { z.Track.Clear(); continue; }
             decaySum += z.Degradation;
+            if (z.State == Z_FOLLOWING && z.FollowingSound) ++followingMoans;
             snap->Zombies.push_back({ z.ID, (float)z.X, (float)z.Y, (float)z.Health, (unsigned char)z.State,
                                       (float)z.LastSeenX, (float)z.LastSeenY, (float)z.Degradation });
+            RenderZombie& r = snap->Zombies.back();
+            if (z.StunSeconds > 0.0) r.Flags |= RF_STUNNED;
+            else if (z.State == Z_HUNTING && FastHypot(z.LastSeenX - z.X, z.LastSeenY - z.Y) <= RENDER_BITE_METERS) r.Flags |= RF_BITING;
+            r.Via = via(z.Track);
+            r.Name = z.Name; r.FormerSex = z.FormerSex;
         }
+        m_Stats.FollowingSounds = followingMoans;
+        long onGround = 0;
         for (const auto& r : m_Resources) {
             if (!r.IsActive) continue;
-            snap->Resources.push_back({ (float)r.X, (float)r.Y, (unsigned char)r.Type });
+            snap->Resources.push_back({ (float)r.X, (float)r.Y, (unsigned char)r.Type, r.Kind, (float)r.Amount, r.ID });
+            ++onGround;
         }
+        m_Stats.ItemsOnGround = onGround;
 
         snap->Links = m_StepLinks;
         const unsigned long long firstStep = (m_StepNumber > COMBAT_EVENT_SNAPSHOT_STEPS) ? m_StepNumber - COMBAT_EVENT_SNAPSHOT_STEPS : 0;

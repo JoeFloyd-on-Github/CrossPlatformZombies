@@ -113,7 +113,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -186,7 +186,11 @@ QVariantList SimController::speedPresets() const { QVariantList l; for (double s
 void SimController::placeHuman(double x, double y) { if (m_Loaded) m_Engine->SpawnHumanAt(x, y); }
 void SimController::placeZombie(double x, double y) { if (m_Loaded) m_Engine->SpawnZombieAt(x, y); }
 void SimController::removeNearest(double x, double y, double r, bool human) { if (m_Loaded) m_Engine->RemoveNearestEntity(x, y, r, human); }
-void SimController::placeResource(double x, double y, int type) { if (m_Loaded) m_Engine->PlaceResourceAt(x, y, type); }
+void SimController::placeResource(double x, double y, int type, int kind, double amount) {
+    if (!m_Loaded) return;
+    m_Engine->PlaceResourceAt(x, y, type, kind, amount);
+    m_Engine->PublishSnapshot();   // Shows at once, even while paused
+}
 
 void SimController::selectAt(double x, double y, double radius) {
     if (!m_Loaded) return;
@@ -252,9 +256,22 @@ void SimController::clearSelection() {
     emit selectionChanged();
 }
 
-// Re-reads the selected human/zombie once a second so its attributes stay current while it moves.
+// Re-reads the selection once a second so its attributes stay current (a building: occupants, siege, stores).
 void SimController::RefreshSelection() {
-    if (!m_Loaded || (m_SelHuman < 0 && m_SelZombie < 0)) return;
+    if (!m_Loaded) return;
+    if (m_SelType == SEL_BUILDING && !m_Selection.isEmpty()) {   // Occupants, siege, stores change as it runs
+        QVariantMap m = m_Selection[0].toMap();
+        const double x = m["x"].toDouble(), y = m["y"].toDouble(), r = std::max(5.0, m_SelRadius);
+        for (const auto& e : m_Engine->GetSelectionInRect(x - r, y - r, x + r, y + r)) {
+            if (e.Type != SEL_BUILDING || e.ID != m_SelId) continue;
+            QVariantList attrs;
+            for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+            if (attrs != m["attributes"].toList()) { m["attributes"] = attrs; m_Selection = { m }; emit selectionChanged(); }
+            break;
+        }
+        return;
+    }
+    if (m_SelHuman < 0 && m_SelZombie < 0) return;
     auto snap = m_Engine->GetSnapshot();
     if (!snap) return;
     double x = 0, y = 0;

@@ -1,3 +1,4 @@
+#include <map>
 // zsim: headless driver for simcore. Loads a world, runs it as fast as possible for a given span of
 // simulated time and prints the statistics as CSV. Replaces the MFC app's PowerShell UI automation for
 // balance runs and benchmarks.
@@ -26,7 +27,7 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--no-armed-contact] [--profile]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--no-armed-contact] [--no-heading] [--no-moans] [--no-siege-drive] [--no-siege-crowd] [--siege-half-life MIN] [--no-weapon-tactics] [--no-melee] [--no-skill] [--no-solid-walls] [--no-hide-passerby] [--no-kin-align] [--no-crafting] [--no-hearing] [--no-wall-follow] [--no-ground-items] [--drop TYPE[:KIND],X,Y[,AMOUNT]] [--profile]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
@@ -108,6 +109,7 @@ static void PrintProfile(long steps)
 }
 
 int main(int argc, char** argv) {
+    int namesToPrint = 0;
     if (argc > 1 && std::string(argv[1]) == "fetch") return FetchMain(argc, argv, false);
     if (argc > 1 && std::string(argv[1]) == "import-csv") return FetchMain(argc, argv, true);
 
@@ -116,6 +118,7 @@ int main(int argc, char** argv) {
     bool centerGiven = false, radiusGiven = false;
     double stepSeconds = 60.0, days = 1.0, reportMinutes = 60.0;
     std::string savePath, loadPath;
+    std::vector<std::string> drops;   // --drop TYPE[:KIND],X,Y[,AMOUNT]
     p.StartYear = 2026; p.StartMonth = 11; p.StartDay = 16;   // A Monday: reproducible weekday schedule
     p.CurrentTimeOfDay = 10.0;
 
@@ -135,11 +138,28 @@ int main(int argc, char** argv) {
         else if (a == "--lon") { p.CenterLon = std::atof(next("--lon")); centerGiven = true; }
         else if (a == "--radius") { p.RadiusMeters = std::atof(next("--radius")); radiusGiven = true; }
         else if (a == "--humans") { std::string v = next("--humans"); p.HumanCount = v == "census" ? 0 : std::atoi(v.c_str()); }
-        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = p.UseArmedContactRange = p.UseBuildingAccess = p.UseCrowdDynamics = false; }
+        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = p.UseArmedContactRange = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = false; }
         else if (a == "--no-los") p.UseLineOfSight = false;
         else if (a == "--no-access") p.UseBuildingAccess = false;
         else if (a == "--no-crowd") p.UseCrowdDynamics = false;
+        else if (a == "--no-heading") p.UseZombieHeading = false;
+        else if (a == "--no-moans") p.UseMoans = false;
+        else if (a == "--no-siege-drive") p.UseSiegeDrive = false;
+        else if (a == "--no-siege-crowd") p.UseSiegeCrowdDamage = false;
+        else if (a == "--no-weapon-tactics") p.UseWeaponTactics = false;
+        else if (a == "--no-melee") p.UseMeleeDefense = false;
+        else if (a == "--no-skill") p.UseCombatSkill = false;
+        else if (a == "--no-solid-walls") p.UseSolidWalls = false;
+        else if (a == "--no-hide-passerby") p.UseHidingPasserby = false;
+        else if (a == "--no-kin-align") p.UseKinAlignment = false;
+        else if (a == "--no-crafting") p.UseWeaponCrafting = false;
+        else if (a == "--no-hearing") p.UseHearingAvoidance = false;
+        else if (a == "--no-wall-follow") p.UseWallFollowing = false;
+        else if (a == "--siege-half-life") p.SiegeDriveHalfLifeMinutes = std::atof(next("--siege-half-life"));
         else if (a == "--profile") SimProfile::Get().Enabled = true;
+        else if (a == "--names") namesToPrint = std::atoi(next("--names"));
+        else if (a == "--drop") drops.push_back(next("--drop"));
+        else if (a == "--no-ground-items") p.UseGroundItems = false;
         else if (a == "--sight-mask") p.UseSightMask = true;
         else if (a == "--light") p.UseLight = true;
         else if (a == "--armed-contact") p.UseArmedContactRange = true;     // The default; kept for old scripts
@@ -195,6 +215,33 @@ int main(int argc, char** argv) {
         return 1;
     }
     double loadSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    // Piles to drop at the start: TYPE gun|ammo|bow|arrows|melee|water|food, KIND e.g. shotgun, crossbow, axe;
+    // X, Y in metres from the centre; AMOUNT rounds, arrows or person-days (default as the app's menu).
+    for (const std::string& d : drops) {
+        int type = 0, kind = 0; double x = 0, y = 0, amount = -1;
+        if (!SimulationEngine::ParseDrop(d, type, kind, x, y, amount)) { std::fprintf(stderr, "bad --drop %s\n", d.c_str()); return 2; }
+        engine.PlaceResourceAt(x, y, type, kind, amount);
+        std::fprintf(stderr, "dropped %s at %.0f,%.0f\n", SimulationEngine::ItemName(type, kind).c_str(), x, y);
+    }
+    if (namesToPrint > 0) {
+        // Sample of names (by household), duplicates of first+family+age, and how many have nicknames.
+        std::map<std::uint64_t, int> keys; int nick = 0, n = 0, shown = 0, lastFam = -2;
+        for (const Human& h : engine.GetHumans()) {
+            if (!h.IsActive) continue;
+            ++n; keys[SimNames::Key(h.Name, h.Age)]++;
+            if (!SimNames::NickText(h.Name).empty()) ++nick;
+            if (shown < namesToPrint) {
+                if (h.FamilyID != lastFam) std::fprintf(stderr, "--- family %d\n", h.FamilyID);
+                lastFam = h.FamilyID;
+                std::fprintf(stderr, "  %-40s %3d %s\n", engine.DisplayName(h).c_str(), h.Age, h.Sex == GENDER_FEMALE ? "F" : "M");
+                ++shown;
+            }
+        }
+        int dup = 0; for (auto& kv : keys) if (kv.second > 1) dup += kv.second;
+        std::fprintf(stderr, "%d people, %d with nicknames, %d sharing first+family+age\n", n, nick, dup);
+        for (int k = 0; k < 5 && k < (int)engine.GetZombies().size(); ++k) std::fprintf(stderr, "  %s\n", engine.DisplayName(engine.GetZombies()[k]).c_str());
+        return 0;
+    }
     if (engine.HasElevation()) {
         double lo = 1e9, hi = -1e9;
         for (const auto& n : engine.GetGrid()) { lo = std::min(lo, n.Elevation); hi = std::max(hi, n.Elevation); }
@@ -218,21 +265,25 @@ int main(int argc, char** argv) {
     const double startDays = elapsedDays();
 
     std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
-                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware,sun_deg,ambient_sight_m,sight_mask_mb,indoors,running_to_shelter,break_ins,barricaded,overlaps,together,zombie_spacing\n");
+                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware,sun_deg,ambient_sight_m,sight_mask_mb,indoors,running_to_shelter,break_ins,barricaded,overlaps,together,zombie_spacing,moans,following_sounds,besieging,sieges_abandoned,buildings_destroyed,gunshots,bow_shots,zombies_drawn,melee_wins,melee_losses,kills_gun,kills_bow,kills_melee,noise_aversion,noise_aversion_armed,combat_skill,in_walls_h,in_walls_z,hide_breaks,spears_made,bows_made,arrows_made,heard,sound_replans,wall_stuck_h,wall_stuck_z,wall_following_h,wall_following_z,items_on_ground,items_picked\n");
     auto report = [&] {
         auto s = engine.GetSnapshot();
         if (!s) return;
         const SimStats& st = s->Stats;
         const SimParams& cur = engine.GetParams();
         double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
-        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld,%.1f,%.0f,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%.1f\n",
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld,%.1f,%.0f,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.3f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld\n",
                     elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
                     st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
                     st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall,
                     st.RoadShare, st.DetourRatio, st.PlansLastStep, st.ReplansLastStep, st.StillAtWork, st.StillAtSchool, st.CommutingHome, st.HumansHiding, st.HumansTakingCover, st.DetectionsAvoided,
                     st.GridsMs, st.HumansMs, st.ZombiesMs, st.CombatMs, st.SocialMs, st.FineEntities, st.HotEntities,
                     engine.SunAltitudeDeg(), (std::min)(engine.AmbientSightMeters(), 99999.0), engine.SightMaskBytes() / 1048576.0,
-                    st.Indoors, st.RunningToShelter, st.BreakIns, st.BarricadedBuildings, st.OverlapsResolved, st.TravellingTogether, st.ZombieSpacing);
+                    st.Indoors, st.RunningToShelter, st.BreakIns, st.BarricadedBuildings, st.OverlapsResolved, st.TravellingTogether, st.ZombieSpacing,
+                    st.MoansLastStep, st.FollowingSounds, st.Besieging, st.SiegesAbandoned, st.BuildingsDestroyed,
+                    st.GunshotsLastStep, st.BowShotsLastStep, st.ZombiesDrawnLastStep, st.MeleeWins, st.MeleeLosses,
+                    st.KillsGun, st.KillsBow, st.KillsMelee, st.MeanNoiseAversion, st.MeanNoiseAversionArmed, st.MeanCombatSkill, st.HumansInWalls, st.ZombiesInWalls, st.HideBreaksLastStep, st.SpearsMade, st.BowsMade, st.ArrowsMade, st.HeardLastStep, st.SoundReplansLastStep,
+                    st.WallStuckHumans, st.WallStuckZombies, st.WallFollowingHumans, st.WallFollowingZombies, st.ItemsOnGround, st.ItemsPickedLastStep);
         std::fflush(stdout);
     };
 

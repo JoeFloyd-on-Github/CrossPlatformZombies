@@ -77,8 +77,19 @@ RoadStyle RoadStyleFor(RoadType t) {
     }
 }
 
-void Push(Mesh& m, float x, float y, float z, float nx, float ny, float nz, Rgb c, float id = -1.0f) {
-    m.vertices.push_back({ x, y, z, nx, ny, nz, c.r, c.g, c.b, 255, id });
+void Push(Mesh& m, float x, float y, float z, float nx, float ny, float nz, Rgb c, float id = -1.0f,
+          std::uint8_t a = 0, float wu = -1.0f, float wv = -1.0f) {
+    m.vertices.push_back({ x, y, z, nx, ny, nz, c.r, c.g, c.b, a, id, wu, wv });
+}
+
+// Homes (houses, apartments): windows drawn by mesh.frag in bays along each wall, a row per floor, and a front
+// door (with a frame) on the wall facing the street, between two windows.
+constexpr float kBayMeters = 3.2f, kFloorMeters = 3.0f, kWallMargin = 0.4f;
+constexpr float kDoorWidth = 1.0f, kDoorHeight = 2.1f, kFrame = 0.1f;
+bool IsHome(BuildingType t) { return t == SINGLE_FAMILY || t == APARTMENT; }
+Rgb DoorColor(size_t bi) {
+    static const Rgb colours[] = { { 120, 35, 30 }, { 40, 70, 45 }, { 35, 50, 90 }, { 95, 60, 35 }, { 230, 228, 220 }, { 30, 30, 32 }, { 150, 110, 60 } };
+    return colours[(bi * 2654435761u >> 7) % (sizeof colours / sizeof colours[0])];
 }
 
 // Collects geometry per 1 km tile, then concatenates the tiles into one mesh with a chunk per tile.
@@ -131,7 +142,10 @@ float HeightField::At(float x, float y) const {
     const float tx = fx - x0, ty = fy - y0;
     const float* r0 = &z[(size_t)y0 * size + x0];
     const float* r1 = r0 + size;
-    return (r0[0] * (1 - tx) + r0[1] * tx) * (1 - ty) + (r1[0] * (1 - tx) + r1[1] * tx) * ty;
+    // On the terrain mesh's own triangles (each cell split along its (x0,y0)-(x1,y1) diagonal), so things put at
+    // this height sit on the ground as drawn rather than above or inside it on slopes.
+    if (tx >= ty) return r0[0] + (r0[1] - r0[0]) * tx + (r1[1] - r0[1]) * ty;
+    return r0[0] + (r1[0] - r0[0]) * ty + (r1[1] - r1[0]) * tx;
 }
 
 WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
@@ -236,8 +250,25 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
             float base = 1e30f;
             for (const auto& p : pts) base = std::min(base, hf.At((float)p.x, (float)p.y));
             base -= 0.5f;   // Sink slightly so sloped ground never shows under a wall
-            const float top = base + 0.5f + BuildingHeight(b);
+            const float height = BuildingHeight(b);
+            const float top = base + 0.5f + height;
             const Rgb wall = BuildingColor(b.type), roof = Scale(wall, 1.12f);
+            const bool home = IsHome(b.type);
+            const int floors = std::clamp((int)std::floor((height - 0.5f) / kFloorMeters), 1, 15);
+
+            // The front door: on the edge nearest the building's door point (homes only).
+            int doorEdge = -1; float doorU = 0;
+            if (home && (b.DoorX != 0 || b.DoorY != 0)) {
+                double best = 1e30;
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    const auto& p = pts[i]; const auto& q = pts[(i + 1) % pts.size()];
+                    const double ex = q.x - p.x, ey = q.y - p.y, l2 = ex * ex + ey * ey;
+                    if (l2 < 4.0 * kDoorWidth * kDoorWidth) continue;   // Too short for a door
+                    const double t = std::clamp(((b.DoorX - p.x) * ex + (b.DoorY - p.y) * ey) / l2, 0.0, 1.0);
+                    const double d = std::hypot(p.x + t * ex - b.DoorX, p.y + t * ey - b.DoorY);
+                    if (d < best) { best = d; doorEdge = (int)i; doorU = (float)(t * std::sqrt(l2)); }
+                }
+            }
 
             for (size_t i = 0; i < pts.size(); ++i) {
                 const auto& p = pts[i]; const auto& q = pts[(i + 1) % pts.size()];
@@ -245,12 +276,46 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
                 const float len = std::sqrt(dx * dx + dy * dy);
                 if (len < 1e-4f) continue;
                 const float nx = dy / len, ny = -dx / len;
+                // Window bays: whole bays of ~3.2 m between margins, centred on the wall, or on the door's wall
+                // lined up so the door falls between two of them. At most 15 bays (wider ones on long walls).
+                std::uint8_t code = 0;
+                float u0 = 0, bay = kBayMeters;
+                if (home) {
+                    bay = std::max(kBayMeters, (len - 2 * kWallMargin) / 15.0f);
+                    int n = (int)std::floor((len - 2 * kWallMargin) / bay);
+                    u0 = (len - n * bay) * 0.5f;
+                    if ((int)i == doorEdge) {
+                        doorU = std::clamp(doorU, kDoorWidth, len - kDoorWidth);
+                        u0 = kWallMargin + std::fmod(std::fmod(doorU - kWallMargin, bay) + bay, bay);
+                        n = (int)std::floor((len - kWallMargin - u0) / bay);
+                    }
+                    if (n > 0) code = (std::uint8_t)(std::min(n, 15) + 16 * floors);
+                }
+                const float uP = (0 - u0) / bay, uQ = (len - u0) / bay;
+                const float vB = -0.5f / kFloorMeters, vT = height / kFloorMeters;
                 const std::uint32_t v = (std::uint32_t)m.vertices.size();
-                Push(m, (float)p.x, (float)p.y, base, nx, ny, 0, wall, id);
-                Push(m, (float)q.x, (float)q.y, base, nx, ny, 0, wall, id);
-                Push(m, (float)q.x, (float)q.y, top, nx, ny, 0, wall, id);
-                Push(m, (float)p.x, (float)p.y, top, nx, ny, 0, wall, id);
+                Push(m, (float)p.x, (float)p.y, base, nx, ny, 0, wall, id, code, uP, vB);
+                Push(m, (float)q.x, (float)q.y, base, nx, ny, 0, wall, id, code, uQ, vB);
+                Push(m, (float)q.x, (float)q.y, top, nx, ny, 0, wall, id, code, uQ, vT);
+                Push(m, (float)p.x, (float)p.y, top, nx, ny, 0, wall, id, code, uP, vT);
                 m.indices.insert(m.indices.end(), { v, v + 1, v + 2, v, v + 2, v + 3 });
+                if ((int)i == doorEdge) {
+                    // Door and frame: slightly proud of the wall so they never fight it for depth.
+                    const float tx = dx / len, ty = dy / len;
+                    const float cx = (float)p.x + tx * doorU, cy = (float)p.y + ty * doorU;
+                    const float ground = base + 0.5f;
+                    auto quad = [&](float halfW, float h, float out, Rgb c) {
+                        const float ox = nx * out, oy = ny * out;
+                        const std::uint32_t d = (std::uint32_t)m.vertices.size();
+                        Push(m, cx - tx * halfW + ox, cy - ty * halfW + oy, ground - 0.3f, nx, ny, 0, c, id);
+                        Push(m, cx + tx * halfW + ox, cy + ty * halfW + oy, ground - 0.3f, nx, ny, 0, c, id);
+                        Push(m, cx + tx * halfW + ox, cy + ty * halfW + oy, ground + h, nx, ny, 0, c, id);
+                        Push(m, cx - tx * halfW + ox, cy - ty * halfW + oy, ground + h, nx, ny, 0, c, id);
+                        m.indices.insert(m.indices.end(), { d, d + 1, d + 2, d, d + 2, d + 3 });
+                    };
+                    quad(kDoorWidth * 0.5f + kFrame, kDoorHeight + kFrame, 0.04f, { 236, 234, 226 });
+                    quad(kDoorWidth * 0.5f, kDoorHeight, 0.07f, DoorColor(bi));
+                }
             }
             rings[0].clear();
             for (const auto& p : pts) rings[0].push_back({ p.x, p.y });
@@ -275,6 +340,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
                 Mesh& m = chunks.TileAt((ax + bx) * 0.5f, (ay + by) * 0.5f);
                 const float px = -dy / len * st.halfWidth, py = dx / len * st.halfWidth;
                 const int pieces = std::max(1, (int)std::ceil(len / 15.0f));
+                w.roadSurfaces.push_back({ ax, ay, bx, by, st.halfWidth, st.lift, pieces });
                 const std::uint32_t v0 = (std::uint32_t)m.vertices.size();
                 for (int k = 0; k <= pieces; ++k) {
                     const float t = (float)k / pieces, x = ax + dx * t, y = ay + dy * t;
@@ -294,6 +360,19 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
             }
         }
         w.roads = chunks.Finish();
+        // Index of the road surfaces by 50 m cell (each segment in every cell its box, widened, touches).
+        constexpr float kCell = 50.0f;
+        w.roadSurfaceGrid = std::max(1, (int)std::ceil(2.0f * w.radius / kCell));
+        const int G = w.roadSurfaceGrid;
+        for (int i = 0; i < (int)w.roadSurfaces.size(); ++i) {
+            const auto& s = w.roadSurfaces[i];
+            const float m = s.halfWidth * 1.5f;
+            const int x0 = std::clamp((int)((std::min(s.ax, s.bx) - m + w.radius) / kCell), 0, G - 1), x1 = std::clamp((int)((std::max(s.ax, s.bx) + m + w.radius) / kCell), 0, G - 1);
+            const int y0 = std::clamp((int)((std::min(s.ay, s.by) - m + w.radius) / kCell), 0, G - 1), y1 = std::clamp((int)((std::max(s.ay, s.by) + m + w.radius) / kCell), 0, G - 1);
+            if ((long long)(x1 - x0 + 1) * (y1 - y0 + 1) > 4000) continue;   // Absurdly long segment
+            for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) w.roadSurfaceCells.push_back({ cy * G + cx, i });
+        }
+        std::sort(w.roadSurfaceCells.begin(), w.roadSurfaceCells.end());
     }
 
     // ---- Road-name anchors.
@@ -357,6 +436,42 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
         }
     }
     return w;
+}
+
+float WorldMeshes::SurfaceAt(float x, float y) const {
+    const float ground = height.At(x, y);
+    float top = ground;
+    if (roadSurfaceGrid > 0) {
+        constexpr float kCell = 50.0f;
+        const int cx = (int)((x + radius) / kCell), cy = (int)((y + radius) / kCell);
+        if (cx >= 0 && cy >= 0 && cx < roadSurfaceGrid && cy < roadSurfaceGrid) {
+            const int cell = cy * roadSurfaceGrid + cx;
+            auto it = std::lower_bound(roadSurfaceCells.begin(), roadSurfaceCells.end(), std::make_pair(cell, -1));
+            for (; it != roadSurfaceCells.end() && it->first == cell; ++it) {
+                const RoadSurface& s = roadSurfaces[it->second];
+                if (ground + s.lift + 0.3f <= top) continue;
+                const float ex = s.bx - s.ax, ey = s.by - s.ay, l2 = ex * ex + ey * ey;
+                const float t = l2 > 1e-6f ? std::clamp(((x - s.ax) * ex + (y - s.ay) * ey) / l2, 0.0f, 1.0f) : 0.0f;
+                const float dx = x - (s.ax + ex * t), dy = y - (s.ay + ey * t);
+                if (dx * dx + dy * dy > s.halfWidth * s.halfWidth) continue;   // Not on this ribbon (or its joint)
+                float z;
+                if (t <= 0.0f || t >= 1.0f) z = height.At(t <= 0.0f ? s.ax : s.bx, t <= 0.0f ? s.ay : s.by) + s.lift;   // Joint
+                else {
+                    // The ribbon's piece here, between its four corners (as BuildWorldMeshes placed them).
+                    const float len = std::sqrt(l2), px = -ey / len * s.halfWidth, py = ex / len * s.halfWidth;
+                    const int k = std::min(s.pieces - 1, (int)(t * s.pieces));
+                    const float t0 = (float)k / s.pieces, t1 = (float)(k + 1) / s.pieces, f = t * s.pieces - k;
+                    const float x0 = s.ax + ex * t0, y0 = s.ay + ey * t0, x1 = s.ax + ex * t1, y1 = s.ay + ey * t1;
+                    const float w = std::clamp(0.5f + 0.5f * ((x - s.ax) * -ey + (y - s.ay) * ex) / (len * s.halfWidth), 0.0f, 1.0f);   // 1 = the +p side
+                    const float z0 = height.At(x0 - px, y0 - py) * (1 - w) + height.At(x0 + px, y0 + py) * w;
+                    const float z1 = height.At(x1 - px, y1 - py) * (1 - w) + height.At(x1 + px, y1 + py) * w;
+                    z = z0 + (z1 - z0) * f + s.lift;
+                }
+                top = std::max(top, z);
+            }
+        }
+    }
+    return top;
 }
 
 } // namespace render

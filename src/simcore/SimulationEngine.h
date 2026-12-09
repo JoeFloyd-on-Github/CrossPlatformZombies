@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_set>
 #include <vector>
 #include <unordered_map>
 #include <string>
@@ -129,6 +130,8 @@ public:
     const std::vector<GridNode>& GetGrid() const { return WorldGrid; }
     const std::vector<SimLandCover>& GetLandCover() const { return m_LandCover; }
     const std::vector<Human>& GetHumans() const { return Humans; }
+    std::string DisplayName(const Human& h) const;    // First "Nick" Family (SimulationEngine_Names.cpp)
+    std::string DisplayName(const Zombie& z) const;   // "Zombie: " + the person it was
     const std::vector<Zombie>& GetZombies() const { return Zombies; }
     const std::vector<SimResource>& GetResources() const { return m_Resources; }
 
@@ -137,7 +140,15 @@ public:
     void SpawnZombieAt(double x, double y);
     // Removes the nearest active human (removeHuman = true) or zombie within radiusMeters of (x, y).
     void RemoveNearestEntity(double x, double y, double radiusMeters, bool removeHuman);
-    void PlaceResourceAt(double x, double y, int type);
+    // Drops a pile (ResourceType) at (x, y): kind is the GunType/BowType/MeleeType of a weapon, amount the rounds,
+    // arrows or person-days (< 0: the default for the type). Safe to call from the UI thread.
+    void PlaceResourceAt(double x, double y, int type, int kind = 0, double amount = -1.0);
+    static std::string ItemName(int type, int kind);      // "Shotgun", "Ammunition", "Water"...
+    static std::string ItemAmountText(int type, double amount);   // "50 rounds", "5.0 person-days"...
+    // "TYPE[:KIND],X,Y[,AMOUNT]" (gun:shotgun,10,-5,30; water,0,0,20): TYPE gun|water|food|ammo|bow|arrows|melee,
+    // KIND handgun|shotgun|rifle, homemade|hunting|crossbow, knife|hammer|bat|spear|crowbar|machete|axe; AMOUNT -1 if
+    // left out (the default). For zsim's and the app's --drop.
+    static bool ParseDrop(const std::string& text, int& type, int& kind, double& x, double& y, double& amount);
 
 private:
     void UpdateHumanSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset);
@@ -208,7 +219,6 @@ private:
     double GetDistance(double x1, double y1, double x2, double y2);
     void SpawnEntityOnRoad(double radius, double& outX, double& outY, double& outDirX, double& outDirY);
     void BuildSpawnRoadList();
-    void EmitMoan(const Zombie& z);
 
     // Loot Drop
     void DropLoot(const Human& h);
@@ -350,6 +360,14 @@ public:
         return mask && m_SightChunks ? SightDistanceMask(ax, ay, bx, by) : SightDistanceExact(ax, ay, bx, by, -1, -1);
     }
     int IntactBuildingAtPublic(double x, double y) const { return IntactBuildingAt(x, y); }
+    // For tests: one outdoor move toward (tx, ty) through MoveWalled, with wall following state wf.
+    double MoveOutdoorsForTest(double& x, double& y, double tx, double ty, double len, WallFollow& wf, MoveTrack& track, int& wall) const {
+        const double d = FastHypot(tx - x, ty - y);
+        if (d < 1e-9) return 0.0;
+        const SimPoint aim{ tx, ty };
+        return MoveWalled(x, y, (tx - x) / d, (ty - y) / d, (std::min)(len, d), -1, &wall, &track, -1, -1, true, &wf, &aim);
+    }
+    int WallAtPublic(double x, double y) const { return WallAt(x, y, -1, -1); }
     double SunAltitudeDeg() const { return m_SunAltitudeDeg; }
     double AmbientSightMeters() const { return m_AmbientSightMeters; }
 private:
@@ -364,7 +382,7 @@ private:
     unsigned m_SepPass = 0;
     void SeparateBodies(const std::vector<int>* movedH, const std::vector<int>* movedZ, double dtSeconds);
     void RebuildZombieFineGrid(const std::vector<int>* visZ);   // Start-of-tick positions, 15 m cells
-    void ZombieWander(Zombie& z, int self, double distance, std::mt19937& rng);
+    void ZombieWander(Zombie& z, int self, double distance, double dtSeconds, std::mt19937& rng);
     // Companions moving with h: family, and their strongest group's members if loyal enough; within maxMeters.
     template <class Fn> void ForEachCompanion(const Human& h, int self, double maxMeters, Fn&& fn) const;
     template <class Fn> void ForEachKin(const Human& h, int self, Fn&& fn) const;
@@ -411,8 +429,87 @@ private:
     int m_NextEncounterID = 1;
 
     std::vector<AttackEvent> m_AttackLog;
-    std::vector<SoundEvent> m_SoundBuffer;
-    std::vector<SoundEvent> m_PreviousFrameSounds;
+    // Noises (SimulationEngine_Sound.cpp). Parallel slices write their own vector (index = worker); serial code
+    // writes m_Sounds. DeliverSounds() hands them to the zombies in earshot after each tick's zombie phase.
+    std::vector<std::vector<SoundEvent>> m_SoundSlices;
+    std::vector<SoundEvent> m_Sounds;
+    std::atomic<int> m_NextMoanWave{ 0 };
+    std::atomic<long> m_MoansThisStep{ 0 };
+    std::atomic<long> m_SiegesAbandoned{ 0 };
+    std::mutex m_SoundMutex;   // For m_Sounds from parallel code (rare: break-ins)
+    void EmitSound(unsigned slice, const SoundEvent& e) { m_SoundSlices[slice].push_back(e); }   // Zombie phase
+    void EmitSoundSerial(const SoundEvent& e) { std::lock_guard<std::mutex> lock(m_SoundMutex); m_Sounds.push_back(e); }
+    void DeliverSounds();
+    // Updates a besieger's interest and decides whether it gives up (true = wanders off this tick).
+    bool SiegeLosesInterest(Zombie& z, double dt, std::mt19937& rng);
+
+    // Solid walls (SimulationEngine_Walls.cpp)
+    std::vector<std::pair<int, int>> m_WallCells;   // (grid cell, building) for every cell a building's box covers, sorted
+    std::vector<unsigned char> m_WallFlag;          // Per grid cell: 1 if any building box covers it
+    void BuildWallIndex();
+    bool InsideBuildingOutline(int bi, double x, double y) const;
+    void SnapIntoOutline(int bi, double& x, double& y) const;
+    void CountWallIntrusions();   // m_Stats.HumansInWalls / ZombiesInWalls
+    void CountOccupants();        // SimBuilding::CurrentOccupants / ResidentOccupants, every step
+    int WallAt(double x, double y, int own, int except) const;   // Intact building whose outline holds (x, y), other than own/except
+    // Moves (x, y) up to len along unit (dx, dy), stopping at or sliding along building outlines (other than own's);
+    // returns the distance moved. *wall = the building that stopped it (-1 if none); turns are noted on track.
+    // enter: the building being headed into (its wall is the door: it stops the move but doesn't push); pass: an
+    // outline enclosing the destination, which may be crossed; repel: buildings near the path push it aside.
+    // follow (UseWallFollowing): the mover's wall-following state; a building in the way is walked round (the
+    // shorter way, at WALL_FOLLOW_CLEARANCE) until the way to target is clear. target: where the move is going
+    // (null: only a direction, e.g. fleeing). While following, *wall is set only when the move is stopped.
+    double MoveWalled(double& x, double& y, double dx, double dy, double len, int own, int* wall, MoveTrack* track,
+                      int enter = -1, int pass = -1, bool repel = true, WallFollow* follow = nullptr,
+                      const SimPoint* target = nullptr) const;
+    template <class F> void ForEachWallNear(double x, double y, double r, F&& fn) const;   // Buildings whose box is near (x, y)
+    bool WallLineClear(double x, double y, double ux, double uy, double len, int own, const int* skip, int nSkip) const;
+    signed char WallFollowSide(int bi, double x, double y, double tx, double ty) const;   // The shorter way round bi
+    double OutlinePerimeter(int bi) const;
+    int WallAtSkip(double x, double y, int own, const int* skip, int nSkip) const;
+    int OutlinesAt(double x, double y, int* out, int maxOut) const;   // Intact buildings whose outline holds (x, y)
+    bool SolidWalls() const { return m_Params.UseSolidWalls && m_Params.UseBuildingAccess && !m_WallCells.empty(); }
+
+    // Weapons, noise and combat skill (SimulationEngine_Weapons.cpp)
+    std::atomic<long> m_GunshotsThisStep{ 0 }, m_BowShotsThisStep{ 0 }, m_ZombiesDrawnThisStep{ 0 };
+    std::atomic<long> m_HideBreaksThisStep{ 0 };
+    double Boldness(int self) const;                  // 0..1, fixed per person: fires a gun while above their NoiseAversion
+    double MeleeWeaponFactor(const Human& h) const;
+    const GunSpec& GunOf(const Human& h) const;       // The gun they carry (a handgun if not recorded)
+    const BowSpec& BowOf(const Human& h) const;
+    unsigned char FoundGunType(int bi, int who) const;
+    unsigned char FoundBowType(int bi, int who) const;
+    unsigned char FoundMeleeType(int bi, int who) const;
+    void Craft(Human& h, int self, double dtSeconds);  // Making spears, bows and arrows at home
+    // Things on the ground (SimulationEngine_Items.cpp, UseGroundItems)
+    int AddGroundItem(double x, double y, ResourceType type, int kind, double amount);   // Serial code; returns the index
+    int ItemBuildingAt(double x, double y) const;                      // Standing building whose outline holds (x, y), or -1
+    bool StoreInBuilding(int bi, ResourceType type, double amount);     // Into building bi's stores (false: no building)
+    double ItemWanted(const Human& h, const SimResource& r) const;   // How much of the pile they'd take (0: none)
+    bool NearestWantedItem(const Human& h, double range, double& x, double& y) const;     // Reads m_ItemCells
+    void TakeItem(Human& h, int ri);                                  // Serial: takes what they want from pile ri
+    void CollectGroundItems();                                         // Serial, after each tick's combat
+    void RebuildItemIndex();                                           // Serial, before the human phase
+    std::vector<std::pair<long long, int>> m_ItemCells;                // (cell key, resource index), sorted
+    bool m_ItemsDirty = true;
+    int m_ActiveItems = 0;
+    long m_ItemsPickedThisStep = 0;
+    // Names (SimulationEngine_Names.cpp): everyone without a name gets one; first+family+age is unique.
+    void AssignNames();
+    void NameHuman(Human& h, int culture, unsigned short family, std::mt19937& rng);
+    std::unordered_set<std::uint64_t> m_NameKeys;
+    // Hearing (SimulationEngine_Sound.cpp): the direction towards the remembered moan/gunshot and how much it
+    // matters now (0-1: nearer and fresher is more); false if nothing worth avoiding.
+    bool HeardDanger(const Human& h, double& towardX, double& towardY, double& weight) const;
+    void SteerFromSound(const Human& h, double& dirX, double& dirY) const;   // Drop (part of) the heading towards it
+    std::atomic<long> m_HeardThisStep{ 0 }, m_SoundReplansThisStep{ 0 };
+    std::atomic<long> m_SpearsMade{ 0 }, m_BowsMade{ 0 }, m_ArrowsMade{ 0 };
+    double MeleeStrength(const Human& h) const;       // Weapon x age x health x energy x skill
+    int MeleeCapacity(const Human& h) const;          // Zombies at once they expect to beat
+    int ChooseWeapon(const Human& h, int self, int nClose, bool sheltered) const;
+    void InitCombatProfile(Human& h, std::mt19937& rng);
+    void LearnFromFight(Human& h, double amount);
+    void ShareNoiseLessons(double elapsedSeconds);
     std::map<int, CombatEncounter> m_ActiveEncounters;
     std::vector<CombatEncounter> m_HistoryEncounters;
 
@@ -423,7 +520,6 @@ private:
     int m_TileCols;
 
     std::recursive_mutex m_Mutex;
-    std::mutex m_SoundMutex;
 
     // Persistent workers for the per-step human/zombie updates (created on first Step).
     std::unique_ptr<SimWorkerPool> m_pWorkers;

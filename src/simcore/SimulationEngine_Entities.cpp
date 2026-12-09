@@ -34,6 +34,12 @@ void SimulationEngine::SpawnHumanAt(double x, double y) {
     h.State = STATE_ROAMING;
     h.FoodDays = 3.0; // Default small amount
     h.WaterDays = 3.0;
+    std::mt19937 rng((unsigned)Humans.size() * 7919u + 17u);
+    InitCombatProfile(h, rng);
+    {
+        const int culture = SimNames::PickCulture(rng);
+        NameHuman(h, culture, SimNames::PickFamily(culture, rng), rng);
+    }
     Humans.push_back(h);
 }
 
@@ -167,6 +173,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
 
                 // SCAVENGE GUNS
                 if (h.NumGuns < MAX_CARRY_GUNS && b.GunStore > 0) {
+                    if (h.NumGuns == 0) h.GunType = FoundGunType(n.BuildingRefID, i);   // Handgun, shotgun or rifle
                     h.NumGuns++;
                     // Removed legacy bool assignment
                     b.GunStore--;
@@ -178,6 +185,18 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                     int take = (std::min)(needed, b.AmmoStore);
                     h.AmmoCount += take;
                     b.AmmoStore -= take;
+                }
+
+                // SCAVENGE SILENT WEAPONS: a bow or crossbow and arrows, a proper hand weapon
+                if (m_Params.UseWeaponTactics && h.Age >= CHILD_AGE) {
+                    if ((h.Bows == 0 || h.BowType == BOW_HOMEMADE) && b.BowStore > 0) {   // A real bow beats a homemade one
+                        h.Bows = 1; h.BowType = FoundBowType(n.BuildingRefID, i); b.BowStore--;
+                    }
+                    if (h.Bows > 0 && h.Arrows < MAX_CARRY_ARROWS && b.ArrowStore > 0) {
+                        const int take = (std::min)(MAX_CARRY_ARROWS - h.Arrows, b.ArrowStore);
+                        h.Arrows += take; b.ArrowStore -= take;
+                    }
+                    if (h.MeleeType < MW_CROWBAR && b.MeleeStore > 0) { h.MeleeType = FoundMeleeType(n.BuildingRefID, i); b.MeleeStore--; }
                 }
             }
         }
@@ -262,6 +281,16 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         else if (h.RefugeTimer > 0.0) h.RefugeTimer = (std::max)(0.0, h.RefugeTimer - dtSeconds);
         h.IsPanicked = h.RefugeTimer > 0.0;
 
+        // The lesson of gunfire: their shots drew zombies (DeliverSounds), and now more are about than when they
+        // started shooting. Only within LESSON_WINDOW_SECONDS of the last shot; after that they don't connect the two.
+        if (h.ZombiesDrawn > 0) {
+            if (SimSeconds() - h.LastShotSeconds > LESSON_WINDOW_SECONDS) h.ZombiesDrawn = 0;
+            else if (nInRange > h.SeenAtShot) {
+                h.NoiseAversion += (float)((1.0 - h.NoiseAversion) * (1.0 - std::exp(-LEARN_PER_ZOMBIE_DRAWN * h.ZombiesDrawn)));
+                h.ZombiesDrawn = 0;
+            }
+        }
+
         secSee.Stop();
         // --- FATIGUE ---
         // Energy is spent per metre moved, scaled by terrain effort (road 1x ... water max) and by running.
@@ -270,7 +299,6 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         double effortMeters = 0.0;          // metres x terrain effort travelled this step
         bool evadeMoved = false;
         double energyMultiplier = 1.0;      // FLEE_ENERGY_MULTIPLIER while running
-        const bool armed = (h.NumGuns > 0 && h.AmmoCount > 0);
         bool resting = (h.State == STATE_RESTING);
         if (resting && h.Energy >= REST_END_ENERGY) resting = false;
         if (!resting && h.Energy < REST_START_ENERGY) resting = true;
@@ -304,13 +332,28 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         }
 
         secProtect.Stop();
-        const double gunRange = m_Params.Config.GunKillRange;
-        const bool fight = noticed && armed &&
-            (nearestSeen <= gunRange || (protectee >= 0 && nearestSeen <= gunRange * 2.0));
-        if (fight) {
+        // Weapon (ChooseWeapon): a gun unless they've learned to fear the noise and aren't badly outnumbered, else a
+        // bow; at home only against a siege. Zombies within LAST_RESORT_METERS count whether seen or not (heard).
+        int nClose = 0, nMelee = 0;
+        for (int q = 0; q < nInRange; ++q) {
+            if (inRange[q].first <= LAST_RESORT_METERS) ++nClose;
+            if (inRange[q].first <= MELEE_STAND_METERS) ++nMelee;
+        }
+        h.Weapon = WEAPON_NONE;
+        const int weapon = noticed ? ChooseWeapon(h, i, nClose, sheltered) : WEAPON_NONE;
+        const double weaponRange = weapon == WEAPON_GUN ? (std::min)(GunOf(h).Range, m_Params.Config.GunKillRange) :
+                                   weapon == WEAPON_BOW ? BowOf(h).Range : 0.0;
+        const bool fight = weapon != WEAPON_NONE &&
+            (nearestSeen <= weaponRange || (protectee >= 0 && nearestSeen <= weaponRange * 2.0));
+        // Hand weapons: stand against a few zombies when protecting someone or too tired to run (otherwise run).
+        const bool meleeStand = !fight && noticed && m_Params.UseMeleeDefense && !sheltered && nMelee > 0 &&
+            (protectee >= 0 || h.Energy < EXHAUSTED_FLEE_ENERGY) && nMelee <= MeleeCapacity(h);
+        if (weapon == WEAPON_GUN && fight && h.ZombiesDrawn == 0) h.SeenAtShot = nInRange;   // For the lesson above
+        if (fight || meleeStand) {
             // Cornered, or standing between a zombie and someone to protect: stand and fight
             // (ResolveCombat only lets humans in STATE_COMBAT shoot).
             h.State = STATE_COMBAT;
+            h.Weapon = (unsigned char)(fight ? weapon : WEAPON_MELEE);
         }
         else if (h.IsPanicked && sheltered) {
             // Safer behind walls than outside: stay put (armed people above shoot from inside).
@@ -344,6 +387,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             const double fresh = (std::min)(1.0, (std::max)(0.0, h.Energy / EXHAUSTED_FLEE_ENERGY));
             double dist = walk + (sprint - walk) * fresh;
             FleeTogether(h, i, h.MoveDirX, h.MoveDirY, dist, sprint);   // Families and groups run together
+            SteerFromSound(h, h.MoveDirX, h.MoveDirY);                  // ...and not towards moans or shooting they heard
             if (m_Params.UseCrowdDynamics) {
                 // At the map edge: drop the outward part of the direction and run along the edge instead of piling up.
                 const double R = m_Params.RadiusMeters - FLEE_EDGE_METERS;
@@ -365,8 +409,11 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 }
             }
             const double effortStart = GetTerrainEffort(currentGridIdx);
-            h.X += h.MoveDirX * dist;
-            h.Y += h.MoveDirY * dist;
+            dist = MoveWalled(h.X, h.Y, h.MoveDirX, h.MoveDirY, dist, h.InsideBuilding, &h.WallBuilding, &h.Track, -1, -1, true, &h.Follow);
+            if (h.WallBuilding >= 0 && dist < 1e-6) {   // Cornered against a wall: run along it
+                const double tx = -h.MoveDirY, ty = h.MoveDirX;
+                h.MoveDirX = tx; h.MoveDirY = ty;
+            }
             ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
             effortMeters = dist * 0.5 * (effortStart + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
             energyMultiplier = FLEE_ENERGY_MULTIPLIER;
@@ -404,6 +451,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     auto stayInside = [&]() {
         h.State = STATE_HOME_STAY;
         h.Energy = (std::min)(1.0, h.Energy + REST_RECOVERY_PER_HOUR * dtSeconds / SECONDS_PER_HOUR);
+        if (m_Params.UseWeaponCrafting && m_Params.UseWeaponTactics) Craft(h, self, dtSeconds);   // Spears, bows, arrows
         return 0.0;
     };
     auto walkTo = [&](double gx, double gy, double speed) {
@@ -425,6 +473,13 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         }
         return -1;
     };
+
+    // Something they want lying in sight outdoors (a gun, ammunition, a better weapon, water, food): go and get it
+    // on the way. It is picked up within reach (CollectGroundItems); then the goal carries on.
+    if (m_Params.UseGroundItems && m_ActiveItems > 0 && h.Age >= CHILD_AGE && h.Goal != GOAL_AT_HOME && h.Goal != GOAL_WAIT && !IsInside(h)) {
+        double ix = 0.0, iy = 0.0;
+        if (NearestWantedItem(h, IsNight() ? ITEM_NOTICE_METERS_NIGHT : ITEM_NOTICE_METERS_DAY, ix, iy)) return walkTo(ix, iy, walk);
+    }
 
     switch (h.Goal) {
     case GOAL_WAIT: {
@@ -510,7 +565,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         // Looters force a locked door only when desperate (no food or water for a while).
         const bool desperate = h.TimeWithoutFood >= SCAVENGE_FORCE_AFTER_DAYS || h.TimeWithoutWater >= SCAVENGE_FORCE_AFTER_DAYS;
         if (target >= 0 && h.InsideBuilding != target) {
-            if (d > DOOR_ENTER_METERS) return walkTo(h.GoalX, h.GoalY, walk);
+            if (d > DOOR_ENTER_METERS && h.WallBuilding != target) return walkTo(h.GoalX, h.GoalY, walk);   // Its wall is its door
             if (!TryEnter(h, target, dtSeconds, desperate)) {
                 if (h.BreakInBuilding == target) { h.State = STATE_SCAVENGING; return 0.0; }   // Still forcing the door
                 setGoal(GOAL_GO_HOME, -1);                                                     // Barricaded: try elsewhere later
@@ -585,7 +640,8 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     case GOAL_GO_SHELTER:
     default: {
         if (!m_Params.UseBuildingAccess && toBase <= GOAL_ARRIVE_METERS) { h.OutingKind = OUTING_NONE; h.OutingBuilding = -1; setGoal(GOAL_AT_HOME, -1); return stayInside(); }
-        if (m_Params.UseBuildingAccess && toBase <= DOOR_ENTER_METERS) {
+        const int baseTarget = baseIdx >= 0 ? baseIdx : h.HomeBuildingID;
+        if (m_Params.UseBuildingAccess && (toBase <= DOOR_ENTER_METERS || (baseTarget >= 0 && h.WallBuilding == baseTarget))) {
             // At the door: in they go (own home always; a group shelter if they're let in), else back to their own home.
             const int target = baseIdx >= 0 ? baseIdx : h.HomeBuildingID;
             if (target < 0 || TryEnter(h, target, dtSeconds, false)) {
@@ -594,6 +650,21 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             if (h.ShelterBuildingID >= 0 && h.ShelterBuildingID != h.HomeBuildingID) { h.ShelterBuildingID = -1; return 0.0; }
         }
         if (h.Goal != GOAL_GO_HOME && h.Goal != GOAL_GO_SHELTER) setGoal(GOAL_GO_HOME, -1);
+        // Family heading home together: everyone falls in behind one adult (the first in the family list), so they
+        // take the same way instead of each their own route (UseKinAlignment).
+        if (m_Params.UseKinAlignment && h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size() && !IsInside(h)) {
+            int lead = -1;
+            const bool iLead = (h.Age >= 18 && !IsVulnerable(h));
+            for (int j : m_Families[h.FamilyID].Members) {
+                if (j < 0 || j >= (int)m_Brief.size()) continue;
+                if (j == self) { if (iLead) break; continue; }   // I come first among the adults: I lead
+                const HumanBrief& o = m_Brief[j];
+                if ((o.Flags & (HB_ACTIVE | HB_LEADS)) != (HB_ACTIVE | HB_LEADS) || (o.Goal != GOAL_GO_HOME && o.Goal != GOAL_GO_SHELTER)) continue;
+                if (FastHypot(o.X - h.X, o.Y - h.Y) > TRAVEL_COMPANION_METERS) continue;
+                lead = j; break;
+            }
+            if (lead >= 0) { setGoal(GOAL_FOLLOW, lead); ++m_TogetherThisStep; return 0.0; }
+        }
         // Travel as a unit: join a group leader nearby who is heading to the same shelter.
         if (baseIdx >= 0) {
             const int L = nearbyLeader(GROUP_TRAVEL_JOIN_METERS, [&](int who, const HumanBrief& o) {
@@ -619,21 +690,50 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
     else if ((h.GoalStuckSeconds += dtSeconds) > ROUTE_STUCK_SECONDS) { stuck = true; h.GoalStuckSeconds = 0.0; h.GoalBestDist = d; }
     if (h.RouteReplanCooldown > 0.0) h.RouteReplanCooldown -= dtSeconds;
 
-    // Straight-line movement between route points (the planner has already avoided obstacles).
+    // Straight-line movement between route points (the planner has already avoided obstacles; walls are checked
+    // against the real outlines, which the 10 m grid only approximates).
+    // The building the goal is in (the one that owns its grid cell if several outlines hold it), and any outline
+    // enclosing it, which may be crossed on the way in.
+    int goalBuilding = -1, goalPass = -1;
+    if (SolidWalls()) {
+        int outl[4];
+        const int n = OutlinesAt(gx, gy, outl, 4), gridB = IntactBuildingAt(gx, gy);
+        if (n > 0) goalBuilding = outl[0];
+        for (int k = 0; k < n; ++k) if (outl[k] == gridB) goalBuilding = gridB;
+        for (int k = 0; k < n; ++k) if (outl[k] != goalBuilding) { goalPass = outl[k]; break; }
+    }
     long long roadCm = 0, totalCm = 0;
+    double lastWent = 0.0;   // Metres the last straight() covered (less than asked: a wall)
+    bool entered = false;
     auto straight = [&](double tx, double ty, double maxLen) {
+        lastWent = 0.0;
         const double dd = FastHypot(tx - h.X, ty - h.Y);
         if (dd < 1e-6) return 0.0;
         const double stepLen = (std::min)(maxLen, dd);
         const int startIdx = GetGridIdx(h.X, h.Y);
         const double effortStart = GetTerrainEffort(startIdx);
         h.MoveDirX = (tx - h.X) / dd; h.MoveDirY = (ty - h.Y) / dd;
-        h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
+        int wall = -1;
+        const SimPoint aim{ tx, ty };
+        const double went = MoveWalled(h.X, h.Y, h.MoveDirX, h.MoveDirY, stepLen, h.InsideBuilding, &wall, &h.Track, goalBuilding, goalPass,
+                                       true, &h.Follow, &aim);
+        h.WallBuilding = wall;
+        if (wall >= 0) {
+            // At the wall of the building they're heading for: that's the door. In they go if they may (otherwise
+            // the caller sees WallBuilding and knocks, forces the door or gives up).
+            if (wall == goalBuilding && AccessFor(h, wall) == ACCESS_YES) {
+                EnterBuilding(h, wall);
+                entered = true;
+                lastWent = stepLen;   // Arrived
+                return went * effortStart;
+            }
+        }
+        lastWent = went;
         ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
         const int endIdx = GetGridIdx(h.X, h.Y);
-        totalCm += (long long)(stepLen * 100);
-        if (startIdx >= 0 && WorldGrid[startIdx].IsRoad) roadCm += (long long)(stepLen * 100);
-        return stepLen * 0.5 * (effortStart + GetTerrainEffort(endIdx));
+        totalCm += (long long)(went * 100);
+        if (startIdx >= 0 && WorldGrid[startIdx].IsRoad) roadCm += (long long)(went * 100);
+        return went * 0.5 * (effortStart + GetTerrainEffort(endIdx));
     };
     auto finish = [&](double effort) {
         if (totalCm) { m_TravelCm.fetch_add(totalCm, std::memory_order_relaxed); m_RoadCm.fetch_add(roadCm, std::memory_order_relaxed); }
@@ -657,7 +757,9 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
     }
     if (h.Route.empty() || h.RouteIndex >= (int)h.Route.size()) {
         // No plan yet (waiting for the planner, or nothing connects): head straight for the goal.
-        return finish(straight(gx, gy, distance));
+        const double e = straight(gx, gy, distance);
+        if (!entered && lastWent < 0.1 * (std::min)(distance, d)) h.RouteReplanCooldown = (std::min)(h.RouteReplanCooldown, WALL_STUCK_SECONDS);   // Walled off: ask the planner again soon
+        return finish(e);
     }
 
     // Follow the route's waypoints.
@@ -668,7 +770,24 @@ double SimulationEngine::MoveTowardGoal(Human& h, double gx, double gy, double d
         if (seg < 0.5) { h.RouteIndex++; continue; }
         const double stepLen = (std::min)(remaining, seg);
         effort += straight(wp.x, wp.y, stepLen);
+        if (entered) break;
+        if (m_Params.UseWallFollowing && SolidWalls()) {
+            // Walking round a building spends the step without getting nearer: count what was walked, and pass the
+            // waypoint only once there.
+            remaining -= lastWent;
+            if (FastHypot(wp.x - h.X, wp.y - h.Y) < WALL_FOLLOW_ARRIVE_METERS) { h.RouteIndex++; continue; }
+            if (lastWent < stepLen - 1e-6) {   // Stopped (boxed in, or gave up going round): re-plan soon
+                if (lastWent < 0.1 * stepLen) h.GoalStuckSeconds = (std::max)(h.GoalStuckSeconds, ROUTE_STUCK_SECONDS - WALL_STUCK_SECONDS);
+                break;
+            }
+            continue;
+        }
         remaining -= stepLen;
+        if (lastWent < stepLen - 1e-6) {
+            // A wall the route didn't know about: if it stops them dead, re-plan around it soon.
+            if (lastWent < 0.1 * stepLen) h.GoalStuckSeconds = (std::max)(h.GoalStuckSeconds, ROUTE_STUCK_SECONDS - WALL_STUCK_SECONDS);
+            break;
+        }
         if (stepLen >= seg - 1e-6) h.RouteIndex++;
     }
     if (h.RouteIndex >= (int)h.Route.size()) dropRoute();
@@ -693,6 +812,7 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
         if (idx < 0) break;
         const int gx = idx % gs, gy = idx / gs;
         double tx, ty;
+        bool drifting = false;
 
         if (WorldGrid[idx].IsRoad) {
             h.HasRoadTarget = false;
@@ -704,6 +824,9 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
                 double gl = FastHypot(goal->x - cx0, goal->y - cy0);
                 if (gl > 1e-6) { gdx = (goal->x - cx0) / gl; gdy = (goal->y - cy0) / gl; }
             }
+            // A moan or gunshot heard nearby: branches leading towards it score lower (UseHearingAvoidance).
+            double hsx = 0.0, hsy = 0.0, hw = 0.0;
+            const bool avoidSound = HeardDanger(h, hsx, hsy, hw);
             struct Cand { int gx, gy; double dot; double score; };
             Cand cands[8]; int nc = 0;
             for (int dy = -1; dy <= 1; ++dy)
@@ -712,13 +835,16 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
                     double l = FastHypot((double)dx, (double)dy);
                     double heading = (dx * h.MoveDirX + dy * h.MoveDirY) / l;
                     double score = goal ? 0.75 * (dx * gdx + dy * gdy) / l + 0.25 * heading : heading;
+                    if (avoidSound) score -= HEARD_ROAD_TURN_WEIGHT * hw * (dx * hsx + dy * hsy) / l;
                     cands[nc++] = { gx + dx, gy + dy, heading, score };
                 }
             if (nc == 0) break;  // Isolated road cell: stay put
             // Forward options (no sharp U-turns); a dead end leaves only reversing.
             Cand fwd[8]; int nf = 0;
             for (int i = 0; i < nc; ++i) if (cands[i].dot > -0.5) fwd[nf++] = cands[i];
-            const Cand* pool = nf > 0 ? fwd : cands; const int np = nf > 0 ? nf : nc;
+            // Walking straight at the sound: turning back is allowed.
+            const bool turnBack = avoidSound && hw > 0.3 && h.MoveDirX * hsx + h.MoveDirY * hsy > 0.5;
+            const Cand* pool = nf > 0 && !turnBack ? fwd : cands; const int np = nf > 0 && !turnBack ? nf : nc;
             int best = 0;
             for (int i = 1; i < np; ++i) if (pool[i].score > pool[best].score) best = i;
             if (np > 1 && unit(rng) < (goal ? ROAD_TURN_CHANCE * 0.2 : ROAD_TURN_CHANCE)) {
@@ -759,6 +885,8 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
                     std::uniform_real_distribution<double> r(-0.2, 0.2);
                     double ang = std::atan2(h.MoveDirY, h.MoveDirX) + r(rng);
                     h.MoveDirX = std::cos(ang); h.MoveDirY = std::sin(ang);
+                    SteerFromSound(h, h.MoveDirX, h.MoveDirY);
+                    drifting = true;
                 }
                 tx = h.X + h.MoveDirX * remaining; ty = h.Y + h.MoveDirY * remaining;
             }
@@ -769,9 +897,12 @@ double SimulationEngine::MoveAlongRoads(Human& h, double distance, std::mt19937&
         if (d < 1e-6) { h.HasRoadTarget = false; continue; }
         const double stepLen = (std::min)(remaining, d);
         h.MoveDirX = dx / d; h.MoveDirY = dy / d;
-        h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
+        const SimPoint aim{ tx, ty };   // Drifting has only a direction
+        const double went = MoveWalled(h.X, h.Y, h.MoveDirX, h.MoveDirY, stepLen, h.InsideBuilding, &h.WallBuilding, &h.Track, -1, -1, true,
+                                       &h.Follow, drifting ? nullptr : &aim);
         remaining -= stepLen;
-        effortMeters += stepLen * GetTerrainEffort(GetGridIdx(h.X, h.Y));
+        effortMeters += went * GetTerrainEffort(GetGridIdx(h.X, h.Y));
+        if (went < stepLen * 0.5) { h.HasRoadTarget = false; h.MoveDirX = -h.MoveDirX; h.MoveDirY = -h.MoveDirY; break; }   // Walled in: turn back
     }
     ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);
     return effortMeters;
@@ -785,6 +916,9 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         const int i = m_pZombieList ? (*m_pZombieList)[k] : k;
         Zombie& z = Zombies[i];
         if (!z.IsActive) continue;
+        if (z.StunSeconds > 0.0) { z.StunSeconds = (std::max)(0.0, z.StunSeconds - dt); continue; }   // Knocked back in a melee fight
+        const int wallBefore = z.WallBuilding;   // The wall that stopped it last tick
+        z.WallBuilding = -1;
         int currentGridIdx = GetGridIdx(z.X, z.Y);
         // Zombies never tire, but decay and wear slow them down (to ZOMBIE_MIN_SPEED_FRACTION when fully degraded).
         const double decaySpeed = 1.0 - (1.0 - ZOMBIE_MIN_SPEED_FRACTION) * (std::min)(1.0, z.Degradation);
@@ -848,7 +982,17 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         // wears it down; once breached, the people inside can be bitten).
         secZSee.Stop();
         SimProfile::Section_ secZMove(SimProfile::S_Z_MOVE);
-        if (target >= 0 && targetDist <= SIEGE_RANGE_METERS && ShelterBuildingOf(Humans[target]) >= 0) {
+        const bool siegeDrive = m_Params.UseSiegeDrive;
+        if (z.SiegeBoredSeconds > 0.0) z.SiegeBoredSeconds -= dt;
+        const int targetShelter = target >= 0 ? ShelterBuildingOf(Humans[target]) : -1;
+        // Bored with that building: the people inside don't draw it back until a noise stirs it up (DeliverSounds).
+        if (siegeDrive && targetShelter >= 0 && targetShelter == z.SiegeBuilding && z.SiegeBoredSeconds > 0.0) target = -1;
+        // At the wall of the building they're in (or of a complex drawn around it) counts as at the door.
+        const bool atTheirWall = target >= 0 && wallBefore >= 0 &&
+            (wallBefore == targetShelter || InsideBuildingOutline(wallBefore, Humans[target].X, Humans[target].Y));
+        if (target >= 0 && targetShelter >= 0 && (targetDist <= SIEGE_RANGE_METERS || atTheirWall)) {
+            if (siegeDrive && (z.State != Z_WAITING || z.SiegeBuilding != targetShelter)) { z.SiegeBuilding = targetShelter; z.SiegeDrive = 1.0; }
+            z.FollowingSound = false;
             z.State = Z_WAITING;
             z.TargetHumanID = target;
             z.LastSeenX = Humans[target].X; z.LastSeenY = Humans[target].Y;
@@ -861,7 +1005,13 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             z.TargetHumanID = target;
             z.LastSeenX = Humans[target].X; z.LastSeenY = Humans[target].Y;
             z.WaitTimer = ZOMBIE_CHASE_MEMORY_SECONDS;
+            z.FollowingSound = false;
             pursue = true;
+        }
+        else if (siegeDrive && z.State == Z_WAITING && z.SiegeBuilding >= 0 && !m_Buildings[z.SiegeBuilding].IsDestroyed) {
+            // Still at the walls with nobody in sight: seeing people inside no longer keeps a siege going, only
+            // its fading interest (and noises) do.
+            besieging = true;
         }
         else if ((z.State == Z_HUNTING || z.State == Z_FOLLOWING) && z.WaitTimer > 0.0) {
             // Lost sight: follow the last known position for a while.
@@ -870,9 +1020,19 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             pursue = FastHypot(z.LastSeenX - z.X, z.LastSeenY - z.Y) > ZOMBIE_ARRIVE_METERS;
             if (!pursue) z.WaitTimer = 0.0;
         }
+        if (besieging && siegeDrive && SiegeLosesInterest(z, dt, t_rng)) {
+            // Gave up: shamble off, away from the building.
+            besieging = false;
+            const SimBuilding& sb = m_Buildings[z.SiegeBuilding];
+            const double ax = z.X - sb.CenterX, ay = z.Y - sb.CenterY, al = FastHypot(ax, ay);
+            if (al > 1e-6) { z.RoadDirX = ax / al; z.RoadDirY = ay / al; }
+            z.WanderSeconds = 0.0;
+            z.WaitTimer = 0.0;
+        }
         if (!pursue && !besieging) {
             z.State = Z_WANDERING;
             z.TargetHumanID = -1;
+            z.FollowingSound = false;
         }
 
         if (besieging) {
@@ -882,16 +1042,38 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             double dx = z.LastSeenX - z.X, dy = z.LastSeenY - z.Y, d = FastHypot(dx, dy);
             if (d > 1e-6) {
                 double stepLen = (std::min)(currentSpeed, d);  // Don't overshoot the target
-                z.X += dx / d * stepLen; z.Y += dy / d * stepLen;
+                const int targetIn = target >= 0 && IsInside(Humans[target]) ? Humans[target].InsideBuilding : -1;
+                const SimPoint aim{ z.LastSeenX, z.LastSeenY };
+                MoveWalled(z.X, z.Y, dx / d, dy / d, stepLen, -1, &z.WallBuilding, &z.Track, targetIn, -1, true, &z.Follow, &aim);   // Up to their walls
+                if (m_Params.UseZombieHeading) { z.RoadDirX = dx / d; z.RoadDirY = dy / d; z.WanderSeconds = 0.0; }   // Keeps going this way afterwards
             }
         }
         else {
             std::uniform_real_distribution<double> r(-1.0, 1.0);
             const double shamble = currentSpeed * ZOMBIE_WANDER_SPEED_FRACTION;
-            if (m_Params.UseCrowdDynamics) ZombieWander(z, i, shamble, t_rng);   // Spread out like a diffusing gas
+            // Keep a heading (spreading out like a diffusing gas with crowd dynamics).
+            if (m_Params.UseCrowdDynamics || m_Params.UseZombieHeading) ZombieWander(z, i, shamble, dt, t_rng);
             else { z.X += r(t_rng) * shamble; z.Y += r(t_rng) * shamble; }
         }
-        ClampToWorld(z.X, z.Y);
+        if (m_Params.UseZombieHeading) ClampToWorld(z.X, z.Y, &z.RoadDirX, &z.RoadDirY);   // Turn back at the edge
+        else ClampToWorld(z.X, z.Y);
+
+        // --- MOANS ---
+        // Seeing someone out in the open (not hiding, not sheltered: besiegers are quiet) makes a zombie moan; a
+        // moan it heard may be passed on (PendingMoanWave, set by DeliverSounds). At most one per MOAN_INTERVAL.
+        if (z.MoanTimer > 0.0) z.MoanTimer -= dt;
+        if (m_Params.UseMoans) {
+            const bool sees = z.State == Z_HUNTING && target >= 0 && Humans[target].State != STATE_HIDING;
+            if ((sees || z.PendingMoanWave >= 0) && z.MoanTimer <= 0.0) {
+                const int wave = sees ? m_NextMoanWave.fetch_add(1, std::memory_order_relaxed) : z.PendingMoanWave;
+                z.MoanWave = wave;
+                z.MoanTimer = MOAN_INTERVAL_SECONDS;
+                SoundEvent e; e.X = (float)z.X; e.Y = (float)z.Y; e.Radius = (float)MOAN_HEAR_METERS; e.Kind = SOUND_MOAN; e.Source = i; e.Wave = wave;
+                EmitSound((unsigned)seedOffset, e);
+                m_MoansThisStep.fetch_add(1, std::memory_order_relaxed);
+            }
+            z.PendingMoanWave = -1;   // A relay that had to wait is dropped
+        }
 
         // --- DECAY ---
         // Environmental decay: faster when warm (Q10 rule), nearly halted when frozen, faster when wet.

@@ -44,18 +44,32 @@ SimulationEngine::AccessResult SimulationEngine::AccessFor(const Human& h, int b
 
 bool SimulationEngine::IsInside(const Human& h) const {
     if (!m_Params.UseBuildingAccess) return IntactBuildingAt(h.X, h.Y) >= 0;   // MFC rule: standing in a building
-    return h.InsideBuilding >= 0 && IntactBuildingAt(h.X, h.Y) == h.InsideBuilding;
+    if (h.InsideBuilding < 0) return false;
+    if (IntactBuildingAt(h.X, h.Y) == h.InsideBuilding) return true;
+    // Solid walls: inside the real outline counts too (the 10 m cells only approximate it).
+    return SolidWalls() && !m_Buildings[h.InsideBuilding].IsDestroyed && InsideBuildingOutline(h.InsideBuilding, h.X, h.Y);
 }
 
 void SimulationEngine::EnterBuilding(Human& h, int bi) {
     const SimBuilding& b = m_Buildings[bi];
+    const double x0 = h.X, y0 = h.Y;
     // Into their own home point, else just inside the main door.
     if (bi == h.HomeBuildingID && h.HomeID >= 0) { h.X = h.HomeX; h.Y = h.HomeY; }
     else if (IntactBuildingAt(h.X, h.Y) != bi) { h.X = b.DoorX; h.Y = b.DoorY; }
     if (IntactBuildingAt(h.X, h.Y) != bi) { h.X = b.CenterX; h.Y = b.CenterY; }
     if (IntactBuildingAt(h.X, h.Y) != bi && !ClaimBuildingCell(bi, h.X, h.Y)) MoveToOwnCell(bi, b.DoorX, b.DoorY, h.X, h.Y);
+    if (SolidWalls()) {   // Inside the real walls, not just the building's 10 m cells (IsInside accepts the outline)
+        double sx = h.X, sy = h.Y;
+        SnapIntoOutline(bi, sx, sy);
+        if (IntactBuildingAt(sx, sy) == bi || InsideBuildingOutline(bi, sx, sy)) { h.X = sx; h.Y = sy; }
+    }
     h.InsideBuilding = bi;
+    {   // Drawn as walking in from where they stood (the door)
+        const double mx = h.X - x0, my = h.Y - y0, ml = FastHypot(mx, my);
+        if (ml > 1e-6) { h.Track.Note(x0, y0, mx / ml, my / ml); h.Track.DirX = (float)(mx / ml); h.Track.DirY = (float)(my / ml); }
+    }
     h.BreakInBuilding = -1; h.BreakInSeconds = 0;
+    h.WallBuilding = -1;
     h.Route.clear(); h.RouteIndex = 0;
 }
 
@@ -88,6 +102,10 @@ bool SimulationEngine::TryEnter(Human& h, int bi, double dtSeconds, bool allowBr
             b.DoorBroken = true;
             b.Health -= b.MaxHealth * BREAK_IN_DAMAGE_FRACTION;
             ++m_BreakIns;
+            if (m_Params.UseSiegeDrive) {   // The noise stirs up zombies nearby (besiegers, and those bored with a siege)
+                SoundEvent e; e.X = (float)h.X; e.Y = (float)h.Y; e.Radius = (float)BREAK_IN_HEAR_METERS; e.Kind = SOUND_BREAK_IN;
+                EmitSoundSerial(e);
+            }
         }
         if (b.Health <= 0) return false;   // UpdateBuildings marks it destroyed
     }
@@ -125,7 +143,6 @@ int SimulationEngine::FindShelter(const Human& h, double maxMeters, const int* s
 
 double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double, int>* inRange, int nInRange, double sprint, double dtSeconds) {
     SimProfile::Section_ prof(SimProfile::S_H_SHELTER);
-    (void)self;
     int seen[8]; int nSeen = 0;
     for (int q = 0; q < nInRange && nSeen < 8; ++q) seen[nSeen++] = inRange[q].second;
     const double nearest = nInRange > 0 ? inRange[0].first : 1e300;
@@ -149,7 +166,16 @@ double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double
             if (base >= 0 && AccessFor(h, base) == ACCESS_YES && FastHypot(bx - h.X, by - h.Y) <= FLEE_HOME_PREFER_METERS &&
                 zNear >= nearest - 5.0) { b = base; tx = bx; ty = by; }
         }
-        // 2. An open building; 3. a locked one, forced, only with a zombie near enough to be a real danger.
+        // 2. Where family nearby are already running, if they'll get in there too (UseKinAlignment).
+        if (b < 0 && m_Params.UseKinAlignment && h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size()) {
+            for (int j : m_Families[h.FamilyID].Members) {
+                if (j == self || j < 0 || j >= (int)m_Brief.size()) continue;
+                const HumanBrief& o = m_Brief[j];
+                if (!(o.Flags & HB_ACTIVE) || o.Shelter < 0 || FastHypot(o.X - h.X, o.Y - h.Y) > TRAVEL_COMPANION_METERS) continue;
+                if (AccessFor(h, o.Shelter) == ACCESS_YES) { b = o.Shelter; break; }
+            }
+        }
+        // 3. An open building; 4. a locked one, forced, only with a zombie near enough to be a real danger.
         if (b < 0) b = FindShelter(h, FLEE_OPEN_SEARCH_METERS, seen, nSeen, false);
         if (b < 0 && mayForce && nearest <= FLEE_FORCE_DANGER_METERS) b = FindShelter(h, FLEE_SHELTER_SEARCH_METERS, seen, nSeen, true);
         if (b < 0) return -1.0;
@@ -174,9 +200,22 @@ double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double
         const double stepLen = std::min(remaining, seg);
         const double e0 = GetTerrainEffort(GetGridIdx(h.X, h.Y));
         h.MoveDirX = (wp.x - h.X) / seg; h.MoveDirY = (wp.y - h.Y) / seg;
-        h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
-        effort += stepLen * 0.5 * (e0 + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+        int wall = -1;
+        const double went = MoveWalled(h.X, h.Y, h.MoveDirX, h.MoveDirY, stepLen, h.InsideBuilding, &wall, &h.Track, h.ShelterTarget,
+                                       -1, true, &h.Follow, &wp);
+        effort += went * 0.5 * (e0 + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+        if (wall >= 0) {
+            h.WallBuilding = wall;
+            if (wall == h.ShelterTarget) { h.EvadeIndex = (int)h.EvadeRoute.size(); break; }   // At its wall: the door
+        }
+        if (m_Params.UseWallFollowing && SolidWalls()) {   // Round a building on the way: the waypoint is passed once there
+            remaining -= went;
+            if (FastHypot(wp.x - h.X, wp.y - h.Y) < WALL_FOLLOW_ARRIVE_METERS) { h.EvadeIndex++; continue; }
+            if (went < stepLen - 1e-6) break;   // Blocked this tick
+            continue;
+        }
         remaining -= stepLen;
+        if (wall >= 0 && went < stepLen - 1e-6) break;   // Blocked this tick
         if (stepLen >= seg - 1e-6) h.EvadeIndex++;
     }
     ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);

@@ -13,7 +13,7 @@ layout(std140, binding = 0) uniform Globals {
     vec4 sunDir;     // xyz: direction towards the sun (normalised)
     vec4 camPos;     // xyz: camera position (world metres)
     vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
-    vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: unused
+    vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: animation time (s)
     vec4 skyColor;
 };
 

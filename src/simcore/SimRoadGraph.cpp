@@ -128,7 +128,7 @@ std::vector<int> SimRoadGraph::NearestNodes(double x, double y, double maxMeters
 }
 
 bool SimRoadGraph::FindPath(int from, int to, std::vector<SimPoint>& points, double& lengthMeters, int maxExpansions,
-                            double* costOut, int* expansionsOut) const {
+                            double* costOut, int* expansionsOut, const std::function<double(int)>* nodeFactor) const {
     points.clear();
     lengthMeters = 0.0;
     if (costOut) *costOut = 0.0;
@@ -162,8 +162,8 @@ bool SimRoadGraph::FindPath(int from, int to, std::vector<SimPoint>& points, dou
         if (++expansions > maxExpansions) break;
         for (int e = m_AdjStart[u]; e < m_AdjStart[u + 1]; ++e) {
             const Edge& edge = m_Edges[e];
-            const float cand = g[u] + edge.Cost;
             const int v = edge.To;
+            const float cand = g[u] + (nodeFactor ? (float)(edge.Cost * (*nodeFactor)(v)) : edge.Cost);
             if (stamp[v] != generation || cand < g[v]) {
                 stamp[v] = generation; g[v] = cand; cameFromEdge[v] = e;
                 open.push({ cand + h(v), v });

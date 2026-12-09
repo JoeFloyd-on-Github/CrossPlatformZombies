@@ -54,7 +54,19 @@ int main(int argc, char** argv) {
     for (const SimulationEngine* e : { writer.get(), cached.get() }) {
         const auto& g0 = fresh->GetGrid(); const auto& g1 = e->GetGrid();
         CHECK(g0.size() == g1.size());
-        CHECK(std::memcmp(g0.data(), g1.data(), g0.size() * sizeof(GridNode)) == 0);
+        int shown = 0, differ = 0;   // Field by field (memcmp would also compare padding)
+        for (size_t i = 0; i < g0.size() && i < g1.size(); ++i) {
+            const GridNode &a = g0[i], &b = g1[i];
+            if (a.ID == b.ID && a.Terrain == b.Terrain && a.Building == b.Building && a.IsRoad == b.IsRoad && a.IsWater == b.IsWater &&
+                a.Elevation == b.Elevation && a.VegetationDensity == b.VegetationDensity && a.BuildingRefID == b.BuildingRefID) continue;
+            ++differ;
+            if (shown++ < 5)
+                std::fprintf(stderr, "cell %zu: id %d/%d terrain %d/%d building %d/%d road %d/%d water %d/%d elev %g/%g veg %g/%g ref %d/%d\n", i,
+                    a.ID, b.ID, a.Terrain, b.Terrain, a.Building, b.Building, a.IsRoad, b.IsRoad, a.IsWater, b.IsWater,
+                    a.Elevation, b.Elevation, a.VegetationDensity, b.VegetationDensity, a.BuildingRefID, b.BuildingRefID);
+        }
+        if (differ) std::fprintf(stderr, "%d cells differ\n", differ);
+        CHECK(differ == 0);
         CHECK(fresh->HasElevation() == e->HasElevation());
         CHECK(fresh->GetRoads().size() == e->GetRoads().size());
         for (size_t i = 0; i < fresh->GetRoads().size() && i < e->GetRoads().size(); ++i) {

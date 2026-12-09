@@ -208,9 +208,52 @@ ApplicationWindow {
         MenuItem { text: "Remove Nearest Zombie"; onTriggered: win.sim.removeNearest(contextMenu.wx, contextMenu.wy, 50, false) }
         MenuItem { text: "Remove Nearest Human"; onTriggered: win.sim.removeNearest(contextMenu.wx, contextMenu.wy, 50, true) }
         MenuSeparator {}
-        MenuItem { text: "Drop Gun"; onTriggered: win.sim.placeResource(contextMenu.wx, contextMenu.wy, 0) }
-        MenuItem { text: "Drop Water"; onTriggered: win.sim.placeResource(contextMenu.wx, contextMenu.wy, 1) }
-        MenuItem { text: "Drop Food"; onTriggered: win.sim.placeResource(contextMenu.wx, contextMenu.wy, 2) }
+        // Drops (ResourceType: 0 gun, 1 water, 2 food, 3 ammunition, 4 bow, 5 arrows, 6 hand weapon; kind = GunType,
+        // BowType or MeleeType; amount = rounds, arrows or person-days). On a building it goes into its stores.
+        function drop(type, kind, amount) { win.sim.placeResource(contextMenu.wx, contextMenu.wy, type, kind, amount) }
+        Menu {
+            title: "Drop Weapon"
+            MenuItem { text: "Handgun (50 rounds)"; onTriggered: contextMenu.drop(0, 1, 50) }
+            MenuItem { text: "Shotgun (50 shells)"; onTriggered: contextMenu.drop(0, 2, 50) }
+            MenuItem { text: "Hunting Rifle (50 rounds)"; onTriggered: contextMenu.drop(0, 3, 50) }
+            MenuSeparator {}
+            MenuItem { text: "Homemade Bow (12 arrows)"; onTriggered: contextMenu.drop(4, 1, 12) }
+            MenuItem { text: "Hunting Bow (12 arrows)"; onTriggered: contextMenu.drop(4, 2, 12) }
+            MenuItem { text: "Crossbow (12 bolts)"; onTriggered: contextMenu.drop(4, 3, 12) }
+            MenuSeparator {}
+            MenuItem { text: "Kitchen Knife"; onTriggered: contextMenu.drop(6, 1, 1) }
+            MenuItem { text: "Hammer"; onTriggered: contextMenu.drop(6, 2, 1) }
+            MenuItem { text: "Baseball Bat"; onTriggered: contextMenu.drop(6, 3, 1) }
+            MenuItem { text: "Homemade Spear"; onTriggered: contextMenu.drop(6, 4, 1) }
+            MenuItem { text: "Crowbar"; onTriggered: contextMenu.drop(6, 5, 1) }
+            MenuItem { text: "Machete"; onTriggered: contextMenu.drop(6, 6, 1) }
+            MenuItem { text: "Axe"; onTriggered: contextMenu.drop(6, 7, 1) }
+        }
+        Menu {
+            title: "Drop Ammunition"
+            MenuItem { text: "1 Box (50 rounds)"; onTriggered: contextMenu.drop(3, 0, 50) }
+            MenuItem { text: "5 Boxes (250 rounds)"; onTriggered: contextMenu.drop(3, 0, 250) }
+            MenuItem { text: "20 Boxes (1,000 rounds)"; onTriggered: contextMenu.drop(3, 0, 1000) }
+            MenuItem { text: "Ammo Cans (5,000 rounds)"; onTriggered: contextMenu.drop(3, 0, 5000) }
+            MenuSeparator {}
+            MenuItem { text: "12 Arrows"; onTriggered: contextMenu.drop(5, 0, 12) }
+            MenuItem { text: "24 Arrows"; onTriggered: contextMenu.drop(5, 0, 24) }
+            MenuItem { text: "100 Arrows"; onTriggered: contextMenu.drop(5, 0, 100) }
+        }
+        Menu {
+            title: "Drop Water"
+            MenuItem { text: "1 Person-Day (2 bottles)"; onTriggered: contextMenu.drop(1, 0, 1) }
+            MenuItem { text: "5 Person-Days"; onTriggered: contextMenu.drop(1, 0, 5) }
+            MenuItem { text: "20 Person-Days"; onTriggered: contextMenu.drop(1, 0, 20) }
+            MenuItem { text: "100 Person-Days"; onTriggered: contextMenu.drop(1, 0, 100) }
+        }
+        Menu {
+            title: "Drop Food"
+            MenuItem { text: "1 Person-Day (3 cans)"; onTriggered: contextMenu.drop(2, 0, 1) }
+            MenuItem { text: "5 Person-Days"; onTriggered: contextMenu.drop(2, 0, 5) }
+            MenuItem { text: "20 Person-Days"; onTriggered: contextMenu.drop(2, 0, 20) }
+            MenuItem { text: "100 Person-Days"; onTriggered: contextMenu.drop(2, 0, 100) }
+        }
     }
 
     Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: "" }

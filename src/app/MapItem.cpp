@@ -21,6 +21,8 @@ QShader LoadShader(const QString& name) {
     return QShader::fromSerialized(f.readAll());
 }
 
+const QVector3D kSunDir(-0.45f, 0.35f, 0.82f);   // Towards the sun (normalised where used)
+
 // Must match the uniform block in the shaders.
 struct Globals {
     float viewProj[16];
@@ -400,7 +402,8 @@ void MapItem::keyPressEvent(QKeyEvent* e) {
 void MapRenderer::initialize(QRhiCommandBuffer* cb) {
     (void)cb;
     if (m_Rhi != rhi()) {
-        m_TerrainPipe.reset(); m_MeshPipe.reset(); m_RoadPipe.reset(); m_AgentPipe.reset();
+        m_TerrainPipe.reset(); m_MeshPipe.reset(); m_RoadPipe.reset(); m_AgentPipe.reset(); m_IndoorPipe.reset();
+        m_ItemPipe.reset(); m_ItemShadowPipe.reset(); m_ItemModelBuf.reset(); m_ItemInstBuf.reset(); m_ItemInstCapacity = 0;
         m_UploadedWorld.reset(); m_UploadedStatus.reset();
         m_Terrain = {}; m_Buildings = {}; m_Roads = {};
         m_Ubuf.reset(); m_LandTex.reset(); m_StatusTex.reset(); m_InstanceBuf.reset(); m_InstanceCapacity = 0;
@@ -466,6 +469,7 @@ void MapRenderer::CreatePipelines() {
         { 0, 1, QRhiVertexInputAttribute::Float3, 12 },
         { 0, 2, QRhiVertexInputAttribute::UNormByte4, 24 },
         { 0, 3, QRhiVertexInputAttribute::Float, 28 },
+        { 0, 4, QRhiVertexInputAttribute::Float2, 32 },
     });
     auto makeMeshPipe = [&](const char* vs, const char* fs, QRhiShaderResourceBindings* srb, bool depthBias) {
         std::unique_ptr<QRhiGraphicsPipeline> p(m_Rhi->newGraphicsPipeline());
@@ -485,32 +489,78 @@ void MapRenderer::CreatePipelines() {
     m_MeshPipe = makeMeshPipe(":/shaders/mesh.vert.qsb", ":/shaders/mesh.frag.qsb", m_MeshSrb.get(), false);
     m_RoadPipe = makeMeshPipe(":/shaders/mesh.vert.qsb", ":/shaders/mesh.frag.qsb", m_MeshSrb.get(), true);
 
-    m_AgentPipe.reset(m_Rhi->newGraphicsPipeline());
-    m_AgentPipe->setShaderStages({ { QRhiShaderStage::Vertex, LoadShader(":/shaders/agent.vert.qsb") },
-                                   { QRhiShaderStage::Fragment, LoadShader(":/shaders/agent.frag.qsb") } });
-    QRhiVertexInputLayout agentLayout;
-    agentLayout.setBindings({ { 2 * sizeof(float) }, { sizeof(AgentInstance), QRhiVertexInputBinding::PerInstance } });
-    agentLayout.setAttributes({
-        { 0, 0, QRhiVertexInputAttribute::Float2, 0 },
-        { 1, 1, QRhiVertexInputAttribute::Float4, 0 },
-        { 1, 2, QRhiVertexInputAttribute::Float4, 16 },
-        { 1, 3, QRhiVertexInputAttribute::UNormByte4, 32 },
-    });
-    m_AgentPipe->setVertexInputLayout(agentLayout);
-    m_AgentPipe->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-    m_AgentPipe->setShaderResourceBindings(m_AgentSrb.get());
-    m_AgentPipe->setRenderPassDescriptor(m_RpDesc);
-    m_AgentPipe->setSampleCount(m_SampleCount);
-    m_AgentPipe->setDepthTest(true);
-    m_AgentPipe->setDepthWrite(false);   // Translucent shadows must not hide figures behind them
-    {   // Antialiased figure edges and soft shadows blend over the map
-        QRhiGraphicsPipeline::TargetBlend blend;
+    // Figures: outdoors with the depth test (hidden behind buildings and hills); indoors without it, so people
+    // inside show through the roof (the shader draws them pale and see-through).
+    auto makeAgentPipe = [&](bool depthTest) {
+        std::unique_ptr<QRhiGraphicsPipeline> p(m_Rhi->newGraphicsPipeline());
+        p->setShaderStages({ { QRhiShaderStage::Vertex, LoadShader(":/shaders/agent.vert.qsb") },
+                             { QRhiShaderStage::Fragment, LoadShader(":/shaders/agent.frag.qsb") } });
+        QRhiVertexInputLayout agentLayout;
+        agentLayout.setBindings({ { 2 * sizeof(float) }, { sizeof(AgentInstance), QRhiVertexInputBinding::PerInstance } });
+        agentLayout.setAttributes({
+            { 0, 0, QRhiVertexInputAttribute::Float2, 0 },
+            { 1, 1, QRhiVertexInputAttribute::Float4, 0 },
+            { 1, 2, QRhiVertexInputAttribute::Float4, 16 },
+            { 1, 3, QRhiVertexInputAttribute::Float4, 32 },
+            { 1, 4, QRhiVertexInputAttribute::UNormByte4, 48 },
+            { 1, 5, QRhiVertexInputAttribute::UNormByte4, 52 },
+        });
+        p->setVertexInputLayout(agentLayout);
+        p->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+        p->setShaderResourceBindings(m_AgentSrb.get());
+        p->setRenderPassDescriptor(m_RpDesc);
+        p->setSampleCount(m_SampleCount);
+        p->setDepthTest(depthTest);
+        p->setDepthWrite(false);   // Translucent shadows must not hide figures behind them
+        QRhiGraphicsPipeline::TargetBlend blend;   // Antialiased figure edges and soft shadows blend over the map
         blend.enable = true;
         blend.srcColor = QRhiGraphicsPipeline::SrcAlpha; blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
         blend.srcAlpha = QRhiGraphicsPipeline::One; blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
-        m_AgentPipe->setTargetBlends({ blend });
-    }
-    m_AgentPipe->create();
+        p->setTargetBlends({ blend });
+        p->create();
+        return p;
+    };
+    m_AgentPipe = makeAgentPipe(true);
+    m_IndoorPipe = makeAgentPipe(false);
+
+    // Things on the ground: lit 3D models, and the soft shadow discs under the piles (blended, drawn first).
+    auto makeItemPipe = [&](bool shadow) {
+        std::unique_ptr<QRhiGraphicsPipeline> p(m_Rhi->newGraphicsPipeline());
+        p->setShaderStages({ { QRhiShaderStage::Vertex, LoadShader(":/shaders/item.vert.qsb") },
+                             { QRhiShaderStage::Fragment, LoadShader(":/shaders/item.frag.qsb") } });
+        QRhiVertexInputLayout layout;
+        layout.setBindings({ { sizeof(render::ItemVertex) }, { sizeof(ItemInstance), QRhiVertexInputBinding::PerInstance } });
+        layout.setAttributes({
+            { 0, 0, QRhiVertexInputAttribute::Float3, 0 },
+            { 0, 1, QRhiVertexInputAttribute::Float3, 12 },
+            { 0, 2, QRhiVertexInputAttribute::UNormByte4, 24 },
+            { 0, 3, QRhiVertexInputAttribute::Float2, 28 },
+            { 1, 4, QRhiVertexInputAttribute::Float4, 0 },
+            { 1, 5, QRhiVertexInputAttribute::Float4, 16 },
+            { 1, 6, QRhiVertexInputAttribute::UNormByte4, 32 },
+        });
+        p->setVertexInputLayout(layout);
+        p->setShaderResourceBindings(m_AgentSrb.get());
+        p->setRenderPassDescriptor(m_RpDesc);
+        p->setSampleCount(m_SampleCount);
+        p->setDepthTest(true);
+        p->setCullMode(QRhiGraphicsPipeline::None);
+        if (shadow) {
+            p->setDepthWrite(false);
+            p->setDepthBias(-8); p->setSlopeScaledDepthBias(-4.0f);   // Over the terrain and road it lies on
+            QRhiGraphicsPipeline::TargetBlend blend;
+            blend.enable = true;
+            blend.srcColor = QRhiGraphicsPipeline::SrcAlpha; blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+            blend.srcAlpha = QRhiGraphicsPipeline::Zero; blend.dstAlpha = QRhiGraphicsPipeline::One;
+            p->setTargetBlends({ blend });
+        } else {
+            p->setDepthWrite(true);
+        }
+        p->create();
+        return p;
+    };
+    m_ItemPipe = makeItemPipe(false);
+    m_ItemShadowPipe = makeItemPipe(true);
 }
 
 void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
@@ -587,38 +637,167 @@ void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
     m_UploadedStatus = snap->BuildingStatus;
 }
 
+// Animation flags and actions (agent.vert / agent.frag).
+enum : quint8 { AF_ZOMBIE = 1, AF_INSIDE = 2, AF_HIDING = 4, AF_FEMALE = 8, AF_ELDER = 16, AF_CHILD = 32, AF_FACE = 64, AF_RUN = 128 };
+enum : quint8 { ACT_NONE = 0, ACT_MELEE = 1, ACT_GUN = 2, ACT_BOW = 3, ACT_BITE = 4, ACT_STUN = 5 };
+enum : quint8 { DRAW_BARE = 0, DRAW_BLADE = 1, DRAW_BLUNT = 2, DRAW_AXE = 3, DRAW_SPEAR = 4 };
+
+static quint8 DrawnWeapon(unsigned char meleeType) {
+    switch (meleeType) {
+    case MW_KNIFE: case MW_MACHETE: return DRAW_BLADE;
+    case MW_HAMMER: case MW_BAT: case MW_CROWBAR: return DRAW_BLUNT;
+    case MW_AXE: return DRAW_AXE;
+    case MW_SPEAR: return DRAW_SPEAR;
+    default: return DRAW_BARE;
+    }
+}
+
 void MapRenderer::BuildInstances() {
     m_Instances.clear();
+    m_OutdoorCount = 0;
     const RenderSnapshot* cur = m_Timeline.Current();
     if (!cur || !m_World) return;
     const render::HeightField& hf = m_World->height;
+    std::vector<AgentInstance> indoor;
     m_Instances.reserve(cur->Humans.size() + cur->Zombies.size());
-    auto add = [&](float px, float py, float x, float y, float size, float minPx, const quint8* c) {
+    auto add = [&](float px, float py, const RenderVia& v, float x, float y, float size, float minPx, const quint8* c, const quint8* anim) {
         AgentInstance a;
         a.prevCur[0] = px; a.prevCur[1] = py; a.prevCur[2] = x; a.prevCur[3] = y;
+        a.via[0] = v.N > 0 ? v.X[0] : px; a.via[1] = v.N > 0 ? v.Y[0] : py;
+        a.via[2] = v.N > 1 ? v.X[1] : (v.N > 0 ? v.X[0] : x); a.via[3] = v.N > 1 ? v.Y[1] : (v.N > 0 ? v.Y[0] : y);
         a.heightSize[0] = hf.At(px, py); a.heightSize[1] = hf.At(x, y);
         a.heightSize[2] = size; a.heightSize[3] = minPx;
         std::memcpy(a.color, c, 4);
-        m_Instances.push_back(a);
+        std::memcpy(a.anim, anim, 4);
+        ((anim[0] & AF_INSIDE) ? indoor : m_Instances).push_back(a);
     };
-    quint8 c[4];
+    auto angleByte = [](float dx, float dy) {
+        float ang = std::atan2(dy, dx);
+        if (ang < 0) ang += 6.2831853f;
+        return quint8(std::lround(ang / 6.2831853f * 255.0f) & 255);
+    };
+    auto seedByte = [](int id) { return quint8(((unsigned)id * 2654435761u) >> 24); };
+    quint8 c[4], anim[4];
     for (const RenderHuman& h : cur->Humans) {
         float px, py;
         m_Timeline.PrevHuman(h, px, py);
         HumanColor(h.State, c);
-        // Figure height by age (children are smaller); at least 7 px on screen.
-        const float height = h.Age < 6 ? 1.0f : h.Age < 13 ? 1.35f : 1.75f;
-        c[3] = 255;   // Person
-        add(px, py, h.X, h.Y, height * 1.6f, h.Age < 13 ? 6.0f : 8.0f, c);   // x1.6: readable at street scale
+        anim[0] = 0; anim[1] = ACT_NONE; anim[2] = 0; anim[3] = seedByte(h.ID);
+        if (h.Flags & RF_INSIDE) anim[0] |= AF_INSIDE;
+        if (h.Flags & RF_HIDING) anim[0] |= AF_HIDING;
+        if (h.Sex == GENDER_FEMALE) anim[0] |= AF_FEMALE;
+        if (h.Age >= 65) anim[0] |= AF_ELDER;
+        if (h.Age < 13) anim[0] |= AF_CHILD;
+        if (h.State == STATE_FLEEING) anim[0] |= AF_RUN;
+        if (h.Flags & RF_MELEE) anim[1] = quint8(ACT_MELEE + 16 * DrawnWeapon(h.MeleeType));
+        else if (h.Flags & RF_BOW) anim[1] = ACT_BOW;
+        else if (h.Flags & RF_SHOOTING) anim[1] = ACT_GUN;
+        if ((h.FaceX != 0.0f || h.FaceY != 0.0f) && anim[1] != ACT_NONE) { anim[0] |= AF_FACE; anim[2] = angleByte(h.FaceX, h.FaceY); }
+        // Figure height by age (children are smaller); at least 7 px on screen. Indoors a little smaller.
+        const float height = (h.Age < 6 ? 1.0f : h.Age < 13 ? 1.35f : 1.75f) * ((h.Flags & RF_INSIDE) ? 0.85f : 1.0f);
+        add(px, py, h.Via, h.X, h.Y, height * 1.6f, h.Age < 13 ? 6.0f : 8.0f, c, anim);   // x1.6: readable at street scale
     }
     // Zombies last so they draw over humans at the same depth, and a little bigger.
     for (const RenderZombie& z : cur->Zombies) {
         float px, py;
         m_Timeline.PrevZombie(z, px, py);
         const float k = 1.0f - 0.5f * std::clamp(z.Decay, 0.0f, 1.0f);
-        // Torn clothes: dark red, darker as the zombie decays. Alpha < 0.75 marks a zombie for the shader.
-        c[0] = quint8(150 * k); c[1] = quint8(30 * k); c[2] = quint8(35 * k); c[3] = 100;
-        add(px, py, z.X, z.Y, 1.8f * 1.6f, 10.0f, c);
+        // Torn clothes: dark red, darker as the zombie decays.
+        c[0] = quint8(150 * k); c[1] = quint8(30 * k); c[2] = quint8(35 * k); c[3] = 255;
+        anim[0] = AF_ZOMBIE; anim[1] = ACT_NONE; anim[2] = 0; anim[3] = seedByte(z.ID + 7777);
+        if (z.State == Z_HUNTING) anim[0] |= AF_RUN;
+        if (z.Flags & RF_STUNNED) anim[1] = ACT_STUN;
+        else if (z.Flags & RF_BITING) {
+            anim[1] = ACT_BITE;
+            const float dx = z.TargetX - z.X, dy = z.TargetY - z.Y;
+            if (dx != 0.0f || dy != 0.0f) { anim[0] |= AF_FACE; anim[2] = angleByte(dx, dy); }
+        }
+        add(px, py, z.Via, z.X, z.Y, 1.8f * 1.6f, 10.0f, c, anim);
+    }
+    m_OutdoorCount = quint32(m_Instances.size());
+    m_Instances.insert(m_Instances.end(), indoor.begin(), indoor.end());
+}
+
+// Every pile on the ground, laid out (render::LayoutPile) on the terrain or road surface where it lies, with a soft
+// shadow round each object that touches the ground, stretched away from the sun by the height above it.
+void MapRenderer::BuildPiles() {
+    m_Piles.clear();
+    m_PileObjects.clear();
+    m_PileShadows.clear();
+    const RenderSnapshot* cur = m_Timeline.Current();
+    if (!cur || !m_World) return;
+    const QVector3D sun = kSunDir.normalized();
+    const float sunH = std::sqrt(sun.x() * sun.x() + sun.y() * sun.y()) / sun.z();   // Shadow length per metre of height
+    std::vector<render::ItemFootprint> fp;
+    for (const RenderResource& r : cur->Resources) {
+        Pile p;
+        p.x = r.X; p.y = r.Y; p.z = m_World->SurfaceAt(r.X, r.Y);
+        p.first = quint32(m_PileObjects.size());
+        render::LayoutPile(r.Type, r.Kind, r.Amount, unsigned(r.ID), m_PileObjects, p.radius, p.height);
+        p.count = quint32(m_PileObjects.size()) - p.first;
+        p.shadowFirst = quint32(m_PileShadows.size());
+        fp.clear();
+        for (quint32 i = 0; i < p.count; ++i) fp.push_back(render::FootprintOf(m_PileObjects[p.first + i]));
+        for (quint32 i = 0; i < p.count; ++i) {
+            const render::ItemFootprint& f = fp[i];
+            if (f.bottom > 0.02f) continue;   // Resting on something else
+            float top = f.top;                // The column standing on it
+            for (const render::ItemFootprint& o : fp)
+                if (std::fabs(o.cx - f.cx) < f.hx + f.hy && std::fabs(o.cy - f.cy) < f.hx + f.hy) top = std::max(top, o.top);
+            const float len = std::min(top * sunH * 0.5f, 0.6f);
+            const float yaw = m_PileObjects[p.first + i].yaw;
+            ItemInstance s;
+            s.posYaw[0] = p.x + f.cx - sun.x() / std::max(0.01f, std::hypot(sun.x(), sun.y())) * len * 0.5f;
+            s.posYaw[1] = p.y + f.cy - sun.y() / std::max(0.01f, std::hypot(sun.x(), sun.y())) * len * 0.5f;
+            s.posYaw[2] = p.z + 0.01f; s.posYaw[3] = yaw;
+            s.tiltScale[0] = 0.0f; s.tiltScale[2] = p.z;
+            s.tiltScale[1] = f.hx * 1.42f + 0.02f + len * 0.35f;
+            s.tiltScale[3] = std::max(0.03f, f.hy * 1.42f + 0.02f + len * 0.35f);
+            std::fill(std::begin(s.tint), std::end(s.tint), quint8(255));
+            m_PileShadows.push_back(s);
+        }
+        p.shadowCount = quint32(m_PileShadows.size()) - p.shadowFirst;
+        m_Piles.push_back(p);
+    }
+}
+
+// The piles in view and big enough on screen to see (smaller ones are the overlay's markers), as instances grouped
+// by model, each pile with a soft shadow cast away from the sun.
+void MapRenderer::BuildItemInstances(const ViewSetup& v) {
+    m_ItemInstances.clear();
+    std::fill(std::begin(m_ItemCount), std::end(m_ItemCount), 0u);
+    if (m_Piles.empty()) return;
+    const QMatrix4x4& m = v.viewProj;
+    const QVector4D r0 = m.row(0), r1 = m.row(1), r2 = m.row(2), r3 = m.row(3);
+    const QVector4D planes[5] = { r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2 };
+    std::vector<const Pile*> shown;
+    for (const Pile& p : m_Piles) {
+        const QVector3D c(p.x, p.y, p.z + p.height * 0.5f);
+        const float dist = (c - v.eye).length();
+        if (p.radius * v.focalPx / std::max(dist, 0.1f) < 2.0f) continue;   // Under ~2 px: the overlay's marker shows it
+        bool inside = true;
+        for (const QVector4D& pl : planes)
+            if (QVector3D::dotProduct(pl.toVector3D(), c) + pl.w() < -p.radius * pl.toVector3D().length()) { inside = false; break; }
+        if (!inside) continue;
+        shown.push_back(&p);
+        m_ItemCount[render::IM_SHADOW] += p.shadowCount;
+        for (quint32 i = 0; i < p.count; ++i) ++m_ItemCount[m_PileObjects[p.first + i].model];
+    }
+    quint32 total = 0;
+    for (int k = 0; k < render::IM_COUNT; ++k) { m_ItemFirst[k] = total; total += m_ItemCount[k]; }
+    m_ItemInstances.resize(total);
+    quint32 next[render::IM_COUNT];
+    std::copy(std::begin(m_ItemFirst), std::end(m_ItemFirst), next);
+    for (const Pile* p : shown) {
+        std::copy_n(m_PileShadows.begin() + p->shadowFirst, p->shadowCount, m_ItemInstances.begin() + next[render::IM_SHADOW]);
+        next[render::IM_SHADOW] += p->shadowCount;
+        for (quint32 i = 0; i < p->count; ++i) {
+            const render::ItemPlacement& o = m_PileObjects[p->first + i];
+            ItemInstance& it = m_ItemInstances[next[o.model]++];
+            it.posYaw[0] = p->x + o.x; it.posYaw[1] = p->y + o.y; it.posYaw[2] = p->z + o.z; it.posYaw[3] = o.yaw;
+            it.tiltScale[0] = o.tilt; it.tiltScale[1] = 1.0f; it.tiltScale[2] = p->z; it.tiltScale[3] = 0.0f;   // w 0: uniform scale
+            std::memcpy(it.tint, o.tint, 4);
+        }
     }
 }
 
@@ -629,7 +808,14 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
     if (!m_World && m_UploadedWorld) { m_Terrain = {}; m_Buildings = {}; m_Roads = {}; m_UploadedWorld.reset(); }
     UploadBuildingStatus(rub);
 
+    if (!m_ItemModelBuf) {   // The item models, once
+        const render::ItemModels& im = render::GetItemModels();
+        m_ItemModelBuf.reset(m_Rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(im.vertices.size() * sizeof(render::ItemVertex))));
+        m_ItemModelBuf->create();
+        rub->uploadStaticBuffer(m_ItemModelBuf.get(), im.vertices.data());
+    }
     if (m_InstancesDirty) {
+        BuildPiles();
         BuildInstances();
         m_InstancesDirty = false;
         m_InstanceCount = quint32(m_Instances.size());
@@ -649,14 +835,26 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
 
     Globals g{};
     std::memcpy(g.viewProj, v.viewProj.constData(), sizeof g.viewProj);
-    const QVector3D sun = QVector3D(-0.45f, 0.35f, 0.82f).normalized();
+    const QVector3D sun = kSunDir.normalized();
     g.sunDir[0] = sun.x(); g.sunDir[1] = sun.y(); g.sunDir[2] = sun.z();
     g.camPos[0] = v.eye.x(); g.camPos[1] = v.eye.y(); g.camPos[2] = v.eye.z();
     g.params[0] = float(m_Timeline.Alpha()); g.params[1] = float(size.width()); g.params[2] = float(size.height());
     g.params[3] = v.proj.constData()[5];   // proj[1][1]
     g.world[0] = radius; g.world[1] = std::max(4000.0f, m_Camera.distance * 3.0f); g.world[2] = 0.42f;
+    if (!m_AnimClock.isValid()) m_AnimClock.start();
+    g.world[3] = float(std::fmod(m_AnimClock.elapsed() / 1000.0, 3600.0));   // Walk cycles and fights
     std::memcpy(g.skyColor, kSky, sizeof kSky);
     rub->updateDynamicBuffer(m_Ubuf.get(), 0, sizeof g, &g);
+
+    BuildItemInstances(v);
+    if (!m_ItemInstances.empty()) {
+        if (m_ItemInstances.size() > m_ItemInstCapacity || !m_ItemInstBuf) {
+            m_ItemInstCapacity = std::max<quint32>(1024, quint32(m_ItemInstances.size() * 5 / 4));
+            m_ItemInstBuf.reset(m_Rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, m_ItemInstCapacity * sizeof(ItemInstance)));
+            m_ItemInstBuf->create();
+        }
+        rub->updateDynamicBuffer(m_ItemInstBuf.get(), 0, quint32(m_ItemInstances.size() * sizeof(ItemInstance)), m_ItemInstances.data());
+    }
 
     cb->beginPass(renderTarget(), QColor::fromRgbF(kSky[0], kSky[1], kSky[2]), { 1.0f, 0 }, rub);
     cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
@@ -694,12 +892,33 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
     drawMesh(m_TerrainPipe.get(), m_Terrain, 0.0f);
     drawMesh(m_RoadPipe.get(), m_Roads, 7.0f);         // Typical road width
     drawMesh(m_MeshPipe.get(), m_Buildings, 10.0f);    // Typical house width
-    if (m_InstanceCount) {
+    if (!m_ItemInstances.empty()) {   // Things on the ground: shadows first, then the objects
+        const render::ItemModels& im = render::GetItemModels();
+        for (int pass = 0; pass < 2; ++pass) {
+            cb->setGraphicsPipeline(pass == 0 ? m_ItemShadowPipe.get() : m_ItemPipe.get());
+            cb->setShaderResources();
+            for (int k = 0; k < render::IM_COUNT; ++k) {
+                if (!m_ItemCount[k] || (pass == 0) != (k == render::IM_SHADOW)) continue;
+                const QRhiCommandBuffer::VertexInput vins[] = { { m_ItemModelBuf.get(), 0 }, { m_ItemInstBuf.get(), quint32(m_ItemFirst[k] * sizeof(ItemInstance)) } };
+                cb->setVertexInput(0, 2, vins);
+                cb->draw(im.models[k].count, m_ItemCount[k], im.models[k].first, 0);
+                m_DrawnTriangles += quint64(im.models[k].count / 3) * m_ItemCount[k];
+            }
+        }
+    }
+    if (m_OutdoorCount) {
         cb->setGraphicsPipeline(m_AgentPipe.get());
         cb->setShaderResources();
         const QRhiCommandBuffer::VertexInput vins[] = { { m_CornerBuf.get(), 0 }, { m_InstanceBuf.get(), 0 } };
         cb->setVertexInput(0, 2, vins);
-        cb->draw(4, m_InstanceCount);
+        cb->draw(4, m_OutdoorCount);
+    }
+    if (m_InstanceCount > m_OutdoorCount) {   // People indoors, through the roofs
+        cb->setGraphicsPipeline(m_IndoorPipe.get());
+        cb->setShaderResources();
+        const QRhiCommandBuffer::VertexInput vins[] = { { m_CornerBuf.get(), 0 }, { m_InstanceBuf.get(), quint32(m_OutdoorCount * sizeof(AgentInstance)) } };
+        cb->setVertexInput(0, 2, vins);
+        cb->draw(4, m_InstanceCount - m_OutdoorCount);
     }
     cb->endPass();
     ++m_Frames;

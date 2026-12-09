@@ -135,9 +135,12 @@ void SimulationEngine::ApplyBuildingData() {
             case POI_CONVENIENCE: case POI_FUEL: b.FoodStoreDays = POI_CONVENIENCE_FOOD_DAYS; b.BottledWaterDays = POI_CONVENIENCE_WATER_DAYS; break;
             case POI_PHARMACY: b.FoodStoreDays = POI_PHARMACY_FOOD_DAYS; b.BottledWaterDays = POI_PHARMACY_WATER_DAYS; break;
             case POI_HOSPITAL: b.FoodStoreDays = POI_HOSPITAL_FOOD_DAYS; b.BottledWaterDays = POI_HOSPITAL_WATER_DAYS; break;
-            case POI_FIRE: b.BottledWaterDays = POI_FIRE_WATER_DAYS; break;
+            case POI_FIRE: b.BottledWaterDays = POI_FIRE_WATER_DAYS; if (m_Params.UseWeaponTactics) b.MeleeStore += POI_FIRE_MELEE; break;
             case POI_POLICE: b.GunStore = POI_POLICE_GUNS; b.AmmoStore = POI_POLICE_AMMO; break;
-            case POI_GUN_SHOP: b.GunStore = POI_GUN_SHOP_GUNS; b.AmmoStore = POI_GUN_SHOP_AMMO; break;
+            case POI_GUN_SHOP:
+                b.GunStore = POI_GUN_SHOP_GUNS; b.AmmoStore = POI_GUN_SHOP_AMMO;
+                if (m_Params.UseWeaponTactics) { b.BowStore += POI_GUN_SHOP_BOWS; b.ArrowStore += POI_GUN_SHOP_ARROWS; }
+                break;
             default: continue;
             }
             if (b.Poi != POI_GUN_SHOP && b.Poi != POI_POLICE && b.type != SCHOOL) b.IsShop = true;   // Somewhere people go for supplies

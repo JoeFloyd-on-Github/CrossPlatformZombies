@@ -271,7 +271,14 @@ void SimulationEngine::GeneratePopulation() {
                 // Keep their spot in the building; if the 10 m grid doesn't give that spot to the building (narrow,
                 // L-shaped or courtyard buildings), move to its nearest own cell rather than piling onto the centroid.
                 if (IntactBuildingAt(h.X, h.Y) != at) MoveToOwnCell(at, h.X, h.Y, h.X, h.Y);
-                h.InsideBuilding = IntactBuildingAt(h.X, h.Y) == at ? at : -1;
+                // Inside the real walls, not just the building's 10 m cells (IsInside accepts the outline; claiming
+                // grid cells here would make the world depend on where people happened to spawn).
+                if (SolidWalls()) {
+                    double sx = h.X, sy = h.Y;
+                    SnapIntoOutline(at, sx, sy);
+                    if (IntactBuildingAt(sx, sy) == at || InsideBuildingOutline(at, sx, sy)) { h.X = sx; h.Y = sy; }
+                }
+                h.InsideBuilding = IntactBuildingAt(h.X, h.Y) == at || (SolidWalls() && InsideBuildingOutline(at, h.X, h.Y)) ? at : -1;
             }
             h.EnergyCapacity = (std::min)(1.4, (std::max)(0.6, std::normal_distribution<double>(1.0, ENERGY_CAPACITY_STDDEV)(rng)));
             h.Energy = std::uniform_real_distribution<double>(0.6, 1.0)(rng);
@@ -279,6 +286,7 @@ void SimulationEngine::GeneratePopulation() {
             h.FoodDays = (at == homeIdx) ? 0.0 : unit(rng) * 0.5;
             h.WaterDays = (at == homeIdx) ? 0.0 : unit(rng) * 0.5;
             h.ShelterBuildingID = homeIdx;
+            InitCombatProfile(h, rng);   // Hand weapon, training
             family.Members.push_back(h.ID);
             Humans.push_back(h);
         }

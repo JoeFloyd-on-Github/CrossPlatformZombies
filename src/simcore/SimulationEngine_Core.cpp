@@ -91,6 +91,12 @@ void SimulationEngine::InitializeBuildings(const SimParams& params)
 
         m_Buildings[i].GunStore = 0;
         m_Buildings[i].AmmoStore = 0;
+        m_Buildings[i].BowStore = m_Buildings[i].ArrowStore = m_Buildings[i].MeleeStore = 0;
+        if (m_Params.UseWeaponTactics && (m_Buildings[i].type == SINGLE_FAMILY || m_Buildings[i].type == APARTMENT)) {
+            // Homes: now and then a hunting bow or crossbow; often an axe, machete or crowbar in the garage.
+            if (distProb(rng) < HOME_BOW_CHANCE) { m_Buildings[i].BowStore = 1; m_Buildings[i].ArrowStore = HOME_ARROWS; }
+            if (distProb(rng) < HOME_MELEE_CHANCE) m_Buildings[i].MeleeStore = 1;
+        }
 
         // Some buildings hold guns (BUILDING_GUN_CHANCE)
         if (distProb(rng) < BUILDING_GUN_CHANCE) {
@@ -241,13 +247,14 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     WorldGrid.clear();
     m_Roads.clear();
     m_Buildings.clear();
-    m_Resources.clear();
+    m_Resources.clear(); m_ItemsDirty = true;
     m_AttackLog.clear();
     m_ActiveEncounters.clear();
     m_HistoryEncounters.clear();
     m_Stats = SimStats();
-    m_SoundBuffer.clear();
-    m_PreviousFrameSounds.clear();
+    m_Sounds.clear();
+    for (auto& v : m_SoundSlices) v.clear();
+    m_NextMoanWave = 0; m_MoansThisStep = 0; m_SiegesAbandoned = 0;
     m_StepNumber = 0;
     m_LastStepSeconds = 0.0;
     m_StepLinks.clear();
@@ -314,6 +321,7 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     BuildSpawnRoadList();
     ComputeBuildingDoors();   // Entrances facing the street; homes and routes use them
     BuildCostGrid();          // Walking cost per 10 m cell for route planning
+    BuildWallIndex();         // Building outlines that bodies can't walk through
 
     ReportProgress(80, "Spawning Humans...");
     InitializeWeather();      // Spawn locations depend on the calendar (weekday) and time of day
@@ -335,6 +343,8 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
         z.MoanTimer = std::uniform_real_distribution<>(0.0, 60.0)(rng);
         Zombies.push_back(z);
     }
+
+    AssignNames();            // Everyone, and the first zombies (who were people too)
 
     ReportProgress(95, "Spawning Random Resources...");
     for (int i = 0; i < 50; i++) {
@@ -367,11 +377,6 @@ void SimulationEngine::Step(double dtSeconds) {
     m_Weather.Advance(m_Params.TotalSimDays, m_Params.CurrentTimeOfDay, dtSeconds);  // Read by the phases below
     UpdateAmbientLight();
 
-    {
-        std::lock_guard<std::mutex> sLock(m_SoundMutex);
-        m_PreviousFrameSounds = m_SoundBuffer;
-        m_SoundBuffer.clear();
-    }
 
     if (!m_pWorkers) {
         unsigned int numThreads = std::thread::hardware_concurrency();
@@ -387,6 +392,8 @@ void SimulationEngine::Step(double dtSeconds) {
     m_PlanBudget = ROUTE_PLAN_BUDGET_PER_STEP;
     m_PlansThisStep = 0; m_ReplansThisStep = 0;
     m_OverlapsThisStep = 0; m_TogetherThisStep = 0;
+    m_MoansThisStep = 0;
+    m_GunshotsThisStep = 0; m_BowShotsThisStep = 0; m_ZombiesDrawnThisStep = 0; m_HideBreaksThisStep = 0; m_HeardThisStep = 0; m_SoundReplansThisStep = 0; m_ItemsPickedThisStep = 0;
     // Everyone's brief once a step (catches changes made between ticks: deaths, social updates, edits);
     // after that each tick refreshes only those it updated.
     { SimProfile::Scope sp(SimProfile::T_BRIEFS); BuildHumanBriefs(nullptr); }
@@ -401,6 +408,17 @@ void SimulationEngine::Step(double dtSeconds) {
     m_Stats.PlansLastStep = m_PlansThisStep.load();
     m_Stats.OverlapsResolved = m_OverlapsThisStep.load();
     m_Stats.TravellingTogether = m_TogetherThisStep.load();
+    m_Stats.MoansLastStep = m_MoansThisStep.load();
+    CountWallIntrusions();
+    CountOccupants();
+    m_Stats.GunshotsLastStep = m_GunshotsThisStep.load();
+    m_Stats.BowShotsLastStep = m_BowShotsThisStep.load();
+    m_Stats.ZombiesDrawnLastStep = m_ZombiesDrawnThisStep.load();
+    m_Stats.HideBreaksLastStep = m_HideBreaksThisStep.load();
+    m_Stats.HeardLastStep = m_HeardThisStep.load(); m_Stats.SoundReplansLastStep = m_SoundReplansThisStep.load();
+    m_Stats.ItemsPickedLastStep = m_ItemsPickedThisStep;
+    m_Stats.SpearsMade = m_SpearsMade.load(); m_Stats.BowsMade = m_BowsMade.load(); m_Stats.ArrowsMade = m_ArrowsMade.load();
+    m_Stats.SiegesAbandoned = m_SiegesAbandoned.load();
     m_Stats.ReplansLastStep = m_ReplansThisStep.load();
     if (m_TravelCm.load() > 0) m_Stats.RoadShare = (double)m_RoadCm.load() / m_TravelCm.load();
     if (m_DetourCount.load() > 0) m_Stats.DetourRatio = m_DetourSumMilli.load() / 1000.0 / m_DetourCount.load();
@@ -496,7 +514,8 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     });
     }
     { SimProfile::Scope sp(SimProfile::T_GRID_Z); RebuildZombieGrid(visZ); }
-    { SimProfile::Scope sp(SimProfile::T_GRID_H); SyncHumanGrids(nullptr); SyncZombieGrids(nullptr); }        // Start-of-phase positions, paired with the briefs below
+    { SimProfile::Scope sp(SimProfile::T_GRID_H); SyncHumanGrids(nullptr); SyncZombieGrids(nullptr); }
+    RebuildItemIndex();   // Piles on the ground, for people looking for them (read by the human phase)        // Start-of-phase positions, paired with the briefs below
     const auto t1 = clock::now();
     m_pHumanList = humans;
     { SimProfile::Scope sp(SimProfile::T_HUMANS); runSlices(humans ? (int)humans->size() : (int)Humans.size(), &SimulationEngine::UpdateHumanSlice, HUMAN_UPDATE_CHUNK); }
@@ -506,6 +525,7 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     { SimProfile::Scope sp(SimProfile::T_ZGRID_FINE); if (m_Params.UseCrowdDynamics) RebuildZombieFineGrid(visZ); }   // For wandering zombies spreading out
     const auto t3 = clock::now();
     m_pZombieList = zombies;
+    if (m_SoundSlices.size() != numSlices) m_SoundSlices.resize(numSlices);
     { SimProfile::Scope sp(SimProfile::T_ZOMBIES); runSlices(zombies ? (int)zombies->size() : (int)Zombies.size(), &SimulationEngine::UpdateZombieSlice, ZOMBIE_UPDATE_CHUNK); }
     m_pHumanList = nullptr; m_pZombieList = nullptr;
     const auto t4 = clock::now();
@@ -513,8 +533,10 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
     { SimProfile::Scope sp(SimProfile::T_SEPARATION);
       SyncZombieGrids(zombies, zombies == nullptr);   // Zombies that just moved
       SeparateBodies(humans, zombies, dtSeconds); }      // Bodies don't overlap outdoors
+    { SimProfile::Scope sp(SimProfile::T_SOUND); DeliverSounds(); }   // Moans and noises of this tick (heard at the next)
     { SimProfile::Scope sp(SimProfile::T_GRID_Z); RebuildZombieGrid(visZ); }
     { SimProfile::Scope sp(SimProfile::T_COMBAT); ResolveCombat(dtSeconds, humans); }
+    CollectGroundItems();   // People within reach of a pile take what they want
     // Briefs of those who changed this tick (moved, bitten, entered combat), for the next tick's readers.
     { SimProfile::Scope sp(SimProfile::T_BRIEFS); BuildHumanBriefs(humans); }
     const auto t5 = clock::now();
@@ -544,7 +566,12 @@ void SimulationEngine::RunAdaptive(double dt) {
     // people only interact with a zombie at bite range, and the bite test is swept over each tick's movement.
     const double Rmelee = c.MeleeRange + 1.0;
     const bool byArms = m_Params.UseArmedContactRange;
-    auto contactOf = [&](const Human& h) { return !byArms || (h.NumGuns > 0 && h.AmmoCount > 0) ? Rcon : Rmelee; };
+    const double Rbow = (std::min)(Rcon, BOW_RANGE_METERS + 1.0);
+    auto contactOf = [&](const Human& h) {
+        if (!byArms || (h.NumGuns > 0 && h.AmmoCount > 0)) return Rcon;
+        if (m_Params.UseWeaponTactics && h.Bows > 0 && h.Arrows > 0) return Rbow;   // Silent, shorter range
+        return Rmelee;
+    };
     const double R = m_Params.RadiusMeters;
     const double inf = std::numeric_limits<double>::infinity();
 
@@ -713,45 +740,6 @@ void SimulationEngine::ClampToWorld(double& x, double& y, double* pDirX, double*
 
 void SimulationEngine::ReportProgress(int percent, const std::string& msg) {
     if (m_Callback) m_Callback(percent, msg);
-}
-
-void SimulationEngine::PlaceResourceAt(double x, double y, int type) {
-    // Note: Called from main thread or initialization, safe to use lock if needed,
-    // but here we are usually inside a larger lock in Step().
-    PriorityLock lock(*this);  // Also called from the UI thread (context menu)
-    SimResource res;
-    res.ID = (int)m_Resources.size() + 200000;
-    res.X = x;
-    res.Y = y;
-    res.Type = (ResourceType)type;
-    res.IsActive = true;
-    if (res.Type == RES_GUN) {
-        res.Amount = 50.0; // Default ammo in dropped gun
-    }
-    else {
-        res.Amount = 5.0; // Default days
-    }
-    m_Resources.push_back(res);
-}
-
-void SimulationEngine::DropLoot(const Human& h) {
-    // Drop Gun
-    if (h.NumGuns > 0) {
-        PlaceResourceAt(h.X, h.Y, RES_GUN);
-        if (!m_Resources.empty()) m_Resources.back().Amount = (double)h.AmmoCount;
-    }
-
-    // Drop Food
-    if (h.FoodDays > 0.1) {
-        PlaceResourceAt(h.X, h.Y, RES_FOOD);
-        if (!m_Resources.empty()) m_Resources.back().Amount = h.FoodDays;
-    }
-
-    // Drop Water
-    if (h.WaterDays > 0.1) {
-        PlaceResourceAt(h.X, h.Y, RES_WATER);
-        if (!m_Resources.empty()) m_Resources.back().Amount = h.WaterDays;
-    }
 }
 
 SimFeatureSource& SimulationEngine::GetFeatureSource() {

@@ -4,17 +4,19 @@
 // z = 0 at the lowest terrain point so floats keep millimetre precision.
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 class SimulationEngine;
 
 namespace render {
 
-struct Vertex {                 // 32 bytes
+struct Vertex {                 // 40 bytes
     float x, y, z;
     float nx, ny, nz;
-    std::uint8_t r, g, b, a;
+    std::uint8_t r, g, b, a;    // a: on a home's wall, window bays + 16 x floors (mesh.frag draws the windows); else 0
     float id;                   // Building index (for its live status), or -1
+    float wu = -1, wv = -1;     // On a home's wall: position in window bays along it, and in floors up it
 };
 
 // A run of indices covering one ~1 km tile, with its bounding box, for frustum and distance culling.
@@ -69,6 +71,14 @@ struct WorldMeshes {
     std::vector<RoadLabel> roadLabels;
     int labelGrid = 0;
     std::vector<std::vector<int>> labelCells;
+
+    // Road ribbons as drawn (they sit 0.25-0.6 m above the terrain), indexed by 50 m cell, so things can be put on
+    // the road surface (SurfaceAt) rather than inside it.
+    struct RoadSurface { float ax, ay, bx, by, halfWidth, lift; int pieces; };
+    std::vector<RoadSurface> roadSurfaces;
+    std::vector<std::pair<int, int>> roadSurfaceCells;   // (cell, index into roadSurfaces), sorted
+    int roadSurfaceGrid = 0;
+    float SurfaceAt(float x, float y) const;             // Terrain height there, or the road's surface on a road
 
     size_t TriangleCount() const { return (terrain.indices.size() + buildings.indices.size() + roads.indices.size()) / 3; }
 };

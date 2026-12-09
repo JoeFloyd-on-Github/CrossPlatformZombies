@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V8";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access
+        std::string magic = "ZOMBIESIM_V9";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -84,13 +84,30 @@ void SimulationEngine::Serialize(SimArchive& ar)
         for (auto& b : m_Buildings) ar << b.OpenToOutsiders << b.DoorBroken << b.BarricadeFamily << b.BarricadeGroup << b.BarricadeMinutes;
         for (auto& h : Humans) ar << h.InsideBuilding << h.LastZombieSeenSeconds;
         ar << (long)m_BreakIns.load();
+        // V9: zombie heading habit, moans and siege interest.
+        for (auto& z : Zombies) ar << z.WanderSeconds << z.MoanWave << z.PendingMoanWave << z.FollowingSound << z.SiegeBuilding << z.SiegeDrive << z.SiegeBoredSeconds;
+        ar << (int)m_NextMoanWave.load() << (long)m_SiegesAbandoned.load();
+        // V9 (cont.): weapons, noise lessons and combat skill.
+        for (auto& z : Zombies) ar << z.StunSeconds;
+        for (auto& h : Humans) ar << h.Bows << h.Arrows << h.MeleeType << h.Weapon << h.CombatSkill << h.NoiseAversion << h.ZombiesDrawn << h.SeenAtShot << h.LastShotSeconds
+                                  << h.GunType << h.BowType << h.CraftItem << h.CraftHours
+                                  << h.HeardX << h.HeardY << h.HeardSeconds << h.HeardKind;
+        for (auto& b : m_Buildings) ar << b.BowStore << b.ArrowStore << b.MeleeStore;
+        ar << m_Stats.MeleeWins << m_Stats.MeleeLosses << m_Stats.KillsGun << m_Stats.KillsBow << m_Stats.KillsMelee;
+        ar << m_SpearsMade.load() << m_BowsMade.load() << m_ArrowsMade.load();
+        // V9 (cont.): names, as text (zombies: who they were).
+        for (auto& h : Humans) ar << SimNames::FirstText(h.Name) << SimNames::FamilyBase(h.Name) << SimNames::NickSaved(h.Name);
+        for (auto& z : Zombies) ar << SimNames::FirstText(z.Name) << SimNames::FamilyBase(z.Name) << SimNames::NickSaved(z.Name) << z.FormerAge << z.FormerSex;
+        // V9 (cont.): what each pile on the ground is (gun, bow or hand weapon type).
+        for (auto& r : m_Resources) ar << r.Kind;
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV8 = (magic == "ZOMBIESIM_V8");
+        const bool isV9 = (magic == "ZOMBIESIM_V9");
+        const bool isV8 = (magic == "ZOMBIESIM_V8") || isV9;
         const bool isV7 = (magic == "ZOMBIESIM_V7") || isV8;
         const bool isV6 = (magic == "ZOMBIESIM_V6") || isV7;
         const bool isV5 = (magic == "ZOMBIESIM_V5") || isV6;
@@ -148,7 +165,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
         for (int i = 0; i < zCount; i++) HelperSerializeZombie(ar, Zombies[i]);
 
         // NEW: Resources
-        m_Resources.clear();
+        m_Resources.clear(); m_ItemsDirty = true;
         if (isV2) {
             int resCount;
             ar >> resCount;
@@ -228,14 +245,54 @@ void SimulationEngine::Serialize(SimArchive& ar)
             InitializeBuildingAccess();
             for (auto& h : Humans) h.InsideBuilding = IntactBuildingAt(h.X, h.Y);
         }
+        if (isV9) {
+            for (auto& z : Zombies) {
+                ar >> z.WanderSeconds >> z.MoanWave >> z.PendingMoanWave >> z.FollowingSound >> z.SiegeBuilding >> z.SiegeDrive >> z.SiegeBoredSeconds;
+                if (z.SiegeBuilding >= (int)m_Buildings.size()) z.SiegeBuilding = -1;
+            }
+            int wave = 0; long abandoned = 0; ar >> wave >> abandoned;
+            m_NextMoanWave = wave; m_SiegesAbandoned = abandoned;
+            for (auto& z : Zombies) ar >> z.StunSeconds;
+            for (auto& h : Humans) ar >> h.Bows >> h.Arrows >> h.MeleeType >> h.Weapon >> h.CombatSkill >> h.NoiseAversion >> h.ZombiesDrawn >> h.SeenAtShot >> h.LastShotSeconds
+                                      >> h.GunType >> h.BowType >> h.CraftItem >> h.CraftHours
+                                      >> h.HeardX >> h.HeardY >> h.HeardSeconds >> h.HeardKind;
+            for (auto& b : m_Buildings) ar >> b.BowStore >> b.ArrowStore >> b.MeleeStore;
+            ar >> m_Stats.MeleeWins >> m_Stats.MeleeLosses >> m_Stats.KillsGun >> m_Stats.KillsBow >> m_Stats.KillsMelee;
+            long sp = 0, bw = 0, ar_ = 0; ar >> sp >> bw >> ar_;
+            auto readName = [&](PersonName& n) {
+                std::string f, fam, nick; ar >> f >> fam >> nick;
+                n.First = SimNames::FindFirst(f); n.Family = SimNames::FindFamily(fam); n.Nick = SimNames::FindNick(nick, n);
+                if (n.Family == PersonName::NONE) n.First = PersonName::NONE;   // Not in the tables any more: named again
+            };
+            for (auto& h : Humans) readName(h.Name);
+            for (auto& z : Zombies) { readName(z.Name); ar >> z.FormerAge >> z.FormerSex; }
+            m_SpearsMade = sp; m_BowsMade = bw; m_ArrowsMade = ar_;
+            for (auto& r : m_Resources) { ar >> r.Kind; if ((int)r.Type < 0 || (int)r.Type >= RES_TYPE_COUNT) r.IsActive = false; }
+        } else {
+            // Older saves: a fresh start for these (besiegers get full interest in the building they're at).
+            m_NextMoanWave = 0; m_SiegesAbandoned = 0;
+            // No weapons other than guns and no training recorded: everyone 13+ gets something improvised, as at spawn.
+            std::mt19937 profileRng(12345u);
+            for (auto& h : Humans) InitCombatProfile(h, profileRng);
+            for (auto& z : Zombies) {
+                z.WanderSeconds = ZOMBIE_HEADING_PERSIST_SECONDS; z.MoanWave = z.PendingMoanWave = -1; z.FollowingSound = false;
+                z.SiegeBoredSeconds = 0.0; z.SiegeDrive = 0.0; z.SiegeBuilding = -1;
+                if (z.State == Z_WAITING && z.TargetHumanID >= 0 && z.TargetHumanID < (int)Humans.size()) {
+                    z.SiegeBuilding = ShelterBuildingOf(Humans[z.TargetHumanID]);
+                    z.SiegeDrive = z.SiegeBuilding >= 0 ? 1.0 : 0.0;
+                }
+            }
+        }
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)
         ComputeBuildingDoors();
         BuildCostGrid();
+        BuildWallIndex();
         UpdateHomePointStats();
         BuildIntersectionCache();   // Encounter locations ("X & Y") were empty after loading a save
         BuildRoadGraph();
         RebuildFamilies();
+        AssignNames();             // Anyone without a name (older saves)
         RebuildGroupMembers();
         ComputeSocialStats();
         m_SocialTimer = 0.0;

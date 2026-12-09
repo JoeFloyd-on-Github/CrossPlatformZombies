@@ -26,8 +26,9 @@ constexpr int GetBValue(COLORREF c) { return (c >> 16) & 0xFF; }
 // --- WORLD CACHE ---
 // Bump whenever SimWorldLoader's output changes (classification, rasterising, splines, elevation sampling)
 // or the cache layout changes, so stale caches are rebuilt instead of loaded.
-const int WORLD_CACHE_VERSION = 6;   // 2: building height, levels, shop tag, POI kind; 3: OSM address; 4: PATH roads;
-                                       // 5: untyped buildings in residential land use are apartments; 6: Untyped flag
+const int WORLD_CACHE_VERSION = 7;   // 2: building height, levels, shop tag, POI kind; 3: OSM address; 4: PATH roads;
+                                       // 5: untyped buildings in residential land use are apartments; 6: Untyped flag;
+                                       // 7: buildings rasterised at cell centres
 
 // --- DEFAULTS ---
 const double DEFAULT_CENTER_LAT = 38.8418;
@@ -210,6 +211,28 @@ const double DUSK_HOUR = 19.0, DAWN_HOUR = 7.0;   // Night shelter period
 const double SHELTER_DETECT_FACTOR = 0.2;         // Zombies detect sheltered humans at this fraction of normal range
 const double SHELTER_ALERT_METERS = 15.0;         // Sheltered humans only react to zombies this close (at the door)
 const double SIEGE_RANGE_METERS = 15.0;           // A zombie this close to someone sheltering indoors besieges the building
+                                                   // (or one stopped by the wall of the building they're in: UseSolidWalls)
+// Solid walls (SimulationEngine_Walls.cpp)
+const double WALL_PROBE_METERS = 2.0;              // Moves are checked against building outlines every this many metres
+const double TRACK_TURN_COS = 0.94;                // A turn sharper than ~20 degrees is kept for drawing the path
+const double TRACK_MIN_LEG_METERS = 2.0;           // ...unless it is within this of the last turn kept
+const double WALL_STUCK_SECONDS = 20.0;            // Stopped dead by a wall this long: re-plan the route
+const double WALL_REPEL_METERS = 3.0;              // Buildings not being entered push bodies away within this distance...
+const double WALL_REPEL_STRENGTH = 0.6;            // ...with strength * (1/d - 1/range) added to the unit direction
+const double WALL_REPEL_MIN_METERS = 0.25;         // (d is not taken below this)
+// Wall following (UseWallFollowing): a body that meets a building walks round it, the shorter way, keeping this far
+// from the wall, until the line to where it was going is clear and it is closer than where it started.
+const double WALL_FOLLOW_CLEARANCE = 0.8;          // Metres kept from the wall
+const double WALL_FOLLOW_STEP = 0.5;               // Sub-step while following (corners become arcs)
+const double WALL_FOLLOW_SEARCH = 3.0;             // The wall is followed while within this (farther: lost, carry on)
+const double WALL_FOLLOW_LOOKAHEAD = 12.0;         // The way ahead must be clear this far (or to the target) to leave
+const double WALL_FOLLOW_PROGRESS = 0.5;           // ...and the target this much closer than where following began
+const double WALL_FOLLOW_VIRTUAL_TARGET = 50.0;    // Moves with only a direction (fleeing, wandering) aim this far ahead
+const double WALL_FOLLOW_TURN_COS = 0.5;           // Such a move turning more than 60 degrees from that aim starts afresh
+const double WALL_FOLLOW_LIMIT_FACTOR = 1.5;       // Give up after this many times the outline's perimeter...
+const double WALL_FOLLOW_LIMIT_EXTRA = 30.0;       // ...plus this (then the stuck / re-plan logic takes over),
+const double WALL_FOLLOW_LIMIT_MAX = 600.0;        // ...plus each further building in the way, up to this
+const double WALL_FOLLOW_ARRIVE_METERS = 1.5;      // A waypoint is passed once this close (walls may push the body off it)
 const int SHELTER_CAPACITY_HOUSE = 10;            // People a group packs into one house / apartment building at night
 const int SHELTER_CAPACITY_APARTMENT = 40;
 
@@ -391,6 +414,21 @@ const double FLEE_HOME_PREFER_METERS = 400.0;
 const double FLEE_OPEN_SEARCH_METERS = 200.0;
 const double FLEE_FORCE_DANGER_METERS = 200.0;
 const double HIDE_SIGHTING_WINDOW_SECONDS = 900.0; // People hide only if they've seen a zombie within this time
+// Hearing (UseHearingAvoidance): people hear moans within MOAN_HEAR_METERS and gunshots as far as the gun carries
+// (GUN_SPECS HearMeters) and remember the nearest recent one for HEARD_MEMORY_SECONDS. A route planned in that time
+// costs up to 1 + HEARD_ROUTE_COST times more within HEARD_AVOID_METERS of the sound (most at the source, less as
+// the memory fades); a route already under way that passes that close is planned again. Walking without a route
+// (along roads, drifting) and fleeing turn away from the sound's direction, more the nearer and fresher it is.
+const double HEARD_MEMORY_SECONDS = 900.0;
+const double HEARD_AVOID_METERS = 150.0;
+const double HEARD_ROUTE_COST = 8.0;
+const double HEARD_STEER_METERS = 400.0;            // Turning away fades to nothing at this distance from the sound
+const double HEARD_ROAD_TURN_WEIGHT = 1.5;          // Walking the roads: score lost by a branch leading straight at it
+const double HEARD_SAME_METERS = 50.0;              // A sound this close to the remembered one is the same danger (no re-plan)
+const double HIDE_PASSERBY_METERS = 50.0;
+// Drawing (PublishSnapshot): a melee round or shot this recently (or in the last step) is drawn as one.
+const double RENDER_ACTION_SECONDS = 4.0;
+const double RENDER_BITE_METERS = 2.5;              // A hunting zombie this close to its target is drawn lunging          // Someone moving past this close ends hiding (UseHidingPasserby)
 
 // --- CROWD DYNAMICS (SimulationEngine_Crowd.cpp) ---
 // Bodies don't overlap outdoors: after each tick's movement, people and zombies closer than these are pushed apart.
@@ -410,10 +448,116 @@ const double FLEE_EDGE_METERS = 50.0;              // Fleeing this close to the 
 const double ZOMBIE_WANDER_TURN_SD = 0.5;          // Heading change per step (radians, normal)
 const double ZOMBIE_SPREAD_METERS = 12.0;          // Zombies closer than this push each other apart...
 const double ZOMBIE_SPREAD_WEIGHT = 1.5;           // ...this strongly (relative to the random heading)
+
+// --- ZOMBIE HEADING, MOANS AND SIEGES (docs/BEHAVIOR.md B.2, B.7-B.9) ---
+// Heading (UseZombieHeading): the wandering heading turns as a random walk in angle, so a 60 s step turns as much
+// as 120 half-second ticks. Right after a purposeful move (hunting, following) the turning is cut to the floor
+// share, and the habit of going straight fades over ZOMBIE_HEADING_PERSIST_SECONDS.
+const double ZOMBIE_TURN_RATE = 0.025;              // rad^2 per second once the habit has gone (SD 0.5 rad per 10 s)
+const double ZOMBIE_TURN_FLOOR = 0.05;              // Share of that rate just after a purposeful move
+const double ZOMBIE_HEADING_PERSIST_SECONDS = 600.0;
+// Moans (UseMoans): a zombie that sees someone (not hiding, not sheltered) moans every MOAN_INTERVAL_SECONDS.
+// Zombies within earshot head for the sound and relay it with MOAN_RELAY_CHANCE (once per wave), so a moan
+// spreads through a horde one hop per tick.
+const double MOAN_INTERVAL_SECONDS = 20.0;          // Also the shortest gap between two moans (first or relayed) of one zombie
+const double MOAN_HEAR_METERS = 200.0;
+const double MOAN_RELAY_CHANCE = 0.5;
+const double MOAN_FOLLOW_SECONDS = 150.0;           // How long a hearer heads for the moan (about its hearing range at full speed)
+// Sieges (UseSiegeDrive): a besieger's interest starts at 1 and halves every SimParams::SiegeDriveHalfLifeMinutes;
+// it gives up at SIEGE_QUIT_RATE_PER_SECOND x (1 - interest). Gunshots and break-ins within earshot reset it to 1
+// (moans don't: hunting zombies nearby would keep every siege going).
+const double SIEGE_QUIT_RATE_PER_SECOND = 1.0 / 600.0;
+const double SIEGE_BORED_SECONDS = 3600.0;          // After giving up, its people don't draw this zombie back for this long (unless a noise does)
+const double GUNSHOT_HEAR_METERS = 600.0;             // Gunshots carry far (zombies come; sieges stir)
+const double BREAK_IN_HEAR_METERS = 80.0;
+// Siege damage (UseSiegeCrowdDamage): per hour, SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR x n^SIEGE_CROWD_EXPONENT, with n
+// at most one zombie per SIEGE_WALL_METERS_PER_ZOMBIE of the building's outline (2 zombies: 2.6x one, 3: 4.7x).
+const double SIEGE_CROWD_EXPONENT = 1.4;
+const double SIEGE_WALL_METERS_PER_ZOMBIE = 1.5;
+
+// --- WEAPONS, NOISE AND COMBAT SKILL (docs/BEHAVIOR.md B.11-B.13) ---
+// Guns are loud: with UseWeaponTactics a gunshot draws zombies within GUNSHOT_HEAR_METERS that aren't busy with
+// someone else, and the shooter learns from the zombies it drew (NoiseAversion). People keep guns for when they are
+// badly outnumbered, use bows and crossbows (silent) where they can, and hand weapons up close.
+const double GUNSHOT_FOLLOW_SECONDS = 400.0;        // How long a zombie heads for a gunshot (about its hearing range at full speed)
+// Weapon types (indexed by GunType / BowType / MeleeType in SimTypes.h). Guns and ammunition can only be owned or
+// found; bows, arrows and spears can also be made at home (UseWeaponCrafting). Ammunition is counted as rounds of
+// whatever the person's gun takes.
+struct GunSpec { const char* Name; double Range, RateFactor, HitNear, HitMid, HitFar, Damage, HearMeters; };
+const GunSpec GUN_SPECS[] = {
+    // Name             range  rate  hit x (under 10 m / 10-30 m / beyond)  damage  heard within
+    { "None",            0.0,  0.0,  0.0, 0.0, 0.0,   0.0,   0.0 },
+    { "Handgun",        40.0,  1.0,  1.0, 0.9, 0.6,  25.0, 600.0 },
+    { "Shotgun",        30.0,  0.6,  1.5, 1.2, 0.3,  50.0, 700.0 },
+    { "Hunting rifle",  60.0,  0.6,  1.0, 1.5, 2.5,  50.0, 900.0 },   // Range capped by SimConfig::GunKillRange
+};
+struct BowSpec { const char* Name; double Range, RatePerSecond, HitFactor, Damage; };
+const BowSpec BOW_SPECS[] = {
+    // Name             range  shots/s  hit x gun's  damage
+    { "None",            0.0,  0.0,   0.0,  0.0 },
+    { "Homemade bow",   20.0,  0.12,  0.6, 40.0 },
+    { "Hunting bow",    30.0,  0.15,  0.8, 50.0 },
+    { "Crossbow",       40.0,  0.08,  1.0, 70.0 },   // Slow to reload, accurate, hits hard
+};
+struct MeleeSpec { const char* Name; double Factor; };   // Factor: the weapon part of melee strength (axe = 1)
+const MeleeSpec MELEE_SPECS[] = {
+    { "Bare hands", 0.15 }, { "Kitchen knife", 0.45 }, { "Hammer", 0.55 }, { "Baseball bat", 0.6 },
+    { "Homemade spear", 0.75 }, { "Crowbar", 0.85 }, { "Machete", 0.95 }, { "Axe", 1.0 },
+};
+const double BOW_RANGE_METERS = 40.0;               // Longest bow range (crossbow); per type in BOW_SPECS
+const double ARROW_RECOVER_CHANCE = 0.5;            // Share of arrows picked up again
+const int MAX_CARRY_ARROWS = 24;
+// Things on the ground (UseGroundItems; SimulationEngine_Items.cpp).
+const double PICKUP_METERS = 2.5;                  // Within this, people outdoors take what they want from a pile
+const double ITEM_NOTICE_METERS_DAY = 40.0;        // Calm people outdoors see a pile they want this far away and go to get it...
+const double ITEM_NOTICE_METERS_NIGHT = 10.0;      // ...at night
+const double ITEM_INDEX_CELL_METERS = 50.0;        // Cells of the index of piles (sized to the notice range)
+const double DROP_GUN_ROUNDS = 50.0;               // Defaults for things dropped from the map's menu: rounds with a gun (as MFC)...
+const double DROP_AMMO_ROUNDS = 50.0;              // ...a box of ammunition...
+const double DROP_BOW_ARROWS = 12.0;               // ...arrows with a bow, and a bundle of arrows...
+const double DROP_SUPPLY_DAYS = 5.0;               // ...person-days of water or food (as MFC)
+const int LAST_RESORT_ZOMBIES = 4;                  // This many zombies within LAST_RESORT_METERS: noise no longer matters
+const double LAST_RESORT_METERS = 25.0;
+const double LESSON_WINDOW_SECONDS = 600.0;         // Zombies arriving this soon after a gunshot teach the shooter
+const double LEARN_PER_ZOMBIE_DRAWN = 0.15;         // Aversion gained: 1 - exp(-0.15 x zombies drawn) of what is left to learn
+const double FAMILY_SHARE_PER_UPDATE = 0.5;         // Each social update, aversion moves this share toward the family's/group's most wary member
+const double NEWS_SHARE_PER_DAY = 2.0;              // While phones work: aversion moves toward 1 at this rate x the share who have learned (> 0.5)
+// Spawn and stores
+const double PROPER_MELEE_ADULT_CHANCE = 0.2;       // Adults who start with an axe, machete, crowbar... (everyone 13+ has something improvised)
+const double HOME_BOW_CHANCE = 0.04, HOME_MELEE_CHANCE = 0.3;
+const int HOME_ARROWS = 12;
+const int POI_GUN_SHOP_BOWS = 10, POI_GUN_SHOP_ARROWS = 300;   // Gun shops stand in for sporting goods
+const int POI_FIRE_MELEE = 6;                       // Axes and pry bars at fire stations
+const double HOME_CROSSBOW_SHARE = 0.3;             // Bows found in homes: crossbows, the rest hunting bows
+// Making weapons at home (UseWeaponCrafting): people 16+ at home and calm work on one item at a time, faster with
+// skill (x (1 + skill)). A spear first if all they have is a knife, hammer or bat; then a bow if they have none
+// and either fear gunfire (NoiseAversion >= CRAFT_BOW_AVERSION) or have no gun; then arrows up to MAX_CARRY_ARROWS.
+const double CRAFT_SPEAR_HOURS = 1.5, CRAFT_BOW_HOURS = 8.0, CRAFT_ARROW_HOURS = 0.75;
+const double CRAFT_BOW_AVERSION = 0.2;
+const double CRAFT_BOW_KNOWHOW_SHARE = 0.25;        // Adults who know how to make a working bow (fixed per person)
+const int CRAFT_MIN_AGE = 16;
+// Melee: a fight at contact. A defender's strength A = weapon x age x health x energy x (1 + 2 skill); against n
+// zombies in contact a round is won with A x MELEE_WIN_K / (A x MELEE_WIN_K + n^2): a fit 18-50 adult with a proper
+// weapon wins 90% against one, 69% against two, 50% against three. A won round puts the zombie down with
+// MELEE_KILL_BASE x weapon x (1 + skill), otherwise knocks it back for MELEE_STUN_SECONDS. A lost round is a bite.
+const double MELEE_WIN_K = 9.0;
+const double MELEE_CONTACT_METERS = 2.0;            // Zombies this close (at their nearest this tick) join the fight
+const double MELEE_WEAPON_IMPROVISED = 0.6;         // Weapon factor without UseWeaponTactics (whatever is at hand)
+const double MELEE_KILL_BASE = 0.4;
+const double MELEE_STUN_SECONDS = 3.0;
+const double MELEE_PRIME_MIN_AGE = 18.0, MELEE_PRIME_MAX_AGE = 50.0;
+const double MELEE_YOUTH_LOSS_PER_YEAR = 0.08;      // Below 18: strength x (1 - 0.08 per year), at least 0.2
+const double MELEE_AGE_LOSS_PER_YEAR = 0.02;        // Above 50: strength x (1 - 0.02 per year), at least 0.2
+const double MELEE_STAND_METERS = 8.0;              // Stand and fight with a hand weapon (protecting someone, or too tired to run) when zombies are this close
+// Skill (UseCombatSkill): trained people (service, police, hunters) start at 0.5-0.9, others at 0-0.15; each kill adds
+// SKILL_PER_KILL and each melee round won SKILL_PER_MELEE_WIN of what is left. Hit chances x (1 + skill).
+const double TRAINED_ADULT_CHANCE = 0.08;
+const double SKILL_PER_KILL = 0.05, SKILL_PER_MELEE_WIN = 0.03;
 // Families and groups move together: companions are family members, and members of their strongest group if
 // loyal enough (PROTECT_MIN_ALLEGIANCE), within these distances.
 const double TRAVEL_COMPANION_METERS = 30.0;       // Travelling to the same home/shelter: keep together
 const double TRAVEL_LEAD_METERS = 6.0;             // Someone this far ahead of the companions' centre waits
 const double TRAVEL_CATCH_UP = 1.3;                // ...someone this far behind walks this much faster
 const double FLEE_COMPANION_METERS = 25.0;         // Fleeing: keep with companions this close...
+const double KIN_ALIGN_WEIGHT = 1.0;               // ...and steer this much toward their mean heading (UseKinAlignment)
 const double FLEE_REGROUP_METERS = 8.0;            // ...steering back towards them when more than this from their centre

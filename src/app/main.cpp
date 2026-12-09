@@ -36,7 +36,8 @@ int main(int argc, char* argv[]) {
     QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
     QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
     QCommandLineOption noSlowMoOpt("no-slowmo", "Don't slow down for combat in view.");
-    cli.addOptions({ followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
+    cli.addOptions({ dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -94,6 +95,11 @@ int main(int argc, char* argv[]) {
                 });
                 poll->start(500);
             }
+        for (const QString& d : cli.values(dropOpt)) {
+            int type = 0, kind = 0; double x = 0, y = 0, amount = -1;
+            if (SimulationEngine::ParseDrop(d.toStdString(), type, kind, x, y, amount)) controller.placeResource(x, y, type, kind, amount);
+            else std::fprintf(stderr, "bad --drop %s\n", qPrintable(d));
+        }
         if (cli.isSet(noSlowMoOpt)) controller.setSlowMo(false);
         if (cli.isSet(runOpt)) controller.run();
         // --screenshot FILE: wait for the world (and a few frames of motion), save the window and quit.

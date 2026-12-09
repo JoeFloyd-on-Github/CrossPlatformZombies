@@ -8,6 +8,7 @@
 #include "SimConstants.h" 
 #include "SimWeather.h"
 #include "SimFeatureSource.h"
+#include "SimNames.h"
 #include <memory>
 
 // --- MATH & GEOMETRY ---
@@ -35,7 +36,10 @@ enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEIN
 enum ZombieState { Z_WANDERING, Z_HUNTING, Z_FOLLOWING, Z_DORMANT, Z_WAITING };
 enum EvasionKind { EVADE_NONE = 0, EVADE_HIDING, EVADE_TO_COVER, EVADE_TO_BUILDING, EVADE_RUN_TO_SHELTER };
 enum OutingKind { OUTING_NONE = 0, OUTING_WORK, OUTING_SCHOOL, OUTING_SHOP };
-enum ResourceType { RES_GUN = 0, RES_WATER = 1, RES_FOOD = 2 };
+// Things on the ground (dropped by the user, or by people who died or turned). Amount: rounds loaded with a gun or in
+// ammunition, arrows with a bow or in a bundle, person-days of water or food; 1 for a hand weapon. Kind: GunType,
+// BowType or MeleeType for weapons.
+enum ResourceType { RES_GUN = 0, RES_WATER = 1, RES_FOOD = 2, RES_AMMO = 3, RES_BOW = 4, RES_ARROWS = 5, RES_MELEE = 6, RES_TYPE_COUNT };
 
 struct SimIntersection { 
     double X, Y;
@@ -54,7 +58,9 @@ struct CombatEncounter {
 };
 
 struct AttackEvent { int HumanID; int ZombieID; double X, Y; bool HumanSurvived; std::string Description; };
-struct SoundEvent { double X, Y; double SourceID; double Range; double TimeEmitted; };
+// A noise zombies can hear (moans relay through hordes; gunshots and break-ins stir up sieges).
+enum SoundKind : unsigned char { SOUND_MOAN = 0, SOUND_GUNSHOT = 1, SOUND_BREAK_IN = 2 };
+struct SoundEvent { float X = 0, Y = 0; float Radius = 0; unsigned char Kind = SOUND_MOAN; int Source = -1; int Wave = -1; };   // Source: zombie (moan) or person (gunshot) index
 
 struct SimStats {
     long TotalHumans = 0; long TotalZombies = 0; long HumansInfected = 0;
@@ -88,7 +94,25 @@ struct SimStats {
     long Indoors = 0;                // People inside a building (sheltered by its walls)
     long OverlapsResolved = 0;       // Body overlaps pushed apart in the last step
     long TravellingTogether = 0;     // People pacing themselves with family/group members in the last step
-    double ZombieSpacing = 0;        // Mean distance from a wandering zombie to its nearest wandering neighbour (m)      // Zombie sightings blocked by buildings, terrain or forest (since the start)   // Trips planned / local re-plans around obstacles in the last step  // Most people sharing one home point (household size, unless homes overflowed)
+    double ZombieSpacing = 0;        // Mean distance from a wandering zombie to its nearest wandering neighbour (m)
+    long MoansLastStep = 0;          // Moans (first or relayed) in the last step
+    long FollowingSounds = 0;        // Zombies heading for a moan or gunshot they heard
+    long Besieging = 0;              // Zombies at the walls of a building with people inside
+    long SiegesAbandoned = 0;        // Besiegers that lost interest and wandered off (since the start)
+    long GunshotsLastStep = 0, BowShotsLastStep = 0;
+    long ZombiesDrawnLastStep = 0;   // Zombies that set off towards a gunshot in the last step
+    long MeleeWins = 0, MeleeLosses = 0;              // Close-contact fights won / lost (bitten), since the start
+    long KillsGun = 0, KillsBow = 0, KillsMelee = 0;  // Zombies put down, by weapon, since the start
+    long SpearsMade = 0, BowsMade = 0, ArrowsMade = 0;   // Since the start
+    long HideBreaksLastStep = 0;     // People who stopped hiding because someone walked past
+    long HeardLastStep = 0, SoundReplansLastStep = 0;   // People who heard a moan/gunshot; routes re-planned around one
+    long ItemsOnGround = 0, ItemsPickedLastStep = 0;    // Piles lying about; items (or part of a pile) picked up
+    long HumansInWalls = 0, ZombiesInWalls = 0;   // Standing inside an outline they haven't entered (CountWallIntrusions)
+    long WallStuckHumans = 0, WallStuckZombies = 0;           // Outdoors, stopped by a wall and moved under 1 m this tick
+    long WallFollowingHumans = 0, WallFollowingZombies = 0;   // Walking round a building now (UseWallFollowing)
+    double MeanNoiseAversion = 0.0;  // Mean over active people 13+
+    double MeanNoiseAversionArmed = 0.0;   // ...over those carrying a gun
+    double MeanCombatSkill = 0.0;
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -115,10 +139,19 @@ struct CombatLink {
     bool Engaged = true;          // Armed human firing at this zombie (chase/flee are drawn from entity state)
 };
 
+// Where a body turned since the previous snapshot (up to two corners: the first and the last), so it is drawn
+// walking round buildings rather than through them. N = 0: straight from the previous position.
+struct RenderVia { unsigned char N = 0; float X[2] = {}, Y[2] = {}; };
+// RenderHuman/RenderZombie::Flags: what the figure is doing, for the renderer's poses.
+const unsigned char RF_INSIDE = 1, RF_HIDING = 2, RF_MELEE = 4, RF_SHOOTING = 8, RF_BOW = 16, RF_STUNNED = 32, RF_BITING = 64;
 struct RenderHuman { int ID; float X, Y; float FoodDays, WaterDays; unsigned char State; float DirX, DirY; float Energy;
-                     unsigned char Age, Sex, Goal, IsLeader; int HomeID; };
-struct RenderZombie { int ID; float X, Y; float Health; unsigned char State; float TargetX, TargetY; float Decay; };  // Target valid when hunting/following
-struct RenderResource { float X, Y; unsigned char Type; };
+                     unsigned char Age, Sex, Goal, IsLeader; int HomeID;
+                     unsigned char Flags = 0, MeleeType = 0;    // RF_*; hand weapon (MeleeType) for the swing
+                     float FaceX = 0, FaceY = 0;               // Facing while fighting (0, 0: the way they move)
+                     RenderVia Via; PersonName Name; };
+struct RenderZombie { int ID; float X, Y; float Health; unsigned char State; float TargetX, TargetY; float Decay;  // Target valid when hunting/following
+                      unsigned char Flags = 0; RenderVia Via; PersonName Name; unsigned char FormerSex = 0; };
+struct RenderResource { float X, Y; unsigned char Type, Kind = 0; float Amount = 0; int ID = 0; };
 
 // Attack log tail and combat history for the panes, republished only when they change.
 struct CombatDataSnapshot {
@@ -165,7 +198,8 @@ struct SimConfig {
 
 struct SimResource {
     int ID; ResourceType Type; double X, Y; double Amount; bool IsActive = true;
-    int CurrentTileID = -1;;  // The tile which contains this resource
+    int CurrentTileID = -1;  // The tile which contains this resource
+    unsigned char Kind = 0;  // GunType, BowType or MeleeType (weapons)
 };
 
 struct SimBuilding {
@@ -174,13 +208,16 @@ struct SimBuilding {
     bool IsSecure = true; bool IsDestroyed = false;
     double Health = 1000.0; double MaxHealth = 1000.0;
     int MaxOccupants = 0;
-    int CurrentOccupants = 0; int ResidentGroupID = -1;
+    int CurrentOccupants = 0; int ResidentGroupID = -1;   // CurrentOccupants: people inside now (CountOccupants)
+    int ResidentOccupants = 0;     // ...of whom live there or shelter there (not saved)
 
     // Resources in Building
     double FoodStoreDays = 0.0;
     double BottledWaterDays = 0.0;
     int GunStore = 0;
     int AmmoStore = 0;
+    int BowStore = 0, ArrowStore = 0, MeleeStore = 0;   // Bows/crossbows, arrows/bolts, proper melee weapons (UseWeaponTactics)
+    int Besiegers = 0;               // Zombies besieging it at the end of the last step (not saved)
     std::vector<int> TileIDList;  // The List of tiles which this road is part of
 
     // Use (derived from OSM building/amenity tags at load)
@@ -248,10 +285,37 @@ struct SimRoad {
 
 struct ZombieMemory { int ID; double LastSeenTime; double LastDistance; };
 
+// Where a body turned during the step(s) since the last render snapshot, so the renderer can draw the path it
+// took instead of a straight line through buildings (MoveWalled records them; PublishSnapshot clears them).
+struct MoveTrack {
+    static const int MAX = 4;
+    float X[MAX] = {}, Y[MAX] = {};
+    float DirX = 0, DirY = 0;     // Direction of the leg being walked
+    unsigned char N = 0;
+    void Clear() { N = 0; DirX = DirY = 0; }
+    void Note(double x, double y, double dx, double dy);   // About to move from (x, y) along (dx, dy)
+};
+
+// Walking round a building that is in the way (UseWallFollowing, MoveWalled): which way round, and enough to know
+// when the way to the target is clear again. Not saved: an episode starts afresh after loading.
+struct WallFollow {
+    int Building = -1;                 // The outline first met (-1: not following)
+    signed char Side = 0;              // +1: wall on the left (anticlockwise round it), -1: on the right
+    bool Flipped = false;              // Already turned back once (blocked both ways: give up)
+    float HitDist = 0;                 // Distance to the target where it started (leave only closer than this)
+    float TargetX = 0, TargetY = 0;    // The target then (one far from it starts a new episode)
+    float Walked = 0, Limit = 0;       // Metres walked round so far; give up after Limit
+    float LastX = 0, LastY = 0;        // Where the last follow move ended (moved elsewhere since: start afresh)
+    void Stop() { Building = -1; Side = 0; Flipped = false; Walked = 0; }
+};
+
 struct Human {
     int ID = -1; bool IsActive = false;
     double X = 0, Y = 0;
     double PrevX = 0, PrevY = 0;    // Position at the start of the current tick (swept bite test)
+    MoveTrack Track;                // Turns since the last render snapshot (not saved)
+    int WallBuilding = -1;          // Building whose wall stopped their last move this tick (not saved)
+    WallFollow Follow;              // Walking round a building in the way (not saved)
     HumanState State = STATE_UNAWARE;
 
     // Resource Tracking
@@ -263,6 +327,26 @@ struct Human {
     // Inventory Tracking
     int NumGuns = 0;
     int AmmoCount = 0;
+    // Weapons and fighting (UseWeaponTactics / UseMeleeDefense / UseCombatSkill; docs/BEHAVIOR.md B.11-B.13)
+    int Bows = 0, Arrows = 0;           // Bow or crossbow: silent, shorter range
+    unsigned char MeleeType = 0;        // MeleeType (MELEE_SPECS): bare hands, knife, hammer, bat, spear, crowbar, machete, axe
+    unsigned char GunType = 0;          // GunType of the gun carried (GUN_SPECS), if NumGuns > 0
+    unsigned char BowType = 0;          // BowType (BOW_SPECS), if Bows > 0
+    unsigned char CraftItem = 0;        // CraftKind being made at home, and hours put in so far
+    float CraftHours = 0;
+    double LastMeleeSeconds = -1e9;     // Sim time of their last melee round (drawn as a swing; not saved)
+    float FaceX = 0, FaceY = 0;         // Towards the zombie they last shot at or fought (drawn; not saved)
+    double LastBowSeconds = -1e9;       // Sim time of their last arrow (drawn; not saved)
+    unsigned char Weapon = 0;           // WEAPON_*: what they chose to fight with this tick
+    float CombatSkill = 0.0f;           // 0..1: training at the start, then grows with kills and fights survived
+    float NoiseAversion = 0.0f;         // 0..1: learned reluctance to fire guns (they draw zombies)
+    int ZombiesDrawn = 0;               // Zombies their last gunshots drew in, not yet noticed
+    int SeenAtShot = 0;                 // Zombies in sight when they last fired
+    double LastShotSeconds = -1e9;      // Sim time of their last gunshot
+    // The nearest recent moan or gunshot they heard (UseHearingAvoidance): where, when, which
+    float HeardX = 0, HeardY = 0;
+    double HeardSeconds = -1e18;
+    unsigned char HeardKind = 0;
 
     double HomeX = 0, HomeY = 0; int TargetBuildingID = -1;
     double RealHomeX = 0, RealHomeY = 0; bool HasHome = false;
@@ -287,6 +371,7 @@ struct Human {
     // Identity and family
     int Age = 30;
     int Sex = GENDER_MALE;          // Gender
+    PersonName Name;                // First name, family name (shared with the family), nickname (SimNames.h)
     int FamilyID = -1;              // Everyone sharing a home address; the bond only ends at death
     int HomeBuildingID = -1;        // Home building
     int HomeID = -1;                // Index into the engine's homes (HomeX/HomeY is that home's point); -1 = none
@@ -362,23 +447,46 @@ struct HumanBrief {
     int GoalHumanID = -1;
     float SpeedFactor = 1;          // Age/injury/fatigue speed multiplier
     unsigned char Flags = 0;        // HB_* bits
+    float DirX = 0, DirY = 0;       // Heading (MoveDirX/Y)
+    int Shelter = -1;               // Building they are running to for shelter, if any
 };
 const unsigned char HB_ACTIVE = 1, HB_FEMALE = 2, HB_CHILD = 4, HB_VULNERABLE = 8, HB_HOME = 16;
+const unsigned char HB_MOVING = 32;    // Outdoors, not hiding, and moved in their last tick (seen passing by)
+const unsigned char HB_LEADS = 64;     // A party's natural leader: an adult (BuildHumanBriefs)
 
 struct Zombie {
     int ID = -1; bool IsActive = false;
     double X = 0, Y = 0;
     double PrevX = 0, PrevY = 0;    // Position at the start of the current tick (swept bite test)
+    MoveTrack Track;                // Turns since the last render snapshot (not saved)
+    int WallBuilding = -1;          // Building whose wall stopped it last tick (not saved)
+    WallFollow Follow;              // Walking round a building in the way (not saved)
     ZombieState State = Z_WANDERING;
     double OriginX = 0, OriginY = 0;
     double Degradation = 0.0; double Health = 100.0;
-    int TargetHumanID = -1; int OriginalHumanID = -1;
-    double MoanTimer = 0.0;
-    double RoadDirX = 0; double RoadDirY = 0;
+    int TargetHumanID = -1; int OriginalHumanID = -1;   // OriginalHumanID: who it was (-1: a zombie from the start)
+    PersonName Name;                // Its name as a person (kept when someone turns)
+    unsigned char FormerAge = 0, FormerSex = GENDER_MALE;
+    double MoanTimer = 0.0;         // Seconds until it can moan again (counts down)
+    double RoadDirX = 0; double RoadDirY = 0;   // Heading: the direction it last moved (wandering keeps it, turning slowly)
     double WaitTimer = 0.0; std::deque<SimPoint> History;
     int CurrentTileID = -1;
     double LastSeenX = 0, LastSeenY = 0;   // Target's last known position (Z_HUNTING / Z_FOLLOWING); WaitTimer = memory left
+    // Heading persistence (UseZombieHeading): seconds since it last moved with a purpose (hunting or following).
+    double WanderSeconds = 0.0;
+    // Moans (UseMoans): last wave heard or relayed, a wave to relay at its next update (-1 none), and whether
+    // the place it is following is a moan rather than a person it saw.
+    int MoanWave = -1; int PendingMoanWave = -1; bool FollowingSound = false;
+    // Siege drive (UseSiegeDrive): the building besieged (or last given up on), interest 0..1 (decays), and how
+    // long it stays bored with that building after giving up.
+    int SiegeBuilding = -1; double SiegeDrive = 0.0; double SiegeBoredSeconds = 0.0;
+    double StunSeconds = 0.0;       // Knocked back in a melee fight: can't move or bite for this long
 };
+enum WeaponKind : unsigned char { WEAPON_NONE = 0, WEAPON_MELEE = 1, WEAPON_BOW = 2, WEAPON_GUN = 3 };
+enum GunType : unsigned char { GUN_NONE = 0, GUN_HANDGUN, GUN_SHOTGUN, GUN_RIFLE, GUN_TYPE_COUNT };
+enum BowType : unsigned char { BOW_NONE = 0, BOW_HOMEMADE, BOW_HUNTING, BOW_CROSSBOW, BOW_TYPE_COUNT };
+enum MeleeType : unsigned char { MW_NONE = 0, MW_KNIFE, MW_HAMMER, MW_BAT, MW_SPEAR, MW_CROWBAR, MW_MACHETE, MW_AXE, MW_TYPE_COUNT };
+enum CraftKind : unsigned char { CRAFT_NONE = 0, CRAFT_SPEAR, CRAFT_BOW, CRAFT_ARROWS };
 
 struct GridNode {
     int ID = -1; TerrainType Terrain = FIELD; BuildingType Building = NONE;
@@ -411,7 +519,24 @@ struct SimParams {
     bool UseArmedContactRange = true;  // Only armed people get the 0.5 s contact step out to gun range; unarmed only at bite range (off = everyone)
     bool UseCrowdDynamics = true;     // No overlapping bodies, zombies spread out, families/groups move together
     bool UseBuildingAccess = true;    // Locked houses, break-ins, barricades; walls protect only people who went in
+    bool UseHearingAvoidance = true;  // People hear moans and gunshots and keep away from where they came from
+    bool UseGroundItems = true;       // People pick up what lies on the ground (and go to get what they see); the fallen drop all they carry
+    bool UseWeaponCrafting = true;    // People at home make spears, bows and arrows (needs UseWeaponTactics; B.11)
+    bool UseKinAlignment = true;      // Families/groups near each other head the same way: flee together, walk home behind
+                                      // one adult, run for the same door (BEHAVIOR.md A.8)
+    bool UseHidingPasserby = true;    // Someone hiding comes out when another person moves past within 50 m (BEHAVIOR.md B.3)
+    bool UseSolidWalls = true;        // Bodies can't walk through building outlines (needs UseBuildingAccess; BEHAVIOR.md A.11)
+    bool UseWallFollowing = true;     // A body that meets a building walks round it at a steady distance, then carries on
+                                      // (needs UseSolidWalls; off = pushed aside and sliding along walls)
     bool UseLineOfSight = true;       // Detection needs line of sight; people take cover (off = MFC detection and fleeing)
+    bool UseZombieHeading = true;     // Wandering zombies keep the direction they last moved; the habit fades over minutes (off = fixed turn per tick)
+    bool UseMoans = true;             // Zombies that see someone moan; zombies that hear head that way and may relay it
+    bool UseSiegeDrive = true;        // Besiegers lose interest unless stirred by noise (off = a siege lasts while the target is seen)
+    bool UseSiegeCrowdDamage = true;  // Siege damage grows faster than the number of zombies at the walls (off = linear)
+    double SiegeDriveHalfLifeMinutes = 30.0;   // Half-life of a besieger's interest without stimuli (UseSiegeDrive)
+    bool UseWeaponTactics = true;     // Bows and melee weapons; gunshots draw zombies; people learn to keep guns for last resorts
+    bool UseMeleeDefense = true;      // Close contact is a fight (weapon, age, health, skill), not a certain bite
+    bool UseCombatSkill = true;       // Training and experience raise hit and melee chances
 
     SimParams() {
         CenterLat = DEFAULT_CENTER_LAT; CenterLon = DEFAULT_CENTER_LON;

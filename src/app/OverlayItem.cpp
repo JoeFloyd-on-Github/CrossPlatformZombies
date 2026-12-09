@@ -263,13 +263,32 @@ void OverlayItem::paint(QPainter* p) {
         }
     }
 
-    // Dropped resources: small squares (gun dark grey, water blue, food brown).
+    // Things on the ground: a marker each (weapons diamonds, supplies squares, bigger for more), fading out as the
+    // map's 3D pile grows big enough on screen to see.
+    static const QColor kItemColors[RES_TYPE_COUNT] = { QColor(60, 60, 60), QColor(30, 120, 230), QColor(150, 95, 40), QColor(200, 160, 60),
+                                                        QColor(90, 120, 50), QColor(200, 60, 40), QColor(150, 150, 165) };
+    std::vector<std::pair<QPointF, const RenderResource*>> itemsSeen;
     for (const auto& r : snap->Resources) {
-        QPointF s;
-        if (!toScreen(r.X, r.Y, s, 0.5f) || !boundingRect().contains(s)) continue;
-        const QColor c = r.Type == RES_GUN ? QColor(60, 60, 60) : r.Type == RES_WATER ? QColor(30, 120, 230) : QColor(150, 95, 40);
-        p->setPen(QPen(Qt::white, 1)); p->setBrush(c);
-        p->drawRect(QRectF(s.x() - 4, s.y() - 4, 8, 8));
+        QPointF s, sx, sy;
+        if (!toScreen(r.X, r.Y, s, 0.3f) || !boundingRect().contains(s)) continue;
+        itemsSeen.push_back({ s, &r });
+        double ppm = 0.0;   // Pixels per metre there
+        if (toScreen(r.X + 1.0f, r.Y, sx, 0.3f)) ppm = std::max(ppm, std::hypot(sx.x() - s.x(), sx.y() - s.y()));
+        if (toScreen(r.X, r.Y + 1.0f, sy, 0.3f)) ppm = std::max(ppm, std::hypot(sy.x() - s.x(), sy.y() - s.y()));
+        const double fade = std::clamp((28.0 - ppm) / 20.0, 0.0, 1.0);
+        if (fade <= 0.0) continue;
+        const bool weapon = r.Type == RES_GUN || r.Type == RES_BOW || r.Type == RES_MELEE;
+        const double size = std::clamp(3.0 + (weapon ? 1.0 : 0.9 * std::log10(std::max(1.0f, r.Amount) * (r.Type == RES_WATER || r.Type == RES_FOOD ? 10.0 : 1.0))), 3.0, 7.0);
+        QColor c = r.Type >= 0 && r.Type < RES_TYPE_COUNT ? kItemColors[r.Type] : QColor(150, 95, 40);
+        c.setAlphaF(fade);
+        QColor edge = Qt::white; edge.setAlphaF(fade);
+        p->setPen(QPen(edge, 1)); p->setBrush(c);
+        if (weapon) {
+            const QPointF d[4] = { s + QPointF(0, -size - 1), s + QPointF(size + 1, 0), s + QPointF(0, size + 1), s + QPointF(-size - 1, 0) };
+            p->drawPolygon(d, 4);
+        } else {
+            p->drawRect(QRectF(s.x() - size, s.y() - size, 2 * size, 2 * size));
+        }
     }
 
     // Labels, placed greedily so dense clusters show a readable subset; zombies first.
@@ -280,7 +299,8 @@ void OverlayItem::paint(QPainter* p) {
         float x, y; m_Timeline.Display(z, x, y);
         QPointF s;
         if (!toScreen(x, y, s, 3.2f) || !boundingRect().contains(s)) continue;   // Above the figure's head
-        items.push_back({ s, QString("%1\nHP %2  Decay %3%").arg(ZombieStateName(z.State)).arg(z.Health, 0, 'f', 0).arg(z.Decay * 100, 0, 'f', 0), QColor(150, 0, 0) });
+        const QString was = z.Name.Valid() ? QString::fromStdString(SimNames::Full(z.Name, z.FormerSex == GENDER_FEMALE)) + "\n" : QString();
+        items.push_back({ s, was + QString("%1\nHP %2  Decay %3%").arg(ZombieStateName(z.State)).arg(z.Health, 0, 'f', 0).arg(z.Decay * 100, 0, 'f', 0), QColor(150, 0, 0) });
         if ((int)items.size() > kMaxLabels) return;
     }
     for (const auto& h : snap->Humans) {
@@ -290,10 +310,18 @@ void OverlayItem::paint(QPainter* p) {
         const char* goal = h.Goal < sizeof(kGoals) / sizeof(kGoals[0]) ? kGoals[h.Goal] : "";
         const auto& homes = m_Map->controller()->engine()->GetHomes();
         const QString addr = h.HomeID >= 0 && h.HomeID < (int)homes.size() ? "\n" + QString::fromStdString(homes[h.HomeID].Address) : QString();
-        items.push_back({ s, QString("%1 %2%3 %4%5\nEnergy %6%  Food %7  Water %8").arg(HumanStateName(h.State)).arg(h.Sex == GENDER_FEMALE ? 'F' : 'M')
+        const QString name = h.Name.Valid() ? QString::fromStdString(SimNames::Full(h.Name, h.Sex == GENDER_FEMALE)) + "\n" : QString();
+        items.push_back({ s, name + QString("%1 %2%3 %4%5\nEnergy %6%  Food %7  Water %8").arg(HumanStateName(h.State)).arg(h.Sex == GENDER_FEMALE ? 'F' : 'M')
                                  .arg(int(h.Age)).arg(goal).arg(h.IsLeader ? " (leader)" : "").arg(h.Energy * 100, 0, 'f', 0)
                                  .arg(h.FoodDays, 0, 'f', 1).arg(h.WaterDays, 0, 'f', 1) + addr, QColor(20, 20, 20) });
         if ((int)items.size() > kMaxLabels) return;
+    }
+    for (const auto& [s, r] : itemsSeen) {   // What a pile is, and how much: "Shotgun, 50 rounds", "Water, 20.0 person-days"
+        QString text = QString::fromStdString(SimulationEngine::ItemName(r->Type, r->Kind));
+        if (r->Type != RES_MELEE && r->Amount >= (r->Type == RES_WATER || r->Type == RES_FOOD ? 0.05f : 1.0f))
+            text += "\n" + QString::fromStdString(SimulationEngine::ItemAmountText(r->Type, r->Amount));
+        items.push_back({ s + QPointF(0, -6), text, QColor(20, 50, 110) });
+        if ((int)items.size() > kMaxLabels) break;
     }
     QFont f = p->font(); f.setPixelSize(11); p->setFont(f);
     const QFontMetricsF fm(f);

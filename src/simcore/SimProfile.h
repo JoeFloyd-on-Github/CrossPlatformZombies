@@ -18,7 +18,7 @@ enum Site : int {
     Q_ADAPT_H, Q_ADAPT_Z, Q_FINE_VIS_H, Q_FINE_VIS_Z,
     Q_HUMAN_SEE_Z, Q_HUMAN_PROTECT, Q_HUMAN_REUNITE, Q_HUMAN_CLASSMATES, Q_HUMAN_OTHER,
     Q_ZOMBIE_SEE_H, Q_ZOMBIE_SPREAD,
-    Q_COMBAT_SCAN, Q_COMBAT_RESOLVE, Q_SEPARATION, Q_FOCUS, Q_OTHER,
+    Q_COMBAT_SCAN, Q_COMBAT_RESOLVE, Q_SEPARATION, Q_FOCUS, Q_SOUND, Q_OTHER,
     SITE_COUNT
 };
 inline const char* SiteName(int s)
@@ -27,18 +27,18 @@ inline const char* SiteName(int s)
         "adaptive: human->zombies", "adaptive: zombie->humans", "fine vis: human->fine zombies", "fine vis: zombie->fine humans",
         "human sees zombies", "human protect", "human reunite", "human classmates", "human other",
         "zombie sees humans", "zombie spread",
-        "combat scan", "combat resolve", "body separation", "focus check", "other" };
+        "combat scan", "combat resolve", "body separation", "focus check", "sounds heard", "other" };
     return names[s];
 }
 
 enum Timer : int {
     T_FIELDS, T_CLASSIFY, T_PREV, T_GRID_Z, T_GRID_H, T_BRIEFS, T_HUMANS, T_ZGRID_FINE, T_ZOMBIES,
-    T_SEPARATION, T_COMBAT, T_POST, T_SOCIAL, TIMER_COUNT
+    T_SEPARATION, T_SOUND, T_COMBAT, T_POST, T_SOCIAL, TIMER_COUNT
 };
 inline const char* TimerName(int t)
 {
     static const char* names[TIMER_COUNT] = { "distance fields", "level classify", "prev positions", "zombie grid",
-        "human grid", "human briefs", "human update", "zombie fine grid", "zombie update", "body separation", "combat",
+        "human grid", "human briefs", "human update", "zombie fine grid", "zombie update", "body separation", "sounds", "combat",
         "post", "social" };
     return names[t];
 }

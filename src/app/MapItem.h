@@ -18,6 +18,7 @@
 #include "SnapshotTimeline.h"
 #include "ViewMath.h"
 #include "WorldMeshes.h"
+#include "ItemModels.h"
 
 class MapItem : public QQuickRhiItem {
     Q_OBJECT
@@ -113,14 +114,26 @@ private:
         quint32 indexCount = 0;
         std::vector<render::Chunk> chunks;
     };
-    struct AgentInstance {   // 36 bytes, matches agent.vert
-        float prevCur[4];
-        float heightSize[4];
-        quint8 color[4];
+    struct AgentInstance {   // 56 bytes, matches agent.vert
+        float prevCur[4];    // previous x, y, current x, y
+        float via[4];        // corners turned in between (copies of the ends when it went straight)
+        float heightSize[4]; // previous z, current z, size (m), minimum size (px)
+        quint8 color[4];     // clothing
+        quint8 anim[4];      // AF_* flags, action + 16 x hand weapon, facing angle, seed
     };
+
+    struct ItemInstance {    // 36 bytes, matches item.vert's per-instance inputs
+        float posYaw[4];     // x, y, z, yaw
+        float tiltScale[4];  // tilt about the model's x axis, scale, ground height under the pile, unused
+        quint8 tint[4];
+    };
+    // A pile's objects are m_PileObjects[first, first + count) and its shadows m_PileShadows[shadowFirst, + shadowCount).
+    struct Pile { float x, y, z, radius, height; quint32 first, count, shadowFirst, shadowCount; };
 
     void CreatePipelines();
     void RebuildBindings();
+    void BuildPiles();                                 // New snapshot: lay out every pile on the ground
+    void BuildItemInstances(const ViewSetup& v);       // Each frame: the piles big enough to see, grouped by model
     void UploadWorld(QRhiResourceUpdateBatch* rub);
     void UploadMesh(QRhiResourceUpdateBatch* rub, GpuMesh& gm, const render::Mesh& m);
     void UploadBuildingStatus(QRhiResourceUpdateBatch* rub);
@@ -135,7 +148,7 @@ private:
     std::unique_ptr<QRhiTexture> m_LandTex, m_StatusTex;
     std::unique_ptr<QRhiSampler> m_Sampler, m_NearestSampler;
     std::unique_ptr<QRhiShaderResourceBindings> m_TerrainSrb, m_MeshSrb, m_AgentSrb;
-    std::unique_ptr<QRhiGraphicsPipeline> m_TerrainPipe, m_MeshPipe, m_RoadPipe, m_AgentPipe;
+    std::unique_ptr<QRhiGraphicsPipeline> m_TerrainPipe, m_MeshPipe, m_RoadPipe, m_AgentPipe, m_IndoorPipe;
     GpuMesh m_Terrain, m_Buildings, m_Roads;
 
     SimController* m_Controller = nullptr;
@@ -144,7 +157,18 @@ private:
     std::shared_ptr<const std::vector<unsigned char>> m_UploadedStatus;
     bool m_InstancesDirty = false;
     std::vector<AgentInstance> m_Instances;
-    quint32 m_InstanceCapacity = 0, m_InstanceCount = 0;
+    quint32 m_InstanceCapacity = 0, m_InstanceCount = 0, m_OutdoorCount = 0;   // Outdoor figures first, then indoor ones
+    QElapsedTimer m_AnimClock;   // Animation time for walk cycles and fights (Globals.world.w)
+
+    // Things on the ground: 3D models (render::ItemModels) drawn per model with instancing, over soft shadows.
+    std::unique_ptr<QRhiGraphicsPipeline> m_ItemPipe, m_ItemShadowPipe;
+    std::unique_ptr<QRhiBuffer> m_ItemModelBuf, m_ItemInstBuf;
+    quint32 m_ItemInstCapacity = 0;
+    std::vector<Pile> m_Piles;
+    std::vector<render::ItemPlacement> m_PileObjects;
+    std::vector<ItemInstance> m_PileShadows;          // Soft contact shadows, ready to draw (world positions)
+    std::vector<ItemInstance> m_ItemInstances;
+    quint32 m_ItemFirst[render::IM_COUNT] = {}, m_ItemCount[render::IM_COUNT] = {};   // Instances of each model
 
     OrbitCamera m_Camera;
     QElapsedTimer m_FpsTimer;

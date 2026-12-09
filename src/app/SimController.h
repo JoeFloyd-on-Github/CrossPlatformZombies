@@ -78,7 +78,8 @@ public:
     Q_INVOKABLE void placeHuman(double x, double y);
     Q_INVOKABLE void placeZombie(double x, double y);
     Q_INVOKABLE void removeNearest(double x, double y, double radius, bool human);
-    Q_INVOKABLE void placeResource(double x, double y, int type);   // RES_GUN, RES_WATER, RES_FOOD
+    // ResourceType; kind = GunType/BowType/MeleeType of a weapon; amount = rounds, arrows or person-days (< 0: default).
+    Q_INVOKABLE void placeResource(double x, double y, int type, int kind = 0, double amount = -1.0);
 
     bool loaded() const { return m_Loaded; }
     bool busy() const { return m_LoadThread.joinable(); }

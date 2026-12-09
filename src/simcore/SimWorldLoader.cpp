@@ -653,8 +653,9 @@ void SimWorldLoader::RasterizeBuilding(const SimPolygon& poly, BuildingType bTyp
 
     for (int gy = sy; gy <= ey; gy++) {
         for (int gx = sx; gx <= ex; gx++) {
-            double cx = (gx * cellSize) - params.RadiusMeters;
-            double cy = (gy * cellSize) - params.RadiusMeters;
+            // The cell's centre (it was the lower-left corner, which put buildings half a cell up and right).
+            double cx = (gx + 0.5) * cellSize - params.RadiusMeters;
+            double cy = (gy + 0.5) * cellSize - params.RadiusMeters;
             if (IsPointInPolygon({ cx, cy }, poly)) {
                 int idx = gy * (int)gridSize + gx;
                 if (idx >= 0 && idx < grid.size()) {

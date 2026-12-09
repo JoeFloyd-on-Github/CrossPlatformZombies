@@ -89,6 +89,21 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
     const bool recentSighting = SimSeconds() - h.LastZombieSeenSeconds <= HIDE_SIGHTING_WINDOW_SECONDS;
     if (h.Evasion == EVADE_HIDING) {
         if (!concealed(h.X, h.Y)) { h.Evasion = EVADE_NONE; return -1.0; }
+        if (m_Params.UseHidingPasserby) {
+            // Someone walking past within 50 m: if they can be out and about, so can I. Come out at once.
+            bool passer = false;
+            m_HumanNearGrid.ForEachNear(h.X, h.Y, HIDE_PASSERBY_METERS, [&](int j) {
+                if (passer || j == self || j >= (int)m_Brief.size()) return;
+                const HumanBrief& o = m_Brief[j];
+                if ((o.Flags & (HB_ACTIVE | HB_MOVING)) == (HB_ACTIVE | HB_MOVING) && FastHypot(o.X - h.X, o.Y - h.Y) <= HIDE_PASSERBY_METERS) passer = true;
+            }, SimProfile::Q_OTHER);
+            if (passer) {
+                h.Evasion = EVADE_NONE; h.EvadeTimer = 0.0;
+                h.MoveOnSeconds = MOVE_ON_SECONDS; h.RefugeTimer = 0.0; h.IsPanicked = false;
+                m_HideBreaksThisStep.fetch_add(1, std::memory_order_relaxed);
+                return -2.0;
+            }
+        }
         if (!recentSighting) h.EvadeTimer = 0.0;   // No zombie seen for 15 minutes: stop hiding
         if ((h.EvadeTimer -= dtSeconds) <= 0.0) {
             // Hidden long enough and nothing is coming: carry on, ignoring zombies too far off to notice.
@@ -108,9 +123,26 @@ double SimulationEngine::Evade(Human& h, int self, const int* seen, int nSeen, d
             const double stepLen = std::min(remaining, seg);
             const double e0 = GetTerrainEffort(GetGridIdx(h.X, h.Y));
             h.MoveDirX = (wp.x - h.X) / seg; h.MoveDirY = (wp.y - h.Y) / seg;
-            h.X += h.MoveDirX * stepLen; h.Y += h.MoveDirY * stepLen;
-            effort += stepLen * 0.5 * (e0 + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+            int wall = -1;
+            // Into cover hugs walls (no push); to a building, its wall is the door.
+            const bool toCover = h.Evasion == EVADE_TO_COVER;
+            // (Into cover isn't walked round: a wall in the way is the cover.)
+            const double went = MoveWalled(h.X, h.Y, h.MoveDirX, h.MoveDirY, stepLen, h.InsideBuilding, &wall, &h.Track,
+                                           toCover ? -1 : h.ShelterTarget, -1, !toCover, toCover ? nullptr : &h.Follow, &wp);
+            effort += went * 0.5 * (e0 + GetTerrainEffort(GetGridIdx(h.X, h.Y)));
+            if (wall >= 0) {
+                h.WallBuilding = wall;
+                if (wall == h.ShelterTarget) { h.EvadeIndex = (int)h.EvadeRoute.size(); break; }   // At its wall: the door
+                if (h.Evasion == EVADE_TO_COVER && went < stepLen - 1e-6) { h.EvadeIndex = (int)h.EvadeRoute.size(); break; }   // Against a wall: cover
+            }
+            if (!toCover && m_Params.UseWallFollowing && SolidWalls()) {   // Round a building on the way to the door
+                remaining -= went;
+                if (FastHypot(wp.x - h.X, wp.y - h.Y) < WALL_FOLLOW_ARRIVE_METERS) { h.EvadeIndex++; continue; }
+                if (went < stepLen - 1e-6) break;   // Blocked this tick
+                continue;
+            }
             remaining -= stepLen;
+            if (wall >= 0 && went < stepLen - 1e-6) break;                                          // Blocked this tick
             if (stepLen >= seg - 1e-6) h.EvadeIndex++;
         }
         ClampToWorld(h.X, h.Y, &h.MoveDirX, &h.MoveDirY);

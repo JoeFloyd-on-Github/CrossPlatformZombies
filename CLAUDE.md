@@ -13,7 +13,12 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
 - `src/app/` — Qt 6 Quick application. `SimController` loads packs and runs the paced sim thread; `MapItem` /
   `MapRenderer` (`QQuickRhiItem`) draw with Qt RHI. Shaders share a uniform block that must match `Globals` in MapItem.cpp.
   `OverlayItem` draws combat lines/labels with QPainter using the same `ViewMath.h` camera; `SnapshotTimeline.h`
-  interpolates between snapshots for both. Shaders target GLSL 330 / ES 300 (texelFetch), not ES 100.
+  interpolates between snapshots for both (along the corners in `RenderVia`). Shaders target GLSL 330 / ES 300 (texelFetch), not ES 100.
+  `item.vert/frag` draw things on the ground from `render/ItemModels` (procedural models, `LayoutPile` sizes a pile by its amount;
+  `render::ItemVertex` and MapRenderer's `ItemInstance` must match item.vert), on the drawn surface (`WorldMeshes::SurfaceAt`: terrain triangles, or a road ribbon).
+  `agent.vert/frag` draw jointed figures (walk cycles from `Globals.world.w`, combat poses from the snapshot's `RF_*`
+  flags); people indoors go in a second pass without the depth test (pale, through roofs). `AgentInstance` must match
+  agent.vert's inputs. `mesh.frag` draws homes' windows from `render::Vertex` wu/wv and the alpha byte; doors are geometry.
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
@@ -46,17 +51,35 @@ combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` f
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
 
 ## Behaviour modules (simcore)
+`docs/BEHAVIOR.md` describes current human and zombie behaviour (Part A) and the requested changes not yet built
+(Part B). Update Part A whenever behaviour changes, and move Part B items over when they are done.
 - `SimulationEngine_Homes.cpp` — building doors, capped census homes, per-household home points and addresses.
 - `SimulationEngine_Routing.cpp` — cost grid (10 m) and two-level route planning (grid A* + road graph); stuck re-plans.
 - `SimulationEngine_Cover.cpp` — line of sight, hiding / taking cover / entering buildings.
 - `SimulationEngine_Access.cpp` — who may enter which building (locks, break-ins, barricades), being indoors
   (`IsInside`: walls protect only people who went in), fleeing to shelter.
-- `SimulationEngine_Crowd.cpp` — no overlapping bodies, zombies spreading out, families/groups travelling and fleeing together.
+- `SimulationEngine_Crowd.cpp` — no overlapping bodies, zombies spreading out (and their heading), families/groups travelling and fleeing together.
+- `SimulationEngine_Sound.cpp` — moans, gunshots, break-ins: delivered once per phase (`DeliverSounds`); siege interest;
+  people remembering what they heard and keeping away (`HeardDanger`, `SteerFromSound`, route costs in `PlanTrip`).
+  Zombie-phase slices emit with `EmitSound(slice, …)`, anything else with `EmitSoundSerial`.
+- `SimulationEngine_Weapons.cpp` — weapon choice (guns vs bows vs hand weapons), learning that gunfire draws zombies,
+  melee strength by age/health/skill, weapon types found (`FoundGunType`…) and made at home (`Craft`).
+  Design reference: Max Brooks's *The Zombie Survival Guide* (BEHAVIOR.md).
+- `SimulationEngine_Items.cpp` — things on the ground (BEHAVIOR.md A.13): drops (`PlaceResourceAt`, `DropLoot`; on a
+  building they go into its stores), picking up (`CollectGroundItems`, serial) and going to get them (`NearestWantedItem`
+  in `PursueGoal`). `--drop TYPE[:KIND],X,Y[,AMOUNT]` in zsim and the app (`ParseDrop`); `--no-ground-items`.
+- `SimulationEngine_Walls.cpp` — solid building outlines, repulsion and wall following round buildings in the way
+  (`MoveWalled`: every move goes through it; pass the mover's `WallFollow` and target), occupant counts. `SimulationEngine_Names.cpp` + `SimNames.cpp` — names (tables, nicknames, uniqueness).
 - Commute and school return live in `SimulationEngine_Population.cpp` (OutingKind) and `PursueGoal` (GOAL_WAIT).
 - `zsim` CSV has columns for every stat these add; `docs/ARCHITECTURE.md` §11 has the before/after numbers.
 - `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only;
   `--no-access` turns off building access (anyone standing in a building counts as sheltered, as in MFC);
   `--no-crowd` turns off crowd dynamics; `--no-armed-contact` gives everyone the 0.5 s contact step out to gun range (old default).
+- Zombie and combat features (BEHAVIOR.md B.2, B.7–B.9, B.11–B.13), each off with its own flag and all off with `--legacy`:
+  `--no-heading`, `--no-moans`, `--no-siege-drive` (`--siege-half-life MIN`, default 30), `--no-siege-crowd`,
+  `--no-weapon-tactics`, `--no-melee`, `--no-skill`.
+- People features (BEHAVIOR.md A.4, A.7, A.8, A.10, A.11), same rule: `--no-solid-walls`, `--no-hide-passerby`,
+  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`. `zsim --names N` prints sample names and checks uniqueness.
 
 ## Efficiency (docs/ARCHITECTURE.md §12)
 - `zsim --profile` prints per-step checks (queries, cells, candidates per query site), phase timers and update-section CPU; `CPZ_OVERLAPS=1` adds overlapping-body samples.
@@ -75,9 +98,9 @@ sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump
 SimWorldLoader's output changes**, or stale worlds will load.
 
 ## Versions
-- Save format: `ZOMBIESIM_V8` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
+- Save format: `ZOMBIESIM_V9` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
   older versions loadable.
-- World cache: `WORLD_CACHE_VERSION` (now 4) whenever SimWorldLoader output changes.
+- World cache: `WORLD_CACHE_VERSION` (now 7) whenever SimWorldLoader output changes.
 
 ## Balance runs
 Compare two or more runs per variant (single runs vary a lot). Copy the zsim binary first (`cp build/src/cli/zsim data/runs/zsim_x`)

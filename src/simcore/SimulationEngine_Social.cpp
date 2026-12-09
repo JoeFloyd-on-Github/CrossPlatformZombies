@@ -84,6 +84,7 @@ void SimulationEngine::RunSocialUpdate(double dtSeconds) {
     ResolveBetrayals(days);
     RebuildGroupMembers();
     ElectLeaders();
+    ShareNoiseLessons(elapsed);   // What families and groups have learned about gunfire
     ComputeSocialStats();
 }
 
@@ -305,7 +306,7 @@ void SimulationEngine::ShareResources() {
                     if (amount > 0) { donor.AmmoCount -= amount; needy.AmmoCount += amount; gave = true; }
                 }
                 if (needy.NumGuns == 0 && needy.Age >= CHILD_AGE && donor.NumGuns >= 2 && unit(rng) < willingness(donor)) {
-                    donor.NumGuns--; needy.NumGuns++;
+                    donor.NumGuns--; needy.NumGuns++; needy.GunType = donor.GunType;
                     int ammo = donor.AmmoCount / 3; donor.AmmoCount -= ammo; needy.AmmoCount += ammo;
                     gave = true;
                 }
@@ -391,7 +392,10 @@ void SimulationEngine::ResolveBetrayals(double elapsedDays) {
                 m_Stats.ViolentBetrayals++;
                 if (victim.HealthHP <= 0.0) {
                     takeSupplies(1.0);
-                    if (victim.NumGuns > 0 && betrayer.NumGuns < MAX_CARRY_GUNS) { victim.NumGuns--; betrayer.NumGuns++; }
+                    if (victim.NumGuns > 0 && betrayer.NumGuns < MAX_CARRY_GUNS) {
+                        if (betrayer.NumGuns == 0) betrayer.GunType = victim.GunType;
+                        victim.NumGuns--; betrayer.NumGuns++;
+                    }
                     victim.IsActive = false;
                     victim.State = STATE_DEAD;
                     m_Stats.KilledByHumans++;
@@ -497,5 +501,9 @@ void SimulationEngine::BuildHumanBriefs(const std::vector<int>* subset) {
         double bx, by;
         BasePoint(h, bx, by);
         if (h.HasHome && FastHypot(bx - h.X, by - h.Y) <= FAMILY_HOME_RADIUS_METERS) b.Flags |= HB_HOME;
+        b.DirX = (float)h.MoveDirX; b.DirY = (float)h.MoveDirY;
+        b.Shelter = (h.Evasion == EVADE_RUN_TO_SHELTER || h.Evasion == EVADE_TO_BUILDING) ? h.ShelterTarget : -1;
+        if (h.State != STATE_HIDING && h.Evasion != EVADE_HIDING && !IsInside(h) && FastHypot(h.X - h.PrevX, h.Y - h.PrevY) > 0.2) b.Flags |= HB_MOVING;
+        if (h.Age >= 18 && !IsVulnerable(h)) b.Flags |= HB_LEADS;
     } });
 }

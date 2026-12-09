@@ -4,6 +4,7 @@
 // overlay (lines and labels), each with its own instance.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -39,12 +40,28 @@ public:
     // Position in the previous snapshot (falls back to the given current position).
     void PrevHuman(const RenderHuman& h, float& x, float& y) const { Lookup(m_Prev ? &m_Prev->Humans : nullptr, m_PrevHuman, h, x, y); }
     void PrevZombie(const RenderZombie& z, float& x, float& y) const { Lookup(m_Prev ? &m_Prev->Zombies : nullptr, m_PrevZombie, z, x, y); }
-    // Interpolated display position.
+    // Interpolated display position: along previous -> corners turned (Via) -> current, as agent.vert does.
     template <typename E> void Display(const E& e, float& x, float& y) const {
         float px, py;
         if constexpr (std::is_same_v<E, RenderHuman>) PrevHuman(e, px, py); else PrevZombie(e, px, py);
-        const float a = (float)Alpha();
-        x = px + (e.X - px) * a; y = py + (e.Y - py) * a;
+        PathAt(px, py, e.Via, e.X, e.Y, (float)Alpha(), x, y);
+    }
+    static void PathAt(float px, float py, const RenderVia& v, float cx, float cy, float a, float& x, float& y) {
+        float xs[4] = { px, v.N > 0 ? v.X[0] : px, v.N > 1 ? v.X[1] : (v.N > 0 ? v.X[0] : cx), cx };
+        float ys[4] = { py, v.N > 0 ? v.Y[0] : py, v.N > 1 ? v.Y[1] : (v.N > 0 ? v.Y[0] : cy), cy };
+        float len[3], total = 0;
+        for (int k = 0; k < 3; ++k) { len[k] = std::hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k]); total += len[k]; }
+        x = cx; y = cy;
+        if (total <= 1e-4f) return;
+        float s = a * total;
+        for (int k = 0; k < 3; ++k) {
+            if (s <= len[k] || k == 2) {
+                const float f = len[k] > 1e-6f ? std::min(1.0f, s / len[k]) : 1.0f;
+                x = xs[k] + (xs[k + 1] - xs[k]) * f; y = ys[k] + (ys[k + 1] - ys[k]) * f;
+                return;
+            }
+            s -= len[k];
+        }
     }
 
 private:

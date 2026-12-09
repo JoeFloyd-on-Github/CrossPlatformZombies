@@ -30,6 +30,8 @@ qt_add_shaders(CrossPlatformZombies "shaders"
     ${PROJECT_SOURCE_DIR}/shaders/mesh.frag
     ${PROJECT_SOURCE_DIR}/shaders/agent.vert
     ${PROJECT_SOURCE_DIR}/shaders/agent.frag
+    ${PROJECT_SOURCE_DIR}/shaders/item.vert
+    ${PROJECT_SOURCE_DIR}/shaders/item.frag
 )
 
 target_link_libraries(CrossPlatformZombies PRIVATE Qt6::Gui Qt6::GuiPrivate Qt6::Quick simcore gisdata render)

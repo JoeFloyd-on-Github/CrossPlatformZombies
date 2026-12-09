@@ -306,7 +306,7 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         if (h.IsActive && h.X >= minX && h.X <= maxX && h.Y >= minY && h.Y <= maxY) {
             SelectedEntity sel;
             sel.Type = SEL_HUMAN; sel.ID = h.ID; sel.X = h.X; sel.Y = h.Y;
-            sel.Name = "Human " + std::to_string(h.ID);
+            sel.Name = DisplayName(h);
 
             // Attributes
             sel.Attributes["State"] = HumanStateToString(h.State);
@@ -317,13 +317,20 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             if (h.TimeWithoutFood > 0.0) sel.Attributes["Starving For"] = to_s(h.TimeWithoutFood) + " days";
             if (h.TimeWithoutWater > 0.0) sel.Attributes["Dehydrated For"] = to_s(h.TimeWithoutWater) + " days";
 
-            sel.Attributes["Guns Carried"] = std::to_string(h.NumGuns);
+            sel.Attributes["Guns Carried"] = h.NumGuns > 0 ? std::to_string(h.NumGuns) + " (" + GunOf(h).Name + ")" : "0";
             sel.Attributes["Ammo"] = std::to_string(h.AmmoCount);
+            if (h.Bows > 0) sel.Attributes["Bow"] = std::string(BowOf(h).Name) + ", " + std::to_string(h.Arrows) + " arrows";
+            sel.Attributes["Hand Weapon"] = MELEE_SPECS[h.MeleeType < MW_TYPE_COUNT ? h.MeleeType : 0].Name;
+            if (h.CraftItem != CRAFT_NONE) {
+                const char* what = h.CraftItem == CRAFT_SPEAR ? "a spear" : h.CraftItem == CRAFT_BOW ? "a bow" : "arrows";
+                sel.Attributes["Making"] = std::string(what) + " (" + to_s(h.CraftHours) + " h in)";
+            }
 
             if (h.HomeID >= 0 && h.HomeID < (int)m_Homes.size())
                 sel.Attributes["Home"] = m_Homes[h.HomeID].Address + (m_Homes[h.HomeID].GeneratedAddress ? " (number estimated)" : "");
             else sel.Attributes["Home"] = h.HasHome ? (to_s(h.HomeX) + ", " + to_s(h.HomeY)) : "Homeless";
             sel.Attributes["Age / Sex"] = std::to_string(h.Age) + (h.Sex == GENDER_FEMALE ? " F" : " M");
+            sel.Attributes["ID"] = std::to_string(h.ID);
             if (h.TargetBuildingID != -1) sel.Attributes["Target Bld"] = std::to_string(h.TargetBuildingID);
             if (h.GroupID != -1) sel.Attributes["Group ID"] = std::to_string(h.GroupID);
 
@@ -336,7 +343,9 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         if (z.IsActive && z.X >= minX && z.X <= maxX && z.Y >= minY && z.Y <= maxY) {
             SelectedEntity sel;
             sel.Type = SEL_ZOMBIE; sel.ID = z.ID; sel.X = z.X; sel.Y = z.Y;
-            sel.Name = "Zombie " + std::to_string(z.ID);
+            sel.Name = DisplayName(z);
+            if (z.Name.Valid()) sel.Attributes["Was"] = std::string(z.FormerSex == GENDER_FEMALE ? "Woman" : "Man") + ", " + std::to_string(z.FormerAge) +
+                                                    (z.OriginalHumanID >= 0 ? " (human " + std::to_string(z.OriginalHumanID) + ")" : " (among the first zombies)");
 
             // Attributes
             sel.Attributes["State"] = ZombieStateToString(z.State);
@@ -352,12 +361,10 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         if (r.IsActive && r.X >= minX && r.X <= maxX && r.Y >= minY && r.Y <= maxY) {
             SelectedEntity sel;
             sel.Type = SEL_RESOURCE; sel.ID = r.ID; sel.X = r.X; sel.Y = r.Y;
-            switch (r.Type) {
-            case RES_GUN: sel.Name = "Gun"; break;
-            case RES_WATER: sel.Name = "Water Bottle"; break;
-            case RES_FOOD: sel.Name = "Food Ration"; break;
-            }
-            sel.Attributes["Amount"] = to_s(r.Amount);
+            sel.Name = ItemName(r.Type, r.Kind);
+            const char* what = r.Type == RES_GUN ? "Rounds With It" : r.Type == RES_BOW ? "Arrows With It" : "Amount";
+            if (r.Type != RES_MELEE) sel.Attributes[what] = ItemAmountText(r.Type, r.Amount);
+            if (r.Type == RES_MELEE && r.Kind < MW_TYPE_COUNT) sel.Attributes["Strength"] = to_s(MELEE_SPECS[r.Kind].Factor);
             result.push_back(sel);
         }
     }
@@ -377,7 +384,12 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             sel.Type = SEL_BUILDING; sel.ID = b.ID;
             sel.X = (bxMin + bxMax) / 2.0; sel.Y = (byMin + byMax) / 2.0;
             sel.Name = "Building " + std::to_string(b.ID);
-            sel.Attributes["Occupants"] = std::to_string(b.CurrentOccupants);
+            {
+                std::string occ = std::to_string(b.CurrentOccupants) + " inside";
+                if (b.CurrentOccupants > 0) occ += " (" + std::to_string(b.ResidentOccupants) + " live or shelter here)";
+                sel.Attributes["Occupants"] = occ;
+            }
+            if (b.Besiegers > 0) sel.Attributes["Besieged by"] = std::to_string(b.Besiegers) + " zombies";
             {
                 bool gen = false;
                 const std::string addr = StreetAddress(b, b.DoorX, b.DoorY, gen);
@@ -391,6 +403,8 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             sel.Attributes["Water Stored"] = to_s(b.BottledWaterDays);
             sel.Attributes["Guns Stored"] = std::to_string(b.GunStore);
             sel.Attributes["Ammo Stored"] = std::to_string(b.AmmoStore);
+            if (b.BowStore > 0 || b.ArrowStore > 0) sel.Attributes["Bows / Arrows Stored"] = std::to_string(b.BowStore) + " / " + std::to_string(b.ArrowStore);
+            if (b.MeleeStore > 0) sel.Attributes["Hand Weapons Stored"] = std::to_string(b.MeleeStore);
 
             result.push_back(sel);
         }

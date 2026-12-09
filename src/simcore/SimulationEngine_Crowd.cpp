@@ -62,6 +62,20 @@ void SimulationEngine::FleeTogether(const Human& h, int self, double& dirX, doub
     if (n == 0) return;
     ++m_TogetherThisStep;
     cx /= n; cy /= n;
+    if (m_Params.UseKinAlignment) {
+        // Head the way the others are running (adults count double), so the family doesn't scatter.
+        double ax = 0, ay = 0;
+        ForEachCompanion(h, self, FLEE_COMPANION_METERS, [&](int, const HumanBrief& o, double) {
+            if (!(o.Flags & HB_MOVING)) return;
+            const double w = (o.Flags & HB_LEADS) ? 2.0 : 1.0;
+            ax += w * o.DirX; ay += w * o.DirY;
+        });
+        const double al = FastHypot(ax, ay);
+        if (al > 1e-9) {
+            const double bx = dirX + KIN_ALIGN_WEIGHT * ax / al, by = dirY + KIN_ALIGN_WEIGHT * ay / al, bl = FastHypot(bx, by);
+            if (bl > 1e-9) { dirX = bx / bl; dirY = by / bl; }
+        }
+    }
     // Run at the slowest companion's pace, and steer back towards the others when drifting apart.
     const double mine = std::max(0.05, HumanSpeedFactor(h));
     dist = std::min(dist, sprint / mine * slowest);
@@ -84,15 +98,22 @@ void SimulationEngine::RebuildZombieFineGrid(const std::vector<int>* visZ) {
     m_ZombieFineGrid.Finalize();
 }
 
-void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::mt19937& rng) {
+void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, double dtSeconds, std::mt19937& rng) {
     // Keep a heading (RoadDirX/Y) and turn a little each step; zombies nearby push it away from them. Other
     // zombies are read at their start-of-tick positions (PrevX/PrevY), which don't change during this phase.
     double hx = z.RoadDirX, hy = z.RoadDirY, hl = FastHypot(hx, hy);
     std::uniform_real_distribution<double> ang(0.0, 2.0 * PI);
     double a = hl > 1e-9 ? std::atan2(hy, hx) : ang(rng);
-    a += std::normal_distribution<double>(0.0, ZOMBIE_WANDER_TURN_SD)(rng);
+    double turnSD = ZOMBIE_WANDER_TURN_SD;   // Per tick, whatever its length (original model)
+    if (m_Params.UseZombieHeading) {
+        // Random walk in angle at a rate per second; the habit of going straight fades after a purposeful move.
+        const double habit = std::exp(-z.WanderSeconds / ZOMBIE_HEADING_PERSIST_SECONDS);   // 1 just after
+        turnSD = std::sqrt(ZOMBIE_TURN_RATE * dtSeconds * (1.0 - (1.0 - ZOMBIE_TURN_FLOOR) * habit));
+        z.WanderSeconds += dtSeconds;
+    }
+    if (turnSD > 0.0) a += std::normal_distribution<double>(0.0, turnSD)(rng);
     double dx = std::cos(a), dy = std::sin(a), rx = 0, ry = 0;
-    m_ZombieFineGrid.ForEachNear(z.PrevX, z.PrevY, ZOMBIE_SPREAD_METERS, [&](int j) {
+    if (m_Params.UseCrowdDynamics) m_ZombieFineGrid.ForEachNear(z.PrevX, z.PrevY, ZOMBIE_SPREAD_METERS, [&](int j) {
         if (j == self) return;
         const Zombie& o = Zombies[j];
         const double ox = z.PrevX - o.PrevX, oy = z.PrevY - o.PrevY, d = FastHypot(ox, oy);
@@ -106,7 +127,14 @@ void SimulationEngine::ZombieWander(Zombie& z, int self, double distance, std::m
     if (l < 1e-9) return;
     dx /= l; dy /= l;
     z.RoadDirX = dx; z.RoadDirY = dy;
-    z.X += dx * distance; z.Y += dy * distance;
+    const double x0 = z.X, y0 = z.Y;
+    const double went = MoveWalled(z.X, z.Y, dx, dy, distance, -1, &z.WallBuilding, &z.Track, -1, -1, true, &z.Follow);
+    if (z.WallBuilding >= 0) {
+        // Bumped into a building: keep going the way it slid, or turn round in a corner.
+        const double mx = z.X - x0, my = z.Y - y0, ml = FastHypot(mx, my);
+        if (ml > 0.25 * went && ml > 1e-6) { z.RoadDirX = mx / ml; z.RoadDirY = my / ml; }
+        else { z.RoadDirX = -dx; z.RoadDirY = -dy; }
+    }
 }
 
 // Overlaps are checked only for bodies that moved this tick (movedH / movedZ: the tick's update lists, nullptr =
@@ -191,6 +219,10 @@ void SimulationEngine::SeparateBodies(const std::vector<int>* movedH, const std:
             double& x = id < nH ? Humans[id].X : Zombies[id - nH].X;
             double& y = id < nH ? Humans[id].Y : Zombies[id - nH].Y;
             const int to = GetGridIdx(x + px, y + py);
+            if (SolidWalls()) {   // Not into another building's outline (anyone already in one may get out)
+                const int own = id < nH ? Humans[id].InsideBuilding : -1;
+                if (WallAt(x + px, y + py, own, WallAt(x, y, own, -1)) >= 0) continue;
+            }
             if (to < 0 || m_CostGrid.empty() || CellCost(to, -1, -1) < 0) {
                 const int from = GetGridIdx(x, y);
                 if (to == from || to < 0) continue;   // Stay put rather than step into a wall or the water
