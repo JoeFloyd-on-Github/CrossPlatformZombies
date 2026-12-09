@@ -4,6 +4,7 @@
 // balance runs and benchmarks.
 #include "SimulationEngine.h"
 #include "RegionFetch.h"
+#include "AvatarFetch.h"
 #include "RegionPack.h"
 #include "SimProfile.h"
 #include "SampleProfiler.h"
@@ -108,10 +109,28 @@ static void PrintProfile(long steps)
         if (c.Calls[i]) std::fprintf(stderr, "%-32s %12.1f %12.0f %10.2f\n", SectionName(i), c.Ns[i] / 1e6 / steps, (double)c.Calls[i] / steps, c.Ns[i] / 1e3 / c.Calls[i]);
 }
 
+// zsim fetch-avatars [--out DIR] [--threads N]: downloads the Rocketbox avatar library (MIT) for import-avatars.
+int FetchAvatarsMain(int argc, char** argv) {
+    gisdata::AvatarFetchOptions o;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--out") o.outDir = next();
+        else if (a == "--threads") o.threads = std::atoi(next().c_str());
+        else if (a == "--branch") o.branch = next();
+        else { std::fprintf(stderr, "usage: zsim fetch-avatars [--out data/rocketbox] [--threads 6] [--branch master]\n"); return 2; }
+    }
+    std::string err;
+    const bool ok = gisdata::FetchAvatars(o, err, [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); });
+    if (!ok) { std::fprintf(stderr, "fetch-avatars: %s\n", err.c_str()); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     int namesToPrint = 0;
     if (argc > 1 && std::string(argv[1]) == "fetch") return FetchMain(argc, argv, false);
     if (argc > 1 && std::string(argv[1]) == "import-csv") return FetchMain(argc, argv, true);
+    if (argc > 1 && std::string(argv[1]) == "fetch-avatars") return FetchAvatarsMain(argc, argv);
 
     SimParams p;
     std::string packDir;
