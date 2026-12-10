@@ -75,6 +75,7 @@ struct SimStats {
     long HumansAtHome = 0;
     long GroupsActive = 0, HumansInGroups = 0;
     double AvgGroupSize = 0.0;
+    long ChildCareShares = 0;   // Times an adult gave a child food or water from what they carried (UseChildCare)
     long ResourceShares = 0, Thefts = 0, Desertions = 0, Abandonments = 0, ViolentBetrayals = 0, KilledByHumans = 0;
     long HotEntities = 0;       // Entities on the "aware" (5 s) step level in the last step (peak over its sync intervals)
     long FineEntities = 0;      // Entities on the "fine" (0.5 s) step level in the last step (peak)
@@ -178,6 +179,10 @@ struct RenderSnapshot {
     double PacingSeconds = 0.0;   // Real seconds until the next step is due (0 = as fast as possible); for interpolation
     SimStats Stats;
     WeatherState Weather;
+    // Sky for drawing day and night (UpdateAmbientLight): degrees above the horizon / clockwise from north;
+    // MoonLight 0..1 (phase and height); PowerUp: street and window lights still on.
+    float SunAltitudeDeg = 45.0f, SunAzimuthDeg = 180.0f, MoonAltitudeDeg = -90.0f, MoonAzimuthDeg = 0.0f, MoonLight = 0.0f;
+    bool PowerUp = true;
     std::vector<RenderHuman> Humans;      // Active humans only
     std::vector<RenderZombie> Zombies;    // Active zombies only
     std::vector<RenderResource> Resources;
@@ -530,6 +535,8 @@ struct SimParams {
     bool UseCrowdDynamics = true;     // No overlapping bodies, zombies spread out, families/groups move together
     bool UseBuildingAccess = true;    // Locked houses, break-ins, barricades; walls protect only people who went in
     bool UseHearingAvoidance = true;  // People hear moans and gunshots and keep away from where they came from
+    bool UseChildCare = true;         // Adults never abandon a child of their family or group they are with, and feed
+                                      // them from what they carry (BEHAVIOR.md A.4)
     bool UseGroundItems = true;       // People pick up what lies on the ground (and go to get what they see); the fallen drop all they carry
     bool UseWeaponCrafting = true;    // People at home make spears, bows and arrows (needs UseWeaponTactics; B.11)
     bool UseKinAlignment = true;      // Families/groups near each other head the same way: flee together, walk home behind
@@ -567,13 +574,15 @@ struct SimParams {
 enum SelectableType { SEL_HUMAN, SEL_ZOMBIE, SEL_BUILDING, SEL_ROAD, SEL_RESOURCE };
 // One editable attribute of the selected entity (SimulationEngine::GetEditFields).
 struct EditField {
-    enum { REAL = 0, INT = 1, BOOL = 2 };
+    enum { REAL = 0, INT = 1, BOOL = 2, CHOICE = 3 };   // CHOICE: Value is an index into Options
     std::string Key, Label; double Value = 0, Min = 0, Max = 1, Step = 1; int Kind = REAL;
+    std::vector<std::string> Options;
 };
 
 struct SelectedEntity {
     SelectableType Type; int ID; double X, Y; std::string Name;
     std::map<std::string, std::string> Attributes;
+    std::vector<std::pair<int, std::string>> People;   // A building: the humans inside (ID, "name, age, what they're doing")
 };
 
 typedef std::function<void(int, const std::string&)> ProgressCallback;

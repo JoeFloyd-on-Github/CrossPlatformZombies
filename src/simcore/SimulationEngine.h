@@ -99,6 +99,10 @@ public:
     std::vector<SelectedEntity> GetSelectionInRect(double minX, double minY, double maxX, double maxY);
     // Editable attributes of a selected person / zombie / building, and writing one back (SimulationEngine_Edit.cpp).
     std::vector<EditField> GetEditFields(int selType, int id);
+    // Selection panel: where a person is heading, metres left along their route (-1: no route there), and both as text.
+    bool DescribeDestination(const Human& h, std::string& what, double& x, double& y) const;
+    double RemainingDistance(const Human& h, double x, double y) const;
+    static std::string DistanceText(double route, double straight);
     bool SetEditField(int selType, int id, const std::string& key, double value);
 
     // RESTORED: Legacy method for MainFrm (Stats Pane)
@@ -348,6 +352,7 @@ private:
     double SightDistanceMask(double ax, double ay, double bx, double by) const;
     double m_AmbientSightMeters = 1e9;    // Natural light limit on sight now (sun, moon, rain); set each step
     double m_SunAltitudeDeg = 0.0, m_MoonLight = 0.0; bool m_PowerUp = true;
+    double m_SunAzimuthDeg = 180.0, m_MoonAltitudeDeg = -90.0, m_MoonAzimuthDeg = 0.0;   // For drawing (RenderSnapshot)
     void UpdateAmbientLight();
     // How far away a person standing at (x, y) can be seen, given natural and artificial light there.
     double LightRange(double x, double y) const;

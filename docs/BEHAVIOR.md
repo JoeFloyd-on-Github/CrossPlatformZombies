@@ -95,6 +95,9 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
   120 m while protecting someone. Fighting sets `STATE_COMBAT`, and only people in that state shoot.
 - **Protect.** Alert people look after vulnerable kin or group members within `PROTECT_RADIUS_METERS`: they run
   at that person's pace and steer toward them. Members with low allegiance abandon them instead.
+  - **Children** (`UseChildCare`, off with `--no-child-care` or `--legacy`): an adult (18+) with a child of their
+    family or group never abandons them, whatever their allegiance, and looks after a child before anyone else
+    (a child counts as half as far away, `CHILD_PROTECT_PREFERENCE`).
 - **Evade** (line-of-sight mode, `SimulationEngine_Cover.cpp:52`). Options are costed as "metres of exposure":
   - **Freeze**, if already out of sight. This costs nothing.
   - **Move to cover**: a concealed spot 10–35 m away that isn't closer to the zombies.
@@ -270,6 +273,13 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
 ### A.8 Groups and society (`SimulationEngine_Social.cpp`, every 10 sim-minutes)
 - **Groups** form at places. Allegiance grows with time near members. Leaders are elected, and groups share
   supplies.
+- **Feeding children** (`UseChildCare`): at each sharing pass, an adult (18+) near a child of their family or
+  group gives them food and water from whatever they carry, not only their spare, when the child has under a
+  day left (`CHILD_FEED_BELOW_DAYS`): up to half of their own (keeping 0.1 day), enough to bring the child to
+  2 days. Family always; group members at least 90% of the time. zsim CSV: `child_care_shares`; the Statistics
+  panel shows "Children Fed".
+  Measured (3 km Fairfax, 10,000 people, 30 zombies, 3 days, two runs each): about 3,800 feedings a run; no clear
+  effect on the outbreak (infected 43 and 18 with it, 56 and 19 without; runs vary more than that).
 - **Betrayal** is rare and sometimes violent. Night shelters are assigned (A.3).
 - Families or groups sheltering in shops or offices barricade them after 60 person-minutes (`UpdateBarricades`).
 - **Moving as one** (`UseKinAlignment`):

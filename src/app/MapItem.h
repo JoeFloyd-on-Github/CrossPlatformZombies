@@ -174,6 +174,11 @@ private:
     bool m_InstancesDirty = false;
     std::vector<AgentInstance> m_Instances;
     quint32 m_InstanceCapacity = 0, m_InstanceCount = 0, m_OutdoorCount = 0;   // Outdoor figures first, then indoor ones
+    // Day and night (UpdateSkyLight, from the snapshot's sun and moon): light direction for shading, a higher one for
+    // shadows, and the colours in Globals (sunLight, ambLight, skyColor).
+    struct SkyLight { QVector3D dir{ -0.45f, 0.35f, 0.82f }, shadowDir{ -0.45f, 0.35f, 0.82f }; float sun[4]{ 1, 1, 1, 0 }, amb[4]{ 1, 1, 1, 1 }, sky[4]{ 0.72f, 0.80f, 0.88f, 1 }; };
+    SkyLight m_Light;
+    void UpdateSkyLight();
     QElapsedTimer m_AnimClock;   // Animation time for walk cycles and fights (Globals.world.w)
     std::vector<quint32> m_HumanSprite, m_ZombieSprite;   // Sprite instance of each snapshot human / zombie (~0u indoors)
 

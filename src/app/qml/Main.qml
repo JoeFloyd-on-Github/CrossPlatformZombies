@@ -258,8 +258,8 @@ ApplicationWindow {
         }
     }
 
-    Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: ""; property bool showAvatars: true
-        Component.onCompleted: win.sim.showAvatars = showAvatars }
+    Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: ""; property bool showAvatars: false
+        Component.onCompleted: win.sim.showAvatars = showAvatars || win.sim.avatarsRequested() }
 
     FileDialog {
         id: saveDialog

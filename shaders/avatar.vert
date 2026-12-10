@@ -31,7 +31,9 @@ layout(std140, binding = 0) uniform Globals {
     vec4 camPos;     // xyz: camera position (world metres)
     vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
     vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: animation time (s)
-    vec4 skyColor;
+    vec4 skyColor;    // rgb: sky (background and fog)
+    vec4 sunLight;    // rgb: direct light (sun, or moon at night; 1 = full sun), a: lit windows at night 0..1
+    vec4 ambLight;    // rgb: ambient light (1 = daylight)
 };
 // ----
 layout(binding = 3) uniform sampler2D palette;   // RGBA32F: row = figure, 3 texels per bone (matrix rows)

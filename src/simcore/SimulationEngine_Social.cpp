@@ -293,6 +293,19 @@ void SimulationEngine::ShareResources() {
                 if (d == n) continue;
                 Human& donor = Humans[d];
                 bool gave = false;
+                // Child care: adults feed a child who is running low from whatever they carry (not only spare).
+                if (m_Params.UseChildCare && needy.Age < CHILD_AGE && donor.Age >= 18) {
+                    const double will = (std::max)(willingness(donor), CHILD_CARE_WILLINGNESS);
+                    bool fed = false;
+                    auto give = [&](double& from, double& to, double maxCarry) {
+                        if (to >= CHILD_FEED_BELOW_DAYS || from <= CHILD_DONOR_KEEP_DAYS || unit(rng) >= will) return;
+                        const double amount = (std::min)({ (from - CHILD_DONOR_KEEP_DAYS) * CHILD_SHARE_FRACTION, CHILD_FEED_TARGET_DAYS - to, maxCarry - to });
+                        if (amount > 0) { from -= amount; to += amount; fed = true; }
+                    };
+                    give(donor.FoodDays, needy.FoodDays, MAX_CARRY_FOOD_DAYS);
+                    give(donor.WaterDays, needy.WaterDays, MAX_CARRY_WATER_DAYS);
+                    if (fed) { m_Stats.ChildCareShares++; gave = true; }
+                }
                 if (needy.FoodDays < SHARE_NEED_FOOD_DAYS && donor.FoodDays > SHARE_SPARE_FOOD_DAYS && unit(rng) < willingness(donor)) {
                     double amount = (std::min)(donor.FoodDays - SHARE_SPARE_FOOD_DAYS * 0.5, MAX_CARRY_FOOD_DAYS - needy.FoodDays);
                     if (amount > 0) { donor.FoodDays -= amount; needy.FoodDays += amount; gave = true; }

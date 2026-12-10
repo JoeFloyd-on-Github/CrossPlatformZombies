@@ -31,20 +31,23 @@ int main(int argc, char* argv[]) {
     QCommandLineOption shotDelayOpt("screenshot-delay", "Milliseconds to wait after loading before the screenshot (default 3000).", "ms", "3000");
     QCommandLineOption msaaOpt("msaa", "Multisample anti-aliasing samples (1 = off, default 4).", "n", "4");
     QCommandLineOption focusZombieOpt("focus-zombie", "Testing: before the screenshot, centre the view on the first zombie.");
+    QCommandLineOption selectBuildingOpt("select-building", "Testing: before the screenshot, select the building nearest the view centre.");
+    QCommandLineOption hourOpt("hour", "Testing: clock time to start a new world at (0-24; e.g. 21 to see night).", "h");
     QCommandLineOption selectOpt("select", "Testing: before the screenshot, select what is at the view centre.");
     QCommandLineOption openOpt("open", "Open a saved simulation (.zsim).", "file");
     QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
     QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
     QCommandLineOption noSlowMoOpt("no-slowmo", "Don't slow down for combat in view.");
     QCommandLineOption avatarsOpt("avatars", "People's 3D bodies: avatar pack (zsim import-avatars; default data/avatars/avatars.bin).", "file", "data/avatars/avatars.bin");
-    QCommandLineOption avatarCountOpt("avatar-count", "Most people drawn as 3D bodies at once, nearest first (default 48; 0 = sprites only).", "n", "48");
+    QCommandLineOption avatarCountOpt("avatar-count", "Most people drawn as 3D bodies at once, nearest first (default 48; 0 = sprites only). Given above 0, turns them on (the View menu has them off by default).", "n", "48");
     QCommandLineOption spawnOpt("spawn", "Testing: once loaded, place N people or zombies round a point (repeatable): human|zombie,X,Y[,N].", "spec");
     QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
-    cli.addOptions({ avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    cli.addOptions({ selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
     QQmlApplicationEngine engine;
+    controller.setAvatarsRequested(cli.isSet(avatarCountOpt) && cli.value(avatarCountOpt).toInt() > 0);   // Before Main.qml reads it
     engine.setInitialProperties({ { "sim", QVariant::fromValue(&controller) } });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
@@ -121,9 +124,10 @@ int main(int argc, char* argv[]) {
             const QString path = cli.value(shotOpt);
             const int delay = cli.value(shotDelayOpt).toInt();
             auto* map = qobject_cast<MapItem*>(window->findChild<QObject*>("map"));
-            if (map && (cli.isSet(focusZombieOpt) || cli.isSet(selectOpt))) {
-                const bool focus = cli.isSet(focusZombieOpt), select = cli.isSet(selectOpt);
-                QTimer::singleShot(std::max(0, delay - 1500), &app, [map, &controller, focus, select] {
+            if (map && (cli.isSet(focusZombieOpt) || cli.isSet(selectOpt) || cli.isSet(selectBuildingOpt))) {
+                const bool focus = cli.isSet(focusZombieOpt), select = cli.isSet(selectOpt), building = cli.isSet(selectBuildingOpt);
+                QTimer::singleShot(std::max(0, delay - 1500), &app, [map, &controller, focus, select, building] {
+                    if (building) { controller.selectBuildingAt(map->camera().targetX, map->camera().targetY, 150); return; }
                     auto snap = controller.engine() ? controller.engine()->GetSnapshot() : nullptr;
                     if (focus && snap && !snap->Zombies.empty()) map->flyTo(snap->Zombies[0].X, snap->Zombies[0].Y);
                     if (select) {
@@ -150,6 +154,6 @@ int main(int argc, char* argv[]) {
     if (cli.isSet(openOpt)) controller.loadSave(cli.value(openOpt));
     else if (cli.isSet(packOpt))
         controller.loadPack(cli.value(packOpt), cli.value(humansOpt) == "census" ? -1 : cli.value(humansOpt).toInt(),
-                            cli.value(zombiesOpt).toInt(), QString(), -1, -1, !cli.isSet(legacyOpt));
+                            cli.value(zombiesOpt).toInt(), QString(), cli.isSet(hourOpt) ? cli.value(hourOpt).toDouble() : -1, -1, !cli.isSet(legacyOpt));
     return app.exec();
 }

@@ -13,18 +13,21 @@ layout(std140, binding = 0) uniform Globals {
     vec4 camPos;     // xyz: camera position (world metres)
     vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
     vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: animation time (s)
-    vec4 skyColor;
+    vec4 skyColor;    // rgb: sky (background and fog)
+    vec4 sunLight;    // rgb: direct light (sun, or moon at night; 1 = full sun), a: lit windows at night 0..1
+    vec4 ambLight;    // rgb: ambient light (1 = daylight)
 };
 
 vec3 Shade(vec3 albedo, vec3 n, vec3 worldPos) {
     float diffuse = max(dot(normalize(n), sunDir.xyz), 0.0);
-    vec3 c = albedo * (world.z + (1.0 - world.z) * diffuse);
+    vec3 c = albedo * (world.z * ambLight.rgb + (1.0 - world.z) * diffuse * sunLight.rgb);
     float fog = 1.0 - exp(-length(worldPos - camPos.xyz) / world.y);
     return mix(c, skyColor.rgb, clamp(fog, 0.0, 0.85));
 }
 // ----
 void main() {
     vec3 c = v_color;
+    vec3 emit = vec3(0.0);   // Lit windows at night (sunLight.a), not dimmed by the dark
     if (v_windows > 0) {
         // Homes: a window in the middle of each bay, one row per floor: glass reflecting the sky, a pale frame
         // with a centre bar, and a sill.
@@ -41,9 +44,15 @@ void main() {
             vec3 glassC = mix(vec3(0.16, 0.22, 0.3), skyColor.rgb * 0.8, 0.35 * smoothstep(wy0, wy1, fy));
             c = mix(c, vec3(0.93, 0.92, 0.88), inside);
             c = mix(c, glassC, glass);
+            if (sunLight.a > 0.0) {   // About half the windows lit, each its own warm shade
+                vec2 key = idx + floor(v_world.xy * 0.05) * 17.0;
+                float h = fract(sin(dot(key, vec2(12.9898, 78.233))) * 43758.5453);
+                if (h < 0.5) emit = glass * sunLight.a * mix(vec3(1.0, 0.72, 0.38), vec3(1.0, 0.88, 0.62), h * 2.0) * 0.9;
+            }
             float sill = (1.0 - smoothstep(wx + 0.03 - px.x, wx + 0.03, fx)) * smoothstep(wy0 - 0.05, wy0 - 0.05 + px.y, fy) * (1.0 - smoothstep(wy0 - px.y, wy0, fy));
             c = mix(c, vec3(0.8, 0.79, 0.76), sill);
         }
     }
-    fragColor = vec4(Shade(c, v_normal, v_world), 1.0);
+    float fog = 1.0 - exp(-length(v_world - camPos.xyz) / world.y);
+    fragColor = vec4(Shade(c, v_normal, v_world) + emit * (1.0 - clamp(fog, 0.0, 0.85)), 1.0);
 }

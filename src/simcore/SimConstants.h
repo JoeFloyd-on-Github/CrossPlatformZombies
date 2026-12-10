@@ -258,6 +258,13 @@ const double GROUP_LEAVE_ALLEGIANCE = 0.03;
 const double SHARE_NEED_FOOD_DAYS = 1.0, SHARE_NEED_WATER_DAYS = 1.0;
 const double SHARE_SPARE_FOOD_DAYS = 2.5, SHARE_SPARE_WATER_DAYS = 2.5;
 const int SHARE_NEED_AMMO = 6, SHARE_SPARE_AMMO = 20;
+// Child care (UseChildCare): an adult (18+) with a child of their family or group gives food and water from whatever
+// they carry when the child runs low: up to CHILD_SHARE_FRACTION of their own (keeping CHILD_DONOR_KEEP_DAYS),
+// enough to bring the child to CHILD_FEED_TARGET_DAYS. Group members do it at least this often.
+const double CHILD_FEED_BELOW_DAYS = 1.0, CHILD_FEED_TARGET_DAYS = 2.0;
+const double CHILD_SHARE_FRACTION = 0.5, CHILD_DONOR_KEEP_DAYS = 0.1;
+const double CHILD_CARE_WILLINGNESS = 0.9;
+const double CHILD_PROTECT_PREFERENCE = 0.5;   // A child counts as this much nearer when choosing whom to protect
 
 // --- BETRAYAL ---
 const double BETRAYAL_RATE_PER_DAY = 0.15;        // Base rate for a disloyal, low-allegiance member (scaled down by loyalty/allegiance)

@@ -22,7 +22,9 @@ layout(std140, binding = 0) uniform Globals {
     vec4 camPos;     // xyz: camera position (world metres)
     vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
     vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: animation time (s)
-    vec4 skyColor;
+    vec4 skyColor;    // rgb: sky (background and fog)
+    vec4 sunLight;    // rgb: direct light (sun, or moon at night; 1 = full sun), a: lit windows at night 0..1
+    vec4 ambLight;    // rgb: ambient light (1 = daylight)
 };
 // ----
 layout(binding = 4) uniform sampler2DArray colorTex;    // rgb; a: skin mask (skin layers) or coverage (hair)
@@ -146,8 +148,8 @@ void main() {
     float wrap = skin * (zombie ? 0.1 : 0.3);
     float ndl = max((dot(n, L) + wrap) / (1.0 + wrap), 0.0);
     float nv = max(dot(n, V), 0.0);
-    vec3 sun = vec3(1.0, 0.96, 0.88);
-    vec3 hemi = mix(vec3(0.34, 0.32, 0.28), skyColor.rgb * 1.08, n.z * 0.5 + 0.5);
+    vec3 sun = vec3(1.0, 0.96, 0.88) * sunLight.rgb;   // Sun by day, moon by night
+    vec3 hemi = mix(vec3(0.34, 0.32, 0.28), vec3(0.72, 0.80, 0.88) * 1.08, n.z * 0.5 + 0.5) * ambLight.rgb;
     float rough = mix(mix(0.8, 0.55, skin), 0.2, wet);
     if (hairLayer) rough = 0.45;
     float shininess = exp2(10.0 * (1.0 - rough) + 1.0);

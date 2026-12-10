@@ -92,8 +92,23 @@ Pane {
                                     Label { text: modelData.value; Layout.fillWidth: true; wrapMode: Text.Wrap }
                                 }
                             }
+                            // ---- A building: who is inside (click a name to select them)
+                            Label { visible: modelData.kind === "Building"; font.bold: true; topPadding: 10; color: palette.highlight
+                                    text: "Inside (" + (modelData.people ? modelData.people.length : 0) + ")" }
+                            Label { visible: modelData.kind === "Building" && (!modelData.people || modelData.people.length === 0); text: "Nobody"; opacity: 0.6 }
+                            Repeater {
+                                model: modelData.kind === "Building" ? modelData.people : []
+                                ItemDelegate {
+                                    Layout.fillWidth: true
+                                    padding: 2; leftPadding: 4
+                                    contentItem: Label { text: modelData.text; wrapMode: Text.Wrap; color: palette.link }
+                                    onClicked: panel.sim.selectHuman(modelData.id)
+                                    ToolTip.visible: hovered; ToolTip.text: "Select " + modelData.text.split(",")[0]
+                                }
+                            }
                             // ---- Editing: quick actions, then every editable field
                             Label { visible: panel.sim.editFields.length > 0; text: "Edit (values as of selection or last change)"; font.bold: true; topPadding: 10; color: palette.highlight }
+                            Label { visible: panel.sim.editFields.length > 0 && modelData.kind === "Human"; text: "Name, age and ID are fixed."; opacity: 0.6 }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 4
@@ -117,21 +132,26 @@ Pane {
                                     Layout.fillWidth: true
                                     required property var modelData
                                     readonly property bool isBool: modelData.kind === 2
+                                    readonly property bool isChoice: modelData.kind === 3
                                     readonly property int decimals: modelData.kind === 1 ? 0 : (modelData.max <= 1 ? 2 : 1)
                                     function commit(v) { panel.sim.setField(modelData.key, Math.max(modelData.min, Math.min(modelData.max, v))) }
                                     Label { text: editRow.modelData.label; Layout.preferredWidth: 130; opacity: 0.8 }
                                     Switch { visible: editRow.isBool; checked: editRow.modelData.value >= 0.5
                                              onToggled: editRow.commit(checked ? 1 : 0) }
-                                    Button { visible: !editRow.isBool; text: "\u2212"; flat: true; implicitWidth: 28
+                                    ComboBox { visible: editRow.isChoice; Layout.preferredWidth: 180
+                                               model: editRow.isChoice ? editRow.modelData.options : []
+                                               currentIndex: editRow.modelData.value
+                                               onActivated: (index) => editRow.commit(index) }
+                                    Button { visible: !editRow.isBool && !editRow.isChoice; text: "\u2212"; flat: true; implicitWidth: 28
                                              onClicked: editRow.commit(editRow.modelData.value - editRow.modelData.step) }
                                     TextField {
-                                        visible: !editRow.isBool
+                                        visible: !editRow.isBool && !editRow.isChoice
                                         Layout.preferredWidth: 80
                                         text: Number(editRow.modelData.value).toFixed(editRow.decimals)
                                         validator: DoubleValidator { bottom: editRow.modelData.min; top: editRow.modelData.max }
                                         onEditingFinished: editRow.commit(parseFloat(text))
                                     }
-                                    Button { visible: !editRow.isBool; text: "+"; flat: true; implicitWidth: 28
+                                    Button { visible: !editRow.isBool && !editRow.isChoice; text: "+"; flat: true; implicitWidth: 28
                                              onClicked: editRow.commit(editRow.modelData.value + editRow.modelData.step) }
                                     Item { Layout.fillWidth: true }
                                 }

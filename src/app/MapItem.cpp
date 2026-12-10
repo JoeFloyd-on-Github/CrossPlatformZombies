@@ -1,6 +1,7 @@
 #include "MapItem.h"
 
 #include <QFile>
+#include <QtMath>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQuickWindow>
@@ -24,8 +25,6 @@ QShader LoadShader(const QString& name) {
     return QShader::fromSerialized(f.readAll());
 }
 
-const QVector3D kSunDir(-0.45f, 0.35f, 0.82f);   // Towards the sun (normalised where used)
-
 // Must match the uniform block in the shaders.
 struct Globals {
     float viewProj[16];
@@ -34,9 +33,9 @@ struct Globals {
     float params[4];
     float world[4];
     float skyColor[4];
+    float sunLight[4];   // rgb: direct light, a: lit windows
+    float ambLight[4];
 };
-
-const float kSky[4] = { 0.72f, 0.80f, 0.88f, 1.0f };
 
 // View frustum (Gribb/Hartmann); planes point inwards. The near plane is left out: clip-space depth
 // conventions differ between backends, and the far plane is generous anyway.
@@ -695,6 +694,44 @@ bool MapRenderer::UploadAvatars(QRhiResourceUpdateBatch* rub) {
     return true;
 }
 
+// Day and night from the snapshot's sun and moon: full daylight with the sun up, a warm low light round sunrise
+// and sunset, then dim blue moonlight (brighter near a full moon) with lit windows while the power lasts.
+void MapRenderer::UpdateSkyLight() {
+    const RenderSnapshot* cur = m_Timeline.Current();
+    SkyLight L;
+    if (!cur) { m_Light = L; return; }
+    auto dirOf = [](float altDeg, float azDeg) {   // Towards it: x east, y north, z up
+        const float alt = qDegreesToRadians(altDeg), az = qDegreesToRadians(azDeg);
+        return QVector3D(std::sin(az) * std::cos(alt), std::cos(az) * std::cos(alt), std::sin(alt));
+    };
+    auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3 - 2 * t); };
+    const float alt = cur->SunAltitudeDeg, moon = std::clamp(cur->MoonLight, 0.0f, 1.0f);
+    const float day = smooth(-6.0f, 6.0f, alt);                                  // 0 night .. 1 day
+    const float dusk = std::exp(-(alt - 2.0f) * (alt - 2.0f) / 50.0f);        // Sun near the horizon
+    const bool moonUp = cur->MoonAltitudeDeg > 0.0f;
+    // Light from the sun (kept a few degrees up so faces aren't lit from below), else the moon, else overhead.
+    const QVector3D sunDir = dirOf(std::max(alt, 6.0f), cur->SunAzimuthDeg);
+    const QVector3D moonDir = moonUp ? dirOf(std::max(cur->MoonAltitudeDeg, 15.0f), cur->MoonAzimuthDeg) : QVector3D(0.2f, 0.3f, 0.93f);
+    L.dir = (day > 0.5f ? sunDir : moonDir).normalized();
+    // Shadows: never longer than at 25 degrees of height.
+    L.shadowDir = dirOf(std::max(day > 0.5f ? alt : (moonUp ? cur->MoonAltitudeDeg : 70.0f), 25.0f), day > 0.5f ? cur->SunAzimuthDeg : cur->MoonAzimuthDeg).normalized();
+    auto mix3 = [](const float* a, const float* b, float t, float* out) { for (int i = 0; i < 3; ++i) out[i] = a[i] + (b[i] - a[i]) * t; };
+    const float white[3] = { 1, 1, 1 }, warm[3] = { 1.0f, 0.62f, 0.38f };
+    const float moonLight[3] = { 0.26f * moon, 0.31f * moon, 0.44f * moon };
+    float sunC[3]; mix3(white, warm, dusk, sunC);
+    mix3(moonLight, sunC, day, L.sun);
+    const float nightAmb[3] = { 0.24f + 0.08f * moon, 0.28f + 0.09f * moon, 0.42f + 0.1f * moon };
+    const float duskAmb[3] = { 1.0f, 0.82f, 0.74f };
+    float dayAmb[3]; mix3(white, duskAmb, dusk * 0.6f, dayAmb);
+    mix3(nightAmb, dayAmb, day, L.amb);
+    const float nightSky[3] = { 0.03f + 0.05f * moon, 0.05f + 0.06f * moon, 0.11f + 0.09f * moon };
+    const float daySky[3] = { 0.72f, 0.80f, 0.88f }, duskSky[3] = { 0.86f, 0.56f, 0.42f };
+    float skyDay[3]; mix3(daySky, duskSky, dusk * 0.75f, skyDay);
+    mix3(nightSky, skyDay, day, L.sky);
+    L.sun[3] = cur->PowerUp ? smooth(4.0f, -4.0f, alt) : 0.0f;   // Lit windows from sunset while there is power
+    m_Light = L;
+}
+
 void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     auto* item = static_cast<MapItem*>(rhiItem);
     m_Camera = item->camera();
@@ -704,9 +741,9 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     m_AvatarLimit = m_Controller ? m_Controller->avatarLimit() : 0;
     m_AvatarsOn = m_Controller && m_Controller->showAvatars();
     if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
-        if (m_Timeline.Update(eng->GetSnapshot())) m_InstancesDirty = true;
+        if (m_Timeline.Update(eng->GetSnapshot())) { m_InstancesDirty = true; UpdateSkyLight(); }
     } else if (m_Timeline.Current()) {
-        m_Timeline.Reset();
+        m_Timeline.Reset(); UpdateSkyLight();
         m_InstancesDirty = true;
     }
 
@@ -866,7 +903,7 @@ void MapRenderer::BuildPiles() {
     m_PileShadows.clear();
     const RenderSnapshot* cur = m_Timeline.Current();
     if (!cur || !m_World) return;
-    const QVector3D sun = kSunDir.normalized();
+    const QVector3D sun = m_Light.shadowDir;
     const float sunH = std::sqrt(sun.x() * sun.x() + sun.y() * sun.y()) / sun.z();   // Shadow length per metre of height
     std::vector<render::ItemFootprint> fp;
     for (const RenderResource& r : cur->Resources) {
@@ -1073,7 +1110,7 @@ void MapRenderer::BuildAvatars(const ViewSetup& v) {
         return len + std::hypot(x - ax, y - ay);
     };
     const float step = float(std::max(cur->StepSeconds, 1e-3));
-    const QVector3D sun = kSunDir.normalized();
+    const QVector3D sun = m_Light.shadowDir;
     const float sunLen = std::sqrt(sun.x() * sun.x() + sun.y() * sun.y()), sunH = sunLen / sun.z();
     const float awayX = -sun.x() / std::max(sunLen, 1e-3f), awayY = -sun.y() / std::max(sunLen, 1e-3f);
     const float shadowYaw = std::atan2(awayY, awayX);
@@ -1186,7 +1223,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
 
     Globals g{};
     std::memcpy(g.viewProj, v.viewProj.constData(), sizeof g.viewProj);
-    const QVector3D sun = kSunDir.normalized();
+    const QVector3D sun = m_Light.dir;
     g.sunDir[0] = sun.x(); g.sunDir[1] = sun.y(); g.sunDir[2] = sun.z();
     g.camPos[0] = v.eye.x(); g.camPos[1] = v.eye.y(); g.camPos[2] = v.eye.z();
     g.params[0] = float(m_Timeline.Alpha()); g.params[1] = float(size.width()); g.params[2] = float(size.height());
@@ -1194,7 +1231,9 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
     g.world[0] = radius; g.world[1] = std::max(4000.0f, m_Camera.distance * 3.0f); g.world[2] = 0.42f;
     if (!m_AnimClock.isValid()) m_AnimClock.start();
     g.world[3] = float(std::fmod(m_AnimClock.elapsed() / 1000.0, 3600.0));   // Walk cycles and fights
-    std::memcpy(g.skyColor, kSky, sizeof kSky);
+    std::memcpy(g.skyColor, m_Light.sky, sizeof g.skyColor);
+    std::memcpy(g.sunLight, m_Light.sun, sizeof g.sunLight);
+    std::memcpy(g.ambLight, m_Light.amb, sizeof g.ambLight);
     rub->updateDynamicBuffer(m_Ubuf.get(), 0, sizeof g, &g);
 
     BuildItemInstances(v);
@@ -1207,7 +1246,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
         rub->updateDynamicBuffer(m_ItemInstBuf.get(), 0, quint32(m_ItemInstances.size() * sizeof(ItemInstance)), m_ItemInstances.data());
     }
 
-    cb->beginPass(renderTarget(), QColor::fromRgbF(kSky[0], kSky[1], kSky[2]), { 1.0f, 0 }, rub);
+    cb->beginPass(renderTarget(), QColor::fromRgbF(m_Light.sky[0], m_Light.sky[1], m_Light.sky[2]), { 1.0f, 0 }, rub);
     cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
 
     // Draw the chunks in view and close enough for their features (featureSize metres) to cover ~1.5 px.

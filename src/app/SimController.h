@@ -76,6 +76,8 @@ public:
     // Map interactions (world metres).
     Q_INVOKABLE void selectAt(double x, double y, double radius);
     Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE void selectHuman(int id);
+    void selectBuildingAt(double x, double y, double radius);   // Testing (--select-building): prefers one with people in   // By ID (a building's list of who is inside)
     // Writes one attribute of the selected person / zombie / building (keys from editFields).
     Q_INVOKABLE void setField(const QString& key, double value);
     Q_INVOKABLE void placeHuman(double x, double y);
@@ -118,6 +120,9 @@ public:
     bool showAvatars() const { return m_ShowAvatars; }          // View menu switch: draw the 3D bodies or only sprites
     void setShowAvatars(bool on) { if (m_ShowAvatars.exchange(on) != on) emit settingsChanged(); }
     bool avatarsAvailable() const { return m_AvatarLimit > 0; }
+    // --avatar-count given on the command line: show them whatever the remembered menu setting says.
+    Q_INVOKABLE bool avatarsRequested() const { return m_AvatarsRequested; }
+    void setAvatarsRequested(bool on) { m_AvatarsRequested = on; }
 
 signals:
     void loadedChanged();
@@ -143,7 +148,8 @@ private:
     std::thread m_LoadThread, m_SimThread, m_AvatarThread;
     std::shared_ptr<const render::AvatarLibrary> m_Avatars;
     std::atomic<int> m_AvatarLimit{ 0 };
-    std::atomic<bool> m_ShowAvatars{ true };
+    bool m_AvatarsRequested = false;
+    std::atomic<bool> m_ShowAvatars{ false };   // Off by default (View menu; --avatar-count turns it on)
     std::atomic<bool> m_StopSim{ false };
     bool m_Loaded = false, m_CombatInFocus = false;
     QString m_Status = "No world loaded", m_Progress, m_WorldInfo, m_PackDir;
@@ -152,5 +158,8 @@ private:
     int m_SelHuman = -1, m_SelZombie = -1, m_SelType = -1, m_SelId = -1;
     QVariantList m_EditFields;
     void RefreshEditFields();
+    void Select(const SelectedEntity* e, double radius);   // Make e (or nothing) the selection
+    static QVariantList AttributesOf(const SelectedEntity& e);
+    static QVariantList PeopleOf(const SelectedEntity& e);
     double m_SelRadius = 5;
 };

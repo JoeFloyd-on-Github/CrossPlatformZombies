@@ -19,7 +19,9 @@ layout(std140, binding = 0) uniform Globals {
     vec4 camPos;     // xyz: camera position (world metres)
     vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
     vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: animation time (s)
-    vec4 skyColor;
+    vec4 skyColor;    // rgb: sky (background and fog)
+    vec4 sunLight;    // rgb: direct light (sun, or moon at night; 1 = full sun), a: lit windows at night 0..1
+    vec4 ambLight;    // rgb: ambient light (1 = daylight)
 };
 // ----
 
@@ -41,7 +43,7 @@ vec3 Environment(vec3 r) {
     vec3 zenith = skyColor.rgb * vec3(0.72, 0.84, 1.08);
     vec3 ground = vec3(0.36, 0.34, 0.30);
     vec3 c = r.z > 0.0 ? mix(horizon, zenith, smoothstep(0.0, 0.7, r.z)) : mix(ground * 1.15, ground * 0.8, smoothstep(0.0, -0.5, r.z));
-    return c + vec3(1.0, 0.94, 0.82) * pow(max(dot(r, sunDir.xyz), 0.0), 600.0) * 8.0;
+    return c + vec3(1.0, 0.94, 0.82) * sunLight.rgb * pow(max(dot(r, sunDir.xyz), 0.0), 600.0) * 8.0;
 }
 
 // Printed card or paper: a tinted background, a white panel with lines of "text", and a darker title bar.
@@ -154,8 +156,8 @@ void main() {
     float ndl = max(dot(n, L), 0.0);
     float nv = max(dot(n, V), 0.0);
     float ao = mix(0.6, 1.0, smoothstep(0.0, 0.09, v_height));     // Where it meets the ground
-    vec3 sun = vec3(1.0, 0.96, 0.88);
-    vec3 hemi = mix(vec3(0.34, 0.32, 0.28), skyColor.rgb * 1.08, n.z * 0.5 + 0.5);
+    vec3 sun = vec3(1.0, 0.96, 0.88) * sunLight.rgb;   // Sun by day, moon by night
+    vec3 hemi = mix(vec3(0.34, 0.32, 0.28), vec3(0.72, 0.80, 0.88) * 1.08, n.z * 0.5 + 0.5) * ambLight.rgb;
     vec3 F0 = mix(vec3(f0), albedo, metal);
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - nv, 5.0);
     float shininess = exp2(10.0 * (1.0 - rough) + 1.0);

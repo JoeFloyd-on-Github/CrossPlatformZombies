@@ -320,13 +320,16 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 const bool needsMe = (o.Flags & HB_VULNERABLE) || (h.Sex == GENDER_MALE && (o.Flags & HB_FEMALE)) ||
                     (h.Sex == GENDER_FEMALE && (o.Flags & HB_CHILD));
                 if (!needsMe) return;
+                // Child care: an adult with a child of their family or group never leaves them, and looks after them first.
+                const bool child = m_Params.UseChildCare && (o.Flags & HB_CHILD) && h.Age >= 18;
                 if (o.FamilyID != h.FamilyID || h.FamilyID < 0) {
                     double myAllegiance = 0.0;
                     for (int g = 0; g < h.NumGroups; ++g) if (h.Groups[g].GroupID == o.TopGroup && o.TopGroup >= 0) myAllegiance = h.Groups[g].Allegiance;
                     if (myAllegiance <= 0.0) return;                                  // Stranger
-                    if (myAllegiance < PROTECT_MIN_ALLEGIANCE) { abandoned = true; return; }
+                    if (myAllegiance < PROTECT_MIN_ALLEGIANCE && !child) { abandoned = true; return; }
                 }
-                if (d < protecteeDist || (d == protecteeDist && j < protectee)) { protecteeDist = d; protectee = j; protecteeSpeed = o.SpeedFactor; }
+                const double rank = child ? d * CHILD_PROTECT_PREFERENCE : d;
+                if (rank < protecteeDist || (rank == protecteeDist && j < protectee)) { protecteeDist = rank; protectee = j; protecteeSpeed = o.SpeedFactor; }
             });
             if (abandoned && protectee < 0) ++m_AbandonsThisStep;
         }

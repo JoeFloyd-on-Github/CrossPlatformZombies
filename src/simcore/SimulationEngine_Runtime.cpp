@@ -285,6 +285,9 @@ void SimulationEngine::PublishSnapshot() {
         m_Stats.HumansResting = resting;
         m_Stats.AvgZombieDecay = snap->Zombies.empty() ? 0.0 : decaySum / snap->Zombies.size();
         snap->Weather = m_Weather.Current();
+        snap->SunAltitudeDeg = (float)m_SunAltitudeDeg; snap->SunAzimuthDeg = (float)m_SunAzimuthDeg;
+        snap->MoonAltitudeDeg = (float)m_MoonAltitudeDeg; snap->MoonAzimuthDeg = (float)m_MoonAzimuthDeg;
+        snap->MoonLight = (float)m_MoonLight; snap->PowerUp = m_PowerUp;
         m_Stats.TotalZombies = (long)snap->Zombies.size();
         m_Stats.TotalBuildings = (long)m_Buildings.size();
         m_Stats.BuildingsDestroyed = destroyed;

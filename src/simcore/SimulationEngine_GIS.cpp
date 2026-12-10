@@ -4,7 +4,9 @@
 #include <sstream>
 #include <algorithm>
 #include <set>   
-#include <mutex>  
+#include <mutex>
+#include <cstdio>
+#include <unordered_map>
 
 double SimulationEngine::GetDistance(double x1, double y1, double x2, double y2) {
     return FastHypot(x2 - x1, y2 - y1);
@@ -268,6 +270,74 @@ bool SimulationEngine::RectOverlap(double r1MinX, double r1MinY, double r1MaxX, 
     return !(r1MaxX < r2MinX || r1MinX > r2MaxX || r1MaxY < r2MinY || r1MinY > r2MaxY);
 }
 
+// What a person is heading for (for the selection panel) and where it is; false if they aren't going anywhere.
+bool SimulationEngine::DescribeDestination(const Human& h, std::string& what, double& x, double& y) const {
+    auto person = [&](int id) { return id >= 0 && id < (int)Humans.size() ? DisplayName(Humans[id]) : std::string("someone"); };
+    if (h.Evasion == EVADE_RUN_TO_SHELTER || h.Evasion == EVADE_TO_BUILDING) {
+        if (h.ShelterTarget >= 0 && h.ShelterTarget < (int)m_Buildings.size()) {
+            const SimBuilding& b = m_Buildings[h.ShelterTarget];
+            what = "Running for shelter (building " + std::to_string(b.ID) + ")"; x = b.DoorX; y = b.DoorY; return true;
+        }
+    }
+    switch (h.Goal) {
+    case GOAL_GO_HOME:
+    case GOAL_GO_SHELTER: {
+        BasePoint(h, x, y);
+        const bool home = h.ShelterBuildingID < 0 || h.ShelterBuildingID == h.HomeBuildingID;
+        if (!home) what = "Group shelter (building " + std::to_string(h.ShelterBuildingID) + ")";
+        else if (h.HomeID >= 0 && h.HomeID < (int)m_Homes.size()) what = "Home, " + m_Homes[h.HomeID].Address;
+        else what = "Home";
+        return true;
+    }
+    case GOAL_SCAVENGE: {
+        x = h.GoalX; y = h.GoalY;
+        const int b = IntactBuildingAt(x, y);
+        what = b >= 0 ? "Scavenging at building " + std::to_string(m_Buildings[b].ID) : "Scavenging";
+        return true;
+    }
+    case GOAL_FIND_FAMILY:
+        if (h.GoalHumanID >= 0 && h.GoalHumanID < (int)Humans.size()) {
+            const Human& o = Humans[h.GoalHumanID];
+            const bool known = CommsUp() || h.KnownForID != h.GoalHumanID;
+            x = known ? o.X : h.KnownX; y = known ? o.Y : h.KnownY;
+            what = "Looking for " + person(h.GoalHumanID) + (known ? "" : " (last seen there)");
+            return true;
+        }
+        what = "Looking for family"; return false;
+    case GOAL_FOLLOW:
+        if (h.GoalHumanID >= 0 && h.GoalHumanID < (int)Humans.size()) {
+            x = Humans[h.GoalHumanID].X; y = Humans[h.GoalHumanID].Y;
+            what = "Following " + person(h.GoalHumanID); return true;
+        }
+        what = "Following"; return false;
+    case GOAL_AT_HOME: what = (h.ShelterBuildingID >= 0 && h.ShelterBuildingID != h.HomeBuildingID) ? "Staying at the group shelter" : "Staying at home"; return false;
+    case GOAL_WAIT: what = "Waiting to be collected"; return false;
+    default: what = "None (wandering)"; return false;
+    }
+}
+
+// Metres still to walk to (x, y): along the planned route when it leads there, else straight.
+double SimulationEngine::RemainingDistance(const Human& h, double x, double y) const {
+    const double straight = FastHypot(x - h.X, y - h.Y);
+    if (h.Route.empty() || h.RouteIndex >= (int)h.Route.size() || FastHypot(h.RouteGoalX - x, h.RouteGoalY - y) > 30.0) return -1.0;
+    double d = FastHypot(h.Route[h.RouteIndex].x - h.X, h.Route[h.RouteIndex].y - h.Y);
+    for (size_t k = h.RouteIndex + 1; k < h.Route.size(); ++k) d += FastHypot(h.Route[k].x - h.Route[k - 1].x, h.Route[k].y - h.Route[k - 1].y);
+    d += FastHypot(x - h.Route.back().x, y - h.Route.back().y);
+    return (std::max)(d, straight);
+}
+
+// "1.24 km by road (850 m straight)", or just the straight distance when there is no route (route < 0).
+std::string SimulationEngine::DistanceText(double route, double straight) {
+    auto m = [](double d) {
+        char buf[32];
+        if (d >= 1000.0) std::snprintf(buf, sizeof buf, "%.2f km", d / 1000.0);
+        else std::snprintf(buf, sizeof buf, "%.0f m", d);
+        return std::string(buf);
+    };
+    if (route < 0.0 || route < straight + 5.0) return m(straight) + (route < 0.0 ? " (straight line)" : "");
+    return m(route) + " by route (" + m(straight) + " straight)";
+}
+
 std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, double minY, double maxX, double maxY) {
     PriorityLock lock(*this);
     std::vector<SelectedEntity> result;
@@ -286,6 +356,8 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         case STATE_COMBAT: return "Fighting";
         case STATE_DEAD: return "Dead";
         case STATE_ROAMING: return "Roaming";
+        case STATE_RESTING: return "Resting";
+        case STATE_HIDING: return "Hiding";
         default: return "Unknown";
         }
         };
@@ -332,6 +404,14 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             sel.Attributes["Age / Sex"] = std::to_string(h.Age) + (h.Sex == GENDER_FEMALE ? " F" : " M");
             sel.Attributes["ID"] = std::to_string(h.ID);
             if (h.TargetBuildingID != -1) sel.Attributes["Target Bld"] = std::to_string(h.TargetBuildingID);
+            {
+                std::string what, distKey = "Distance to Go";
+                double gx = 0, gy = 0;
+                bool going = DescribeDestination(h, what, gx, gy);
+                if (going && h.Goal == GOAL_GO_HOME && (h.ShelterBuildingID < 0 || h.ShelterBuildingID == h.HomeBuildingID)) distKey = "Distance Home";
+                sel.Attributes["Destination"] = what;
+                if (going) sel.Attributes[distKey] = DistanceText(RemainingDistance(h, gx, gy), FastHypot(gx - h.X, gy - h.Y));
+            }
             if (h.GroupID != -1) sel.Attributes["Group ID"] = std::to_string(h.GroupID);
 
             result.push_back(sel);
@@ -369,7 +449,9 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         }
     }
 
-    // 4. Buildings
+    // 4. Buildings (the people inside are listed below, in one pass over the humans)
+    const size_t firstBuilding = result.size();
+    std::vector<int> residents;
     for (const auto& b : m_Buildings) {
         if (b.geometry.empty()) continue;
         double bxMin = 1e9, byMin = 1e9, bxMax = -1e9, byMax = -1e9;
@@ -384,11 +466,6 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
             sel.Type = SEL_BUILDING; sel.ID = b.ID;
             sel.X = (bxMin + bxMax) / 2.0; sel.Y = (byMin + byMax) / 2.0;
             sel.Name = "Building " + std::to_string(b.ID);
-            {
-                std::string occ = std::to_string(b.CurrentOccupants) + " inside";
-                if (b.CurrentOccupants > 0) occ += " (" + std::to_string(b.ResidentOccupants) + " live or shelter here)";
-                sel.Attributes["Occupants"] = occ;
-            }
             if (b.Besiegers > 0) sel.Attributes["Besieged by"] = std::to_string(b.Besiegers) + " zombies";
             {
                 bool gen = false;
@@ -408,6 +485,31 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
 
             result.push_back(sel);
         }
+    }
+
+    if (result.size() > firstBuilding) {
+        std::unordered_map<int, size_t> at;
+        residents.assign(result.size(), 0);
+        for (size_t k = firstBuilding; k < result.size(); ++k) at[result[k].ID] = k;
+        for (const Human& h : Humans) {
+            if (!h.IsActive) continue;
+            const int b = m_Params.UseBuildingAccess ? (IsInside(h) ? h.InsideBuilding : -1) : IntactBuildingAt(h.X, h.Y);   // As CountOccupants
+            auto it = b >= 0 ? at.find(b) : at.end();
+            if (it == at.end()) continue;
+            std::string line = DisplayName(h) + ", " + std::to_string(h.Age) + (h.Sex == GENDER_FEMALE ? " F" : " M") + " - " + HumanStateToString(h.State);
+            const bool resident = b == h.HomeBuildingID || b == h.ShelterBuildingID;
+            if (b == h.HomeBuildingID) line += " (lives here)";
+            else if (b == h.ShelterBuildingID) line += " (shelters here)";
+            if (h.IsInfected) line += ", infected";
+            result[it->second].People.emplace_back(h.ID, line);
+            if (resident) residents[it->second]++;
+        }
+    }
+    for (size_t k = firstBuilding; k < result.size(); ++k) {   // Counted from the list, so they always agree
+        const size_t n = result[k].People.size();
+        std::string occ = std::to_string(n) + " inside";
+        if (n > 0) occ += " (" + std::to_string(residents[k]) + " live or shelter here)";
+        result[k].Attributes["Occupants"] = occ;
     }
 
     // 5. Roads

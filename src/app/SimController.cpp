@@ -137,7 +137,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -217,6 +217,18 @@ void SimController::placeResource(double x, double y, int type, int kind, double
     m_Engine->PublishSnapshot();   // Shows at once, even while paused
 }
 
+QVariantList SimController::AttributesOf(const SelectedEntity& e) {
+    QVariantList attrs;
+    for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+    return attrs;
+}
+
+QVariantList SimController::PeopleOf(const SelectedEntity& e) {
+    QVariantList people;
+    for (const auto& [id, text] : e.People) people << QVariantMap{ { "id", id }, { "text", QString::fromStdString(text) } };
+    return people;
+}
+
 void SimController::selectAt(double x, double y, double radius) {
     if (!m_Loaded) return;
     auto found = m_Engine->GetSelectionInRect(x - radius, y - radius, x + radius, y + radius);
@@ -228,16 +240,46 @@ void SimController::selectAt(double x, double y, double radius) {
         const double d = std::hypot(e.X - x, e.Y - y) + rank(e.Type) * radius * 2;
         if (d < bestD) { bestD = d; best = &e; }
     }
+    Select(best, radius);
+}
+
+// The building nearest (x, y) within radius (testing: --select-building).
+void SimController::selectBuildingAt(double x, double y, double radius) {
+    if (!m_Loaded) return;
+    auto found = m_Engine->GetSelectionInRect(x - radius, y - radius, x + radius, y + radius);
+    const SelectedEntity* best = nullptr;
+    double bestD = 1e30;
+    for (const auto& e : found) {
+        if (e.Type != SEL_BUILDING) continue;
+        const double d = std::hypot(e.X - x, e.Y - y) - 1000.0 * (double)e.People.size();   // Prefer one with people in
+        if (d < bestD) { bestD = d; best = &e; }
+    }
+    Select(best, 5.0);
+}
+
+// A person by ID (from a building's list of who is inside).
+void SimController::selectHuman(int id) {
+    if (!m_Loaded) return;
+    auto snap = m_Engine->GetSnapshot();
+    if (!snap) return;
+    for (const auto& h : snap->Humans) {
+        if (h.ID != id) continue;
+        auto found = m_Engine->GetSelectionInRect(h.X - 2, h.Y - 2, h.X + 2, h.Y + 2);
+        for (const auto& e : found) if (e.Type == SEL_HUMAN && e.ID == id) { Select(&e, 5.0); return; }
+        return;
+    }
+}
+
+void SimController::Select(const SelectedEntity* best, double radius) {
     m_SelType = best ? best->Type : -1;
     m_SelId = best ? best->ID : -1;
     m_SelRadius = radius;
     m_Selection.clear();
     if (best) {
-        QVariantList attrs;
-        for (const auto& [k, v] : best->Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+        const QVariantList attrs = AttributesOf(*best);
         static const char* kinds[] = { "Human", "Zombie", "Building", "Road", "Resource" };
         m_Selection << QVariantMap{ { "kind", kinds[best->Type] }, { "id", best->ID }, { "name", QString::fromStdString(best->Name) },
-                                    { "x", best->X }, { "y", best->Y }, { "attributes", attrs } };
+                                    { "x", best->X }, { "y", best->Y }, { "attributes", attrs }, { "people", PeopleOf(*best) } };
     }
     m_SelHuman = m_SelType == SEL_HUMAN ? m_SelId : -1;
     m_SelZombie = m_SelType == SEL_ZOMBIE ? m_SelId : -1;
@@ -250,7 +292,8 @@ void SimController::RefreshEditFields() {
     if (!m_Loaded || m_SelType < 0) return;
     for (const EditField& f : m_Engine->GetEditFields(m_SelType, m_SelId))
         m_EditFields << QVariantMap{ { "key", QString::fromStdString(f.Key) }, { "label", QString::fromStdString(f.Label) },
-                                     { "value", f.Value }, { "min", f.Min }, { "max", f.Max }, { "step", f.Step }, { "kind", f.Kind } };
+                                     { "value", f.Value }, { "min", f.Min }, { "max", f.Max }, { "step", f.Step }, { "kind", f.Kind },
+                                     { "options", [&f] { QStringList o; for (const auto& s : f.Options) o << QString::fromStdString(s); return o; }() } };
 }
 
 void SimController::setField(const QString& key, double value) {
@@ -263,9 +306,8 @@ void SimController::setField(const QString& key, double value) {
         const double x = m["x"].toDouble(), y = m["y"].toDouble(), r = std::max(5.0, m_SelRadius);
         for (const auto& e : m_Engine->GetSelectionInRect(x - r, y - r, x + r, y + r)) {
             if (e.Type != m_SelType || e.ID != m_SelId) continue;
-            QVariantList attrs;
-            for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
-            m["attributes"] = attrs;
+            const QVariantList attrs = AttributesOf(e);
+            m["attributes"] = attrs; m["people"] = PeopleOf(e);
             m_Selection = { m };
             break;
         }
@@ -289,9 +331,9 @@ void SimController::RefreshSelection() {
         const double x = m["x"].toDouble(), y = m["y"].toDouble(), r = std::max(5.0, m_SelRadius);
         for (const auto& e : m_Engine->GetSelectionInRect(x - r, y - r, x + r, y + r)) {
             if (e.Type != SEL_BUILDING || e.ID != m_SelId) continue;
-            QVariantList attrs;
-            for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
-            if (attrs != m["attributes"].toList()) { m["attributes"] = attrs; m_Selection = { m }; emit selectionChanged(); }
+            const QVariantList attrs = AttributesOf(e);
+            const QVariantList people = PeopleOf(e);
+            if (attrs != m["attributes"].toList() || people != m["people"].toList()) { m["attributes"] = attrs; m["people"] = people; m_Selection = { m }; emit selectionChanged(); }
             break;
         }
         return;
@@ -317,8 +359,7 @@ void SimController::RefreshSelection() {
     auto found = m_Engine->GetSelectionInRect(x - 2, y - 2, x + 2, y + 2);
     for (const auto& e : found) {
         if (e.Type != type || e.ID != id) continue;
-        QVariantList attrs;
-        for (const auto& [k, v] : e.Attributes) attrs << QVariantMap{ { "name", QString::fromStdString(k) }, { "value", QString::fromStdString(v) } };
+        const QVariantList attrs = AttributesOf(e);
         QVariantMap m = m_Selection.isEmpty() ? QVariantMap() : m_Selection[0].toMap();
         m["x"] = e.X; m["y"] = e.Y; m["attributes"] = attrs; m["name"] = QString::fromStdString(e.Name);
         m_Selection = { m };
@@ -340,12 +381,15 @@ void SimController::UpdateStatus() {
     const double spd = m_Engine->GetSpeedMultiplier();
     const QString clock = QString("Day %1 %2:%3").arg((int)p.TotalSimDays + 1).arg(hh, 2, 10, QChar('0')).arg(mm, 2, 10, QChar('0'));
     m_CombatInFocus = snap->CombatInFocus;
-    m_Status = QString("%1  Step %2 s  Speed %3 (actual %4x, %5 ms/step)%6  |  %7  %8°C")
+    const float sunAlt = snap->SunAltitudeDeg;
+    const QString light = sunAlt >= 6.0f ? QString("Day") : sunAlt <= -6.0f ? QString("Night") :
+                          QString(p.CurrentTimeOfDay < 12.0 ? "Dawn" : "Dusk");
+    m_Status = QString("%1  Step %2 s  Speed %3 (actual %4x, %5 ms/step)%6  |  %7 (%9)  %8°C")
         .arg(running() ? "Running" : "Paused").arg(snap->StepSeconds > 0 ? snap->StepSeconds : m_Engine->GetStepSeconds())
         .arg(spd > 0 ? QString::number(spd) + "x" : QString("unlimited"))
         .arg(s.SimSpeed, 0, 'f', 1).arg(s.StepMs, 0, 'f', 1)
         .arg(m_Engine->IsCombatSlowMoActive() ? "  SLOW-MOTION" : "")
-        .arg(clock).arg(w.TempC, 0, 'f', 0);
+        .arg(clock).arg(w.TempC, 0, 'f', 0).arg(light);
 
     const double total = std::max<long>(1, s.TotalBuildings);
     m_StatGroups = {
@@ -388,6 +432,7 @@ void SimController::UpdateStatus() {
             Row("People in Groups", Count(s.HumansInGroups)),
             Row("Avg Group Size", Num(s.AvgGroupSize, 1)),
             Row("Resource Shares", Count(s.ResourceShares), "Times food, water, ammo or a gun was shared"),
+            Row("Children Fed", Count(s.ChildCareShares), "Times an adult gave a child food or water from what they carried"),
             Row("Thefts", Count(s.Thefts), "Betrayals: supplies stolen from a group member"),
             Row("Desertions", Count(s.Desertions), "Betrayers who left their group"),
             Row("Violent Betrayals", Count(s.ViolentBetrayals), "Group members shot by another member"),

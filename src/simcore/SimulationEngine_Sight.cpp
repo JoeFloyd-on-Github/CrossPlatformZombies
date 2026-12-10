@@ -133,6 +133,12 @@ void SimulationEngine::UpdateAmbientLight() {
     const double hourAngle = (solarHour - 12.0) * 15.0 * kPi / 180.0;
     const double sunSin = std::sin(lat) * std::sin(decl) + std::cos(lat) * std::cos(decl) * std::cos(hourAngle);
     m_SunAltitudeDeg = std::asin(std::clamp(sunSin, -1.0, 1.0)) * 180.0 / kPi;
+    // Azimuth (degrees clockwise from north), for drawing: the direction of the light and its shadows.
+    auto azimuth = [&](double ha, double dec) {
+        double a = std::atan2(-std::sin(ha) * std::cos(dec), std::cos(lat) * std::sin(dec) - std::sin(lat) * std::cos(dec) * std::cos(ha)) * 180.0 / kPi;
+        return a < 0 ? a + 360.0 : a;
+    };
+    m_SunAzimuthDeg = azimuth(hourAngle, decl);
 
     // Moon: phase from the days since a known new moon (2000-01-06 18:14 UTC); it trails the sun by the phase.
     const double synodic = 29.530588;
@@ -142,6 +148,8 @@ void SimulationEngine::UpdateAmbientLight() {
     const double moonHA = hourAngle - 2.0 * kPi * age / synodic;
     const double moonSin = std::cos(lat) * std::cos(moonHA);   // Declination taken as 0
     m_MoonLight = moonSin > 0 ? illum * std::sqrt(moonSin) : 0.0;
+    m_MoonAltitudeDeg = std::asin(std::clamp(moonSin, -1.0, 1.0)) * 180.0 / kPi;
+    m_MoonAzimuthDeg = azimuth(moonHA, 0.0);
 
     double night = LIGHT_STARLIGHT_SIGHT_METERS + (LIGHT_FULL_MOON_SIGHT_METERS - LIGHT_STARLIGHT_SIGHT_METERS) * m_MoonLight;
     if (w.Raining) night = std::max(LIGHT_STARLIGHT_SIGHT_METERS * LIGHT_RAIN_FACTOR, night * LIGHT_RAIN_FACTOR);

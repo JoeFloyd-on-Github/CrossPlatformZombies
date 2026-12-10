@@ -26,12 +26,14 @@ layout(std140, binding = 0) uniform Globals {
     vec4 camPos;     // xyz: camera position (world metres)
     vec4 params;     // x: interpolation alpha 0..1, y: viewport width px, z: viewport height px, w: proj[1][1]
     vec4 world;      // x: world radius (m), y: fog distance (m), z: ambient, w: animation time (s)
-    vec4 skyColor;
+    vec4 skyColor;    // rgb: sky (background and fog)
+    vec4 sunLight;    // rgb: direct light (sun, or moon at night; 1 = full sun), a: lit windows at night 0..1
+    vec4 ambLight;    // rgb: ambient light (1 = daylight)
 };
 
 vec3 Shade(vec3 albedo, vec3 n, vec3 worldPos) {
     float diffuse = max(dot(normalize(n), sunDir.xyz), 0.0);
-    vec3 c = albedo * (world.z + (1.0 - world.z) * diffuse);
+    vec3 c = albedo * (world.z * ambLight.rgb + (1.0 - world.z) * diffuse * sunLight.rgb);
     float fog = 1.0 - exp(-length(worldPos - camPos.xyz) / world.y);
     return mix(c, skyColor.rgb, clamp(fog, 0.0, 0.85));
 }
@@ -272,5 +274,6 @@ void main() {
     float sh = 0.28 * smoothstep(0.0, -0.15, shadow);
     float a = ACC.a + sh * (1.0 - ACC.a);
     if (a <= 0.003) discard;
-    fragColor = vec4(ACC.rgb * ACC.a / a, a);
+    vec3 lit = mix(ambLight.rgb + sunLight.rgb * 0.4, vec3(1.0), 0.45);   // Dimmer at night, but still easy to make out
+    fragColor = vec4(ACC.rgb * min(lit, vec3(1.0)) * ACC.a / a, a);
 }

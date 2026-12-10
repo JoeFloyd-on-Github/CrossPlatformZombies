@@ -24,7 +24,11 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
   flags); people indoors go in a second pass without the depth test (pale, through roofs). `AgentInstance` must match
   agent.vert's inputs. The nearest people outdoors (`--avatar-count`, default 48) are 3D bodies instead (`BuildAvatars`;
   `avatar.vert/frag`, zombie decay in the shader); their sprites are uploaded with no size. `render::AvatarVertex` and
-  MapRenderer's `AvatarInstance` must match avatar.vert; the palette texture is a row per figure, 3 texels per bone. `mesh.frag` draws homes' windows from `render::Vertex` wu/wv and the alpha byte; doors are geometry.
+  MapRenderer's `AvatarInstance` must match avatar.vert; the palette texture is a row per figure, 3 texels per bone.
+  Day and night: `UpdateSkyLight` turns the snapshot's sun/moon (`SunAltitudeDeg`…, from `UpdateAmbientLight`) into the light
+  direction and the `sunLight`/`ambLight`/`skyColor` colours every shader uses (lit windows at night while the power lasts).
+  Selection panel: `GetSelectionInRect` attributes (a person's destination and distance; a building's `People` inside) and
+  `GetEditFields` (`EditField::CHOICE` shows as a drop-down). `mesh.frag` draws homes' windows from `render::Vertex` wu/wv and the alpha byte; doors are geometry.
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
@@ -55,7 +59,8 @@ cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && c
 `build/src/app/CrossPlatformZombies --pack data/fairfax-3km-pack --run --camera 30,40,350 --screenshot out.png`
 loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks). Test aids:
 `--street EYE[,PITCH]`, `--follow human|zombie`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`,
-`--spawn human|zombie,X,Y[,N]` (a group at a spot; shows even while paused), `--avatars FILE`, `--avatar-count N` (0 = sprites only);
+`--spawn human|zombie,X,Y[,N]` (a group at a spot; shows even while paused), `--avatars FILE`, `--avatar-count N` (0 = sprites only; given above 0 it
+turns 3D people on, otherwise off by default: View > Photo-realistic People), `--hour H` (start a new world at that clock time), `--select-building`;
 env `CPZ_DECAY=spread|D` (zombie decay shown, for screenshots), `CPZ_AVATAR_DEBUG=1` (CPU ms per frame of the 3D people). Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
@@ -89,7 +94,7 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
   `--no-heading`, `--no-moans`, `--no-siege-drive` (`--siege-half-life MIN`, default 30), `--no-siege-crowd`,
   `--no-weapon-tactics`, `--no-melee`, `--no-skill`.
 - People features (BEHAVIOR.md A.4, A.7, A.8, A.10, A.11), same rule: `--no-solid-walls`, `--no-hide-passerby`,
-  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`. `zsim --names N` prints sample names and checks uniqueness.
+  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`, `--no-child-care`. `zsim --names N` prints sample names and checks uniqueness.
 
 ## Efficiency (docs/ARCHITECTURE.md §12)
 - `zsim --profile` prints per-step checks (queries, cells, candidates per query site), phase timers and update-section CPU; `CPZ_OVERLAPS=1` adds overlapping-body samples.
