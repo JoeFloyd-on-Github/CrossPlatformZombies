@@ -178,7 +178,7 @@ private:
     std::vector<quint32> m_HumanSprite, m_ZombieSprite;   // Sprite instance of each snapshot human / zombie (~0u indoors)
 
     std::shared_ptr<const render::AvatarLibrary> m_AvatarLib, m_UploadedAvatarLib;
-    bool m_AvatarsFailed = false;
+    bool m_AvatarsFailed = false, m_AvatarsOn = true;   // m_AvatarsOn: SimController::showAvatars
     int m_AvatarLimit = 0, m_PaletteRows = 0, m_PaletteWidth = 0;
     std::unique_ptr<QRhiBuffer> m_AvatarVbuf, m_AvatarIbuf, m_AvatarInstBuf;
     std::unique_ptr<QRhiTexture> m_AvatarColor, m_AvatarNormal, m_Palette;

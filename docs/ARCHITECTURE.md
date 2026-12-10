@@ -804,5 +804,6 @@ On this VM (llvmpipe, no GPU), with 100,000 people, a street-level view and 48 b
 scanned every snapshot record each frame and took 3.5 ms.
 The GPU side is up to 48 × ~8.6k triangles and 125 + 125 MB of BC textures (here 188 MB decoded at half size).
 llvmpipe draws close-ups full of bodies at 1–3 fps; frame rates have to be measured on real hardware.
-`--avatar-count 0` turns 3D people off, as does a missing pack (the app prints why).
+`--avatar-count 0` turns 3D people off, as does a missing pack (the app prints why). View > Photo-realistic People (3D)
+switches them off and on while running (remembered between runs); sprites take their place.
 

@@ -702,6 +702,7 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     m_World = m_Controller ? m_Controller->meshes() : nullptr;
     m_AvatarLib = m_Controller ? m_Controller->avatars() : nullptr;
     m_AvatarLimit = m_Controller ? m_Controller->avatarLimit() : 0;
+    m_AvatarsOn = m_Controller && m_Controller->showAvatars();
     if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
         if (m_Timeline.Update(eng->GetSnapshot())) m_InstancesDirty = true;
     } else if (m_Timeline.Current()) {
@@ -1005,7 +1006,7 @@ void MapRenderer::BuildAvatars(const ViewSetup& v) {
     m_HiddenSprites.clear();
     m_AvatarShadows.clear();
     const RenderSnapshot* cur = m_Timeline.Current();
-    if (!cur || !m_World || !m_UploadedAvatarLib || !m_AvatarPipe || m_AvatarLimit <= 0) { m_Animator.Clear(); return; }
+    if (!cur || !m_World || !m_UploadedAvatarLib || !m_AvatarPipe || m_AvatarLimit <= 0 || !m_AvatarsOn) { m_Animator.Clear(); return; }
     const render::AvatarLibrary& lib = *m_UploadedAvatarLib;
     if (!m_AnimClock.isValid()) m_AnimClock.start();
     const double now = m_AnimClock.elapsed() / 1000.0;

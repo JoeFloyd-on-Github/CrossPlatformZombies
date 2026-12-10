@@ -68,6 +68,8 @@ ApplicationWindow {
             MenuItem { text: "Turn Left 15° (Q)"; onTriggered: map.rotateBy(-15) }
             MenuItem { text: "Turn Right 15° (E)"; onTriggered: map.rotateBy(15) }
             MenuSeparator {}
+            MenuItem { text: "Photo-realistic People (3D)"; checkable: true; enabled: win.sim.avatarsAvailable; checked: win.sim.showAvatars
+                       onTriggered: { win.sim.showAvatars = checked; settings.showAvatars = checked; map.update() } }
             MenuItem { text: "Side Panel"; checkable: true; checked: sidePanel.visible; onTriggered: sidePanel.visible = checked }
         }
     }
@@ -256,7 +258,8 @@ ApplicationWindow {
         }
     }
 
-    Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: "" }
+    Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: ""; property bool showAvatars: true
+        Component.onCompleted: win.sim.showAvatars = showAvatars }
 
     FileDialog {
         id: saveDialog

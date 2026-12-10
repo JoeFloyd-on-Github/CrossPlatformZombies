@@ -47,6 +47,7 @@ std::shared_ptr<const render::WorldMeshes> SimController::meshes() const {
 void SimController::loadAvatars(const QString& path, int limit) {
     if (m_AvatarThread.joinable()) m_AvatarThread.join();
     m_AvatarLimit = limit;
+    emit settingsChanged();
     if (limit <= 0) return;
     m_AvatarThread = std::thread([this, file = path.toStdString()] {
         auto lib = std::make_shared<render::AvatarLibrary>();
