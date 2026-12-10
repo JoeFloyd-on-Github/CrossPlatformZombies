@@ -110,6 +110,10 @@ public:
     void GetEntitiesInRect(double minX, double minY, double maxX, double maxY, std::vector<Human>& outHumans, std::vector<Zombie>& outZombies, size_t maxResults = SIZE_MAX);
 
     const SimParams& GetParams() const { return m_Params; }
+    // Global tuning from the UI: replaces the config between steps (takes the engine lock). Not saved with the world.
+    void SetConfig(const SimConfig& c);
+    // Escape running speed relative to the base speed (SimConfig::HumanRunSpeedMPS / HumanSpeedMPS).
+    double RunFactor() const { return m_Params.Config.HumanSpeedMPS > 0 ? m_Params.Config.HumanRunSpeedMPS / m_Params.Config.HumanSpeedMPS : 1.0; }
     // Feature source for GIS data: m_Params.Source, or the CSV files named in the params.
     SimFeatureSource& GetFeatureSource();
     // Set before Serialize() to load a save against a region pack (sources aren't saved).
@@ -212,7 +216,8 @@ private:
     void RunPhases(double dtSeconds, const std::vector<int>* humans, const std::vector<int>* zombies,
                    const std::vector<int>* visibleHumans, const std::vector<int>* visibleZombies);
     void RunAdaptive(double dtSeconds);   // Per-entity step levels for steps longer than FINE_STEP_SECONDS
-    SimDistanceField m_FieldZ, m_FieldH;  // Nearest zombie / nearest human, rebuilt per adaptive step
+    SimDistanceField m_FieldZ, m_FieldH;
+    SimDistanceField m_FieldItems, m_FieldHide;   // Nearest pile on the ground / person hiding (UseThresholdSteps)  // Nearest zombie / nearest human, rebuilt per adaptive step
     SimSpatialGrid m_TmpGridH, m_TmpGridZ; // Fine-level entities, for choosing what fine ticks need to see
     void UpdateBuildings(double dt);
 

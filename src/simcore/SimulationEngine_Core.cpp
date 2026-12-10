@@ -399,7 +399,7 @@ void SimulationEngine::Step(double dtSeconds) {
     { SimProfile::Scope sp(SimProfile::T_BRIEFS); BuildHumanBriefs(nullptr); }
     if (dtSeconds <= FINE_STEP_SECONDS + 1e-9) {
         RunPhases(dtSeconds, nullptr, nullptr, nullptr, nullptr);
-        m_Stats.HotEntities = 0; m_Stats.FineEntities = 0;
+        m_Stats.HotEntities = 0; m_Stats.FineEntities = 0; m_Stats.ThresholdHumans = 0;
     }
     else {
         RunAdaptive(dtSeconds);
@@ -557,7 +557,8 @@ void SimulationEngine::RunPhases(double dtSeconds, const std::vector<int>* human
 // detection range of the other kind (same-kind neighbours on other levels can be missed).
 void SimulationEngine::RunAdaptive(double dt) {
     const SimConfig& c = m_Params.Config;
-    const double V = (c.HumanSpeedMPS + c.ZombieSpeedMPS) * ADAPTIVE_SPEED_MARGIN;
+    const double vHumanTop = c.HumanSpeedMPS * (std::max)(1.0, RunFactor());   // Escape running is the fastest a person goes
+    const double V = (vHumanTop + c.ZombieSpeedMPS) * ADAPTIVE_SPEED_MARGIN;
     double Rdet = (std::max)(c.ZombieDetect_Open, (std::max)(c.HumanDetect_Open_Day, c.HumanDetect_Open_Night));
     // In the dark nobody sees further than the light allows, so far fewer entities need the short aware step.
     if (m_Params.UseLight) Rdet = (std::min)(Rdet, MaxLightRange());
@@ -596,6 +597,76 @@ void SimulationEngine::RunAdaptive(double dt) {
             if (z.IsActive) zNear[i] = (m_FieldH.LowerBound(z.X, z.Y) - V * dt <= Rdet) ? 1 : 2;
         }
     });
+
+    // Other thresholds a person's step must sample (UseThresholdSteps): a pile they could notice, someone hiding
+    // they could pass (or, hiding, be passed by), family they are looking for or travelling home with.
+    // thresholdStep(i, horizon): the longest tick that samples them over the next `horizon` seconds (inf: none in reach).
+    const bool thresholds = m_Params.UseThresholdSteps;
+    const bool itemsOn = thresholds && m_Params.UseGroundItems && m_ActiveItems > 0;
+    bool hidersOn = false;
+    if (itemsOn) {
+        m_FieldItems.Reset(-R, -R, R, R, ITEM_FIELD_CELL_METERS);
+        for (const SimResource& r : m_Resources) if (r.IsActive) m_FieldItems.Seed(r.X, r.Y);
+        m_FieldItems.Propagate();
+    }
+    if (thresholds && m_Params.UseHidingPasserby) {
+        m_FieldHide.Reset(-R, -R, R, R, ITEM_FIELD_CELL_METERS);
+        for (const Human& h : Humans) if (h.IsActive && h.Evasion == EVADE_HIDING) { m_FieldHide.Seed(h.X, h.Y); hidersOn = true; }
+        if (hidersOn) m_FieldHide.Propagate();
+    }
+    const double vRun = vHumanTop * ADAPTIVE_SPEED_MARGIN;
+    const double vWalk = c.HumanSpeedMPS * GOAL_WALK_FRACTION * TRAVEL_CATCH_UP * ADAPTIVE_SPEED_MARGIN;   // Calm, catching up
+    const double notice = IsNight() ? ITEM_NOTICE_METERS_NIGHT : ITEM_NOTICE_METERS_DAY;
+    auto thresholdStep = [&](int i, double horizon) {
+        double step = inf;
+        if (!thresholds) return step;
+        const Human& h = Humans[i];
+        if (!h.IsActive) return step;
+        const double v = h.IsPanicked ? vRun : vWalk;
+        // A pile doesn't move: only the walker closes on it. (Noticing is for calm people outdoors, teenagers up.)
+        if (itemsOn && h.Age >= CHILD_AGE && m_FieldItems.LowerBound(h.X, h.Y) - v * horizon <= notice)
+            step = (std::min)(step, THRESHOLD_SAMPLE_FACTOR * notice / v);
+        // Someone hiding comes out when a person moves past within HIDE_PASSERBY_METERS: the passer-by may run.
+        if (hidersOn) {
+            const double d = h.Evasion == EVADE_HIDING ? 0.0 : m_FieldHide.LowerBound(h.X, h.Y);
+            if (d - vRun * horizon <= HIDE_PASSERBY_METERS) step = (std::min)(step, THRESHOLD_SAMPLE_FACTOR * HIDE_PASSERBY_METERS / vRun);
+        }
+        // Family: looking for someone (found within REUNITE_METERS), or heading home together (TRAVEL_COMPANION_METERS).
+        // Both may be moving, towards each other.
+        if (h.Goal == GOAL_FIND_FAMILY && h.GoalHumanID >= 0 && h.GoalHumanID < (int)Humans.size() && Humans[h.GoalHumanID].IsActive) {
+            const Human& o = Humans[h.GoalHumanID];
+            const double vo = o.IsPanicked ? vRun : vWalk;
+            if (FastHypot(o.X - h.X, o.Y - h.Y) - (v + vo) * horizon <= REUNITE_METERS) step = (std::min)(step, THRESHOLD_SAMPLE_FACTOR * REUNITE_METERS / (v + vo));
+        }
+        if (m_Params.UseKinAlignment && (h.Goal == GOAL_GO_HOME || h.Goal == GOAL_GO_SHELTER) && h.FamilyID >= 0 && h.FamilyID < (int)m_Families.size()) {
+            for (int j : m_Families[h.FamilyID].Members) {
+                if (j == i || j < 0 || j >= (int)Humans.size() || !Humans[j].IsActive) continue;
+                const Human& o = Humans[j];
+                const double vo = o.IsPanicked ? vRun : vWalk;
+                const double d = FastHypot(o.X - h.X, o.Y - h.Y);
+                // Only the crossing matters: already together (well inside) or far apart, a longer tick is fine.
+                if (std::fabs(d - TRAVEL_COMPANION_METERS) <= (v + vo) * horizon) {
+                    step = (std::min)(step, THRESHOLD_SAMPLE_FACTOR * TRAVEL_COMPANION_METERS / (v + vo));
+                    break;
+                }
+            }
+        }
+        return step;
+    };
+    // Whole step: anyone who needs a shorter tick for one of them joins the near set (with the person they look for).
+    if (thresholds) {
+        std::vector<char> extra(Humans.size(), 0);
+        ParallelFor((int)Humans.size(), [&](int b, int e, unsigned) {
+            for (int i = b; i < e; ++i) if (hNear[i] == 2 && thresholdStep(i, dt) < dt) extra[i] = 1;
+        });
+        for (int i = 0; i < (int)Humans.size(); ++i) {
+            if (!extra[i]) continue;
+            hNear[i] = 1;
+            const Human& h = Humans[i];
+            if (h.Goal == GOAL_FIND_FAMILY && h.GoalHumanID >= 0 && h.GoalHumanID < (int)hNear.size() && hNear[h.GoalHumanID] == 2) hNear[h.GoalHumanID] = 1;
+        }
+    }
+
     std::vector<int> farH, nearH, farZ, nearZ;
     for (int i = 0; i < (int)hNear.size(); ++i) if (hNear[i]) (hNear[i] == 1 ? nearH : farH).push_back(i);
     for (int i = 0; i < (int)zNear.size(); ++i) if (zNear[i]) (zNear[i] == 1 ? nearZ : farZ).push_back(i);
@@ -613,7 +684,8 @@ void SimulationEngine::RunAdaptive(double dt) {
     tick(dt, farH, farZ, farH, farZ, { &nearZ });
 
     // 2. Sync intervals for the near set.
-    long peakAware = 0, peakFine = 0;
+    long peakAware = 0, peakFine = 0, peakThreshold = 0;
+    std::vector<double> tStep;
     const int intervals = (std::max)(1, (int)std::ceil(dt / SYNC_INTERVAL_SECONDS - 1e-9));
     const double S = dt / intervals;
     const int awareTicks = (std::max)(1, (int)std::ceil(S / AWARE_STEP_SECONDS - 1e-9));
@@ -671,6 +743,9 @@ void SimulationEngine::RunAdaptive(double dt) {
             }
         });
         coarseH.clear(); awareH.clear(); fineH.clear(); coarseZ.clear(); awareZ.clear(); fineZ.clear();
+        tStep.assign(nearH.size(), inf);
+        if (thresholds) ParallelFor((int)nearH.size(), [&](int b, int e, unsigned) { for (int k = b; k < e; ++k) tStep[k] = thresholdStep(nearH[k], S); });
+        long onThreshold = 0;
         // d - V*S: the nearest the two could get during the interval.
         for (size_t k = 0; k < nearH.size(); ++k) {
             const double closest = dH[k] - V * S;
@@ -678,8 +753,13 @@ void SimulationEngine::RunAdaptive(double dt) {
             // Sheltered people can't be bitten and shoot at a fixed rate, so they don't need the fine level. They
             // still need the aware level: they bolt from zombies at the walls (on the coarse 10 s level that
             // carried them 40 m into the besiegers and roughly 30x'd the outbreak).
-            (closest <= contactOf(Humans[i]) && !sheltered[i] ? fineH : closest <= Rdet ? awareH : coarseH).push_back(i);
+            int level = (closest <= contactOf(Humans[i]) && !sheltered[i]) ? 2 : closest <= Rdet ? 1 : 0;
+            // Other thresholds: the longest level whose tick samples them.
+            const int need = tStep[k] >= S ? 0 : tStep[k] >= awareDt ? 1 : 2;
+            if (need > level) { level = need; ++onThreshold; }
+            (level == 2 ? fineH : level == 1 ? awareH : coarseH).push_back(i);
         }
+        peakThreshold = (std::max)(peakThreshold, onThreshold);
         for (size_t k = 0; k < nearZ.size(); ++k) {
             const int i = nearZ[k];
             (dZExposed[k] - V * S <= Rcon ? fineZ : dZ[k] - V * S <= Rdet ? awareZ : coarseZ).push_back(i);
@@ -716,6 +796,7 @@ void SimulationEngine::RunAdaptive(double dt) {
     }
     m_Stats.HotEntities = peakAware;
     m_Stats.FineEntities = peakFine;
+    m_Stats.ThresholdHumans = peakThreshold;
 }
 
 // Keeps a position inside the square world [-Radius, Radius]. When a direction is supplied,

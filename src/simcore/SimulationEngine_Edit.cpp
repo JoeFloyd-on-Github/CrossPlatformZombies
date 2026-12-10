@@ -86,6 +86,11 @@ std::vector<EditField> SimulationEngine::GetEditFields(int selType, int id) {
     return out;
 }
 
+void SimulationEngine::SetConfig(const SimConfig& c) {
+    PriorityLock lock(*this);
+    m_Params.Config = c;
+}
+
 bool SimulationEngine::SetEditField(int selType, int id, const std::string& key, double v) {
     bool ok = false;
     {

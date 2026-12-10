@@ -42,6 +42,7 @@ class SimController : public QObject {
     Q_PROPERTY(QVariantList attackLog READ attackLog NOTIFY combatDataChanged)
     Q_PROPERTY(QVariantList selection READ selection NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList editFields READ editFields NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantList tuningFields READ tuningFields NOTIFY tuningChanged)   // Tuning menu (zombies / people)
     Q_PROPERTY(int selectedHumanId READ selectedHumanId NOTIFY selectionChanged)
     Q_PROPERTY(int selectedZombieId READ selectedZombieId NOTIFY selectionChanged)
 public:
@@ -76,6 +77,10 @@ public:
     // Map interactions (world metres).
     Q_INVOKABLE void selectAt(double x, double y, double radius);
     Q_INVOKABLE void clearSelection();
+    // Global tuning (Tuning menu): applies to the world now and to every world loaded later; remembered between runs.
+    QVariantList tuningFields() const;
+    Q_INVOKABLE void setTuning(const QString& key, double value);
+    Q_INVOKABLE void resetTuning(const QString& group);   // "" = everything
     Q_INVOKABLE void selectHuman(int id);
     void selectBuildingAt(double x, double y, double radius);   // Testing (--select-building): prefers one with people in   // By ID (a building's list of who is inside)
     // Writes one attribute of the selected person / zombie / building (keys from editFields).
@@ -130,6 +135,7 @@ signals:
     void statusChanged();
     void progressChanged();
     void settingsChanged();
+    void tuningChanged();
     void combatDataChanged();
     void selectionChanged();
     void loadFailed(const QString& error);
@@ -158,6 +164,8 @@ private:
     int m_SelHuman = -1, m_SelZombie = -1, m_SelType = -1, m_SelId = -1;
     QVariantList m_EditFields;
     void RefreshEditFields();
+    void ApplyTuning();
+    SimConfig m_Tuning;   // Only the kTuning members are used
     void Select(const SelectedEntity* e, double radius);   // Make e (or nothing) the selection
     static QVariantList AttributesOf(const SelectedEntity& e);
     static QVariantList PeopleOf(const SelectedEntity& e);

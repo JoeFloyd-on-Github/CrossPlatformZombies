@@ -190,7 +190,7 @@ double SimulationEngine::RunToShelter(Human& h, int self, const std::pair<double
     }
 
     // Run along the route (tired people slow towards walking pace, as when fleeing).
-    const double walk = sprint * HUMAN_WALK_FRACTION;
+    const double walk = sprint / RunFactor() * HUMAN_WALK_FRACTION;   // Walking pace doesn't change with the run speed
     const double fresh = std::clamp(h.Energy / EXHAUSTED_FLEE_ENERGY, 0.0, 1.0);
     double remaining = walk + (sprint - walk) * fresh, effort = 0.0;
     while (remaining > 1e-6 && h.EvadeIndex < (int)h.EvadeRoute.size()) {

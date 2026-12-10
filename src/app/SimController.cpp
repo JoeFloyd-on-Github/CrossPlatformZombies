@@ -2,6 +2,7 @@
 #include "RegionPack.h"
 
 #include <QDate>
+#include <QSettings>
 #include <cstdio>
 #include <QDir>
 #include <QMetaObject>
@@ -20,10 +21,29 @@ QVariantMap Row(const QString& name, const QString& value, const QString& tip = 
 QString Num(double v, int decimals = 0) { return QString::number(v, 'f', decimals); }
 QString Count(long v) { return QLocale().toString((qlonglong)v); }
 
+// Global tuning (Tuning menu): SimConfig values the user may change for every world. Remembered under "tuning/<key>".
+struct TuneDef { const char* key; const char* group; const char* label; const char* unit; double min, max, step; double SimConfig::* member; const char* tip; };
+const TuneDef kTuning[] = {
+    { "zSpeed", "zombies", "Walking speed", "m/s", 0.1, 6.0, 0.1, &SimConfig::ZombieSpeedMPS, "How fast zombies move on roads (slower over fields and in woods)" },
+    { "zSight", "zombies", "Sight, open ground", "m", 10, 2000, 10, &SimConfig::ZombieDetect_Open, "How far a zombie sees a person in the open (also limited by light when that is on)" },
+    { "zSightTrees", "zombies", "Sight, in woods", "m", 5, 1000, 5, &SimConfig::ZombieDetect_Tree, "How far a zombie in woods sees" },
+    { "zSiege", "zombies", "Damage to buildings", "HP per zombie-hour", 0, 200, 1, &SimConfig::SiegeDamagePerZombiePerHour, "Building health each besieging zombie removes per hour, before floor defence and crowding" },
+    { "hSightDay", "people", "Spotting zombies, open ground, day", "m", 10, 2000, 10, &SimConfig::HumanDetect_Open_Day, "How far people see zombies in the open by day" },
+    { "hSightNight", "people", "Spotting zombies, open ground, night", "m", 5, 1000, 5, &SimConfig::HumanDetect_Open_Night, "How far people see zombies in the open at night" },
+    { "hSightDayTrees", "people", "Spotting zombies, woods, day", "m", 5, 1000, 5, &SimConfig::HumanDetect_Tree_Day, "How far people in woods see by day" },
+    { "hSightNightTrees", "people", "Spotting zombies, woods, night", "m", 1, 500, 1, &SimConfig::HumanDetect_Tree_Night, "How far people in woods see at night" },
+    { "hRun", "people", "Running speed escaping zombies", "m/s", 0.5, 12.0, 0.1, &SimConfig::HumanRunSpeedMPS, "Top speed when fleeing, taking cover or running for shelter (tired people slow towards walking pace)" },
+};
+
 
 } // namespace
 
 SimController::SimController(QObject* parent) : QObject(parent) {
+    QSettings s;
+    for (const TuneDef& d : kTuning) {
+        const QVariant v = s.value(QString("tuning/") + d.key);
+        if (v.isValid()) m_Tuning.*d.member = std::clamp(v.toDouble(), d.min, d.max);
+    }
     auto* t = new QTimer(this);
     connect(t, &QTimer::timeout, this, &SimController::UpdateStatus);
     t->start(250);
@@ -114,6 +134,7 @@ void SimController::StartLoad(std::function<std::unique_ptr<SimulationEngine>(st
                 .arg(pack ? QString::fromStdString(pack->GetManifest().name) : QDir(packDir).dirName())
                 .arg(m_Engine->GetBuildings().size()).arg(m_Engine->GetRoads().size()).arg(meshes->TriangleCount() / 1000);
             m_Loaded = true;
+            ApplyTuning();
             m_Progress.clear();
             m_SimThread = std::thread([this] { SimLoop(); });
             emit progressChanged(); emit loadedChanged(); emit runningChanged(); emit settingsChanged();
@@ -137,7 +158,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -314,6 +335,48 @@ void SimController::setField(const QString& key, double value) {
     }
     RefreshEditFields();
     emit selectionChanged();
+}
+
+// ---------------------------------------------------------------- Tuning
+QVariantList SimController::tuningFields() const {
+    const SimConfig defaults;
+    QVariantList out;
+    for (const TuneDef& d : kTuning)
+        out << QVariantMap{ { "key", d.key }, { "group", d.group }, { "label", d.label }, { "unit", d.unit }, { "tip", d.tip },
+                            { "value", m_Tuning.*d.member }, { "default", defaults.*d.member },
+                            { "min", d.min }, { "max", d.max }, { "step", d.step } };
+    return out;
+}
+
+void SimController::setTuning(const QString& key, double value) {
+    for (const TuneDef& d : kTuning) {
+        if (key != d.key) continue;
+        m_Tuning.*d.member = std::clamp(value, d.min, d.max);
+        QSettings().setValue(QString("tuning/") + d.key, m_Tuning.*d.member);
+        ApplyTuning();
+        emit tuningChanged();
+        return;
+    }
+}
+
+void SimController::resetTuning(const QString& group) {
+    const SimConfig defaults;
+    QSettings s;
+    for (const TuneDef& d : kTuning) {
+        if (!group.isEmpty() && group != d.group) continue;
+        m_Tuning.*d.member = defaults.*d.member;
+        s.remove(QString("tuning/") + d.key);
+    }
+    ApplyTuning();
+    emit tuningChanged();
+}
+
+// The tuned values into the running world's config (the rest of it is the world's own).
+void SimController::ApplyTuning() {
+    if (!m_Loaded) return;
+    SimConfig c = m_Engine->GetParams().Config;
+    for (const TuneDef& d : kTuning) c.*d.member = m_Tuning.*d.member;
+    m_Engine->SetConfig(c);
 }
 
 void SimController::clearSelection() {

@@ -75,7 +75,8 @@ struct SimStats {
     long HumansAtHome = 0;
     long GroupsActive = 0, HumansInGroups = 0;
     double AvgGroupSize = 0.0;
-    long ChildCareShares = 0;   // Times an adult gave a child food or water from what they carried (UseChildCare)
+    long ChildCareShares = 0;
+    long ThresholdHumans = 0;   // People on a shorter tick for a threshold other than zombies (peak per step; UseThresholdSteps)   // Times an adult gave a child food or water from what they carried (UseChildCare)
     long ResourceShares = 0, Thefts = 0, Desertions = 0, Abandonments = 0, ViolentBetrayals = 0, KilledByHumans = 0;
     long HotEntities = 0;       // Entities on the "aware" (5 s) step level in the last step (peak over its sync intervals)
     long FineEntities = 0;      // Entities on the "fine" (0.5 s) step level in the last step (peak)
@@ -209,6 +210,10 @@ struct SimConfig {
     double ScavengeAmountDays = 30.0; double LowDensityThreshold = 100.0;
     double GunKillRange = 60.0; double MeleeRange = 1.52; double SurroundDist = 30.48;
     double GroupJoinRadius = 30.48;
+    // Tuning (the app's Zombies / People settings): escape running speed (HumanSpeedMPS stays the base that walking
+    // paces are fractions of) and siege damage. Defaults reproduce the fixed values used before.
+    double HumanRunSpeedMPS = 4.0;
+    double SiegeDamagePerZombiePerHour = SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR;   // Building HP per besieging zombie per sim hour (SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR)
 };
 
 struct SimResource {
@@ -535,6 +540,9 @@ struct SimParams {
     bool UseCrowdDynamics = true;     // No overlapping bodies, zombies spread out, families/groups move together
     bool UseBuildingAccess = true;    // Locked houses, break-ins, barricades; walls protect only people who went in
     bool UseHearingAvoidance = true;  // People hear moans and gunshots and keep away from where they came from
+    bool UseThresholdSteps = true;    // Step levels also sample people's other distance thresholds (noticing a pile, someone
+                                      // passing a hiding place, family finding / keeping with each other), not only
+                                      // human-zombie ones (off = those are sampled at whatever level zombies set)
     bool UseChildCare = true;         // Adults never abandon a child of their family or group they are with, and feed
                                       // them from what they carry (BEHAVIOR.md A.4)
     bool UseGroundItems = true;       // People pick up what lies on the ground (and go to get what they see); the fallen drop all they carry

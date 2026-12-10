@@ -363,7 +363,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             h.State = STATE_HOME_STAY;
         }
         else if (h.IsPanicked && los && protectee < 0 &&
-                 (effortMeters = Evade(h, i, seenIdx, nSeenIdx, currentSpeed, currentSpeed * HUMAN_WALK_FRACTION, dtSeconds, evadeMoved)) >= 0.0) {
+                 (effortMeters = Evade(h, i, seenIdx, nSeenIdx, currentSpeed * RunFactor(), currentSpeed * HUMAN_WALK_FRACTION, dtSeconds, evadeMoved)) >= 0.0) {
             // Took cover: keeping still where the zombies can't see them, slipping out of sight, or getting indoors.
             energyMultiplier = EVADE_ENERGY_MULTIPLIER;
         }
@@ -372,7 +372,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             effortMeters = PursueGoal(h, i, currentSpeed, dtSeconds, t_rng);
         }
         else if (h.IsPanicked && m_Params.UseBuildingAccess && protectee < 0 &&
-                 (effortMeters = RunToShelter(h, i, inRange, nInRange, currentSpeed, dtSeconds)) >= 0.0) {
+                 (effortMeters = RunToShelter(h, i, inRange, nInRange, currentSpeed * RunFactor(), dtSeconds)) >= 0.0) {
             // Running for a door they can get through (or forcing one, with the zombies far enough off).
             energyMultiplier = FLEE_ENERGY_MULTIPLIER;
         }
@@ -386,7 +386,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             double len = FastHypot(awayX, awayY);
             if (seen > 0 && len > 1e-9) { h.MoveDirX = awayX / len; h.MoveDirY = awayY / len; }
             // Tired people can't sprint: speed falls from full toward walking pace as energy runs out.
-            const double sprint = currentSpeed, walk = currentSpeed * HUMAN_WALK_FRACTION;
+            const double sprint = currentSpeed * RunFactor(), walk = currentSpeed * HUMAN_WALK_FRACTION;
             const double fresh = (std::min)(1.0, (std::max)(0.0, h.Energy / EXHAUSTED_FLEE_ENERGY));
             double dist = walk + (sprint - walk) * fresh;
             FleeTogether(h, i, h.MoveDirX, h.MoveDirY, dist, sprint);   // Families and groups run together

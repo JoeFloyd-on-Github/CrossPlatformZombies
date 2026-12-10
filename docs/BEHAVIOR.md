@@ -32,10 +32,31 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
 ## Part A. Current behaviour
 
 ### A.1 Time and space
+- **Tuning** (app: Tuning > Zombie / People Behaviour): zombie walking speed, sight (open, woods) and siege damage
+  per zombie-hour; people's sight of zombies (open/woods, day/night) and running speed when escaping (fleeing,
+  taking cover, running for shelter; walking paces don't change). Defaults are the values described here.
 - **Ticks.** A sim step (often 60 s) is split into adaptive ticks. People and zombies near each other move every
   0.5 s ("fine"). Those within reach of a contact soon move every 5 s ("aware"). Everyone else moves on coarse or
   far ticks. A 60 s step has about 139 ticks. Each tick runs four phases in order: humans, zombies, body
   separation, combat (`RunPhases`, `RunAdaptive` in `SimulationEngine_Core.cpp`).
+  - **Why:** an event at a distance threshold must not fall between two samples. A tick is the longest that
+    cannot step over the threshold at the pair's top closing speed: (distance - range) / closing speed. The
+    behaviour models still decide what happens there; nothing is precomputed.
+  - **Other thresholds** (`UseThresholdSteps`, off with `--no-threshold-steps` or `--legacy`): the levels also
+    sample people's thresholds that don't involve zombies. A person who could reach one during the step leaves
+    the whole-step set, and each 10 s interval gives them the longest level whose tick is at most
+    sqrt(3) x range / closing speed (`THRESHOLD_SAMPLE_FACTOR`: every path passing within half the range gets
+    a sample inside it):
+    - a pile they could notice (40 m by day, 10 m at night; the pile is still, so only their speed counts);
+    - someone hiding (50 m; the passer-by may be running), for the hider and those who could pass;
+    - the family member they are looking for (20 m; both moving), who joins the shorter ticks too;
+    - family heading home together (30 m), only near the crossing: well inside or far apart needs no more.
+    Calm people are taken at their purposeful walk with catching up (about 2.2 m/s with the margin), alarmed
+    ones at full speed. Piles and hiders use 25 m distance fields (`m_FieldItems`, `m_FieldHide`). zsim CSV:
+    `threshold_h`, people on a shorter tick for one of these (peak per step).
+    Measured (3 km Fairfax, 10,000 people, 300 zombies, 1 day, 60 s steps, four runs each): infected 415, 447,
+    255, 188 with it, 195, 351, 458, 300 without (both means 326); steps about 7% slower (404 vs 378 ms).
+    Up to ~230 people at a time are on a shorter tick for one of these thresholds.
 - **World grid.** The world is 10 m cells (`DEFAULT_GRID_RES`). Each cell records its road, land cover, water,
   elevation and the building that owns it (`GridNode::BuildingRefID`). Building footprints are rasterised onto
   these cells. The full polygon (`SimBuilding::geometry`) is kept but only used for drawing and doors.

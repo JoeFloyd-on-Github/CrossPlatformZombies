@@ -32,6 +32,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption msaaOpt("msaa", "Multisample anti-aliasing samples (1 = off, default 4).", "n", "4");
     QCommandLineOption focusZombieOpt("focus-zombie", "Testing: before the screenshot, centre the view on the first zombie.");
     QCommandLineOption selectBuildingOpt("select-building", "Testing: before the screenshot, select the building nearest the view centre.");
+    QCommandLineOption tuningOpt("tuning", "Testing: open the Tuning dialog for zombies or people.", "zombies|people");
     QCommandLineOption hourOpt("hour", "Testing: clock time to start a new world at (0-24; e.g. 21 to see night).", "h");
     QCommandLineOption selectOpt("select", "Testing: before the screenshot, select what is at the view centre.");
     QCommandLineOption openOpt("open", "Open a saved simulation (.zsim).", "file");
@@ -42,7 +43,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption avatarCountOpt("avatar-count", "Most people drawn as 3D bodies at once, nearest first (default 48; 0 = sprites only). Given above 0, turns them on (the View menu has them off by default).", "n", "48");
     QCommandLineOption spawnOpt("spawn", "Testing: once loaded, place N people or zombies round a point (repeatable): human|zombie,X,Y[,N].", "spec");
     QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
-    cli.addOptions({ selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    cli.addOptions({ tuningOpt, selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -55,6 +56,7 @@ int main(int argc, char* argv[]) {
     if (engine.rootObjects().isEmpty()) return 1;
     auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
     if (QObject* map = window->findChild<QObject*>("map")) map->setProperty("sampleCount", cli.value(msaaOpt).toInt());
+    if (cli.isSet(tuningOpt)) QMetaObject::invokeMethod(window, "openTuning", Q_ARG(QVariant, cli.value(tuningOpt)));
 
     QObject::connect(&controller, &SimController::loadFailed, &app, [&](const QString& e) {
         std::fprintf(stderr, "Load failed: %s\n", qPrintable(e));

@@ -12,6 +12,7 @@ ApplicationWindow {
     visible: true
     title: "CrossPlatformZombies" + (sim.loaded ? " — " + sim.worldInfo.split("  |  ")[0] : "")
 
+    function openTuning(group) { tuningDialog.group = group; tuningDialog.open() }   // Also --tuning (testing)
     function stepLabel(s) { return s < 60 ? s + " s" : (s / 60) + " min" }
     function speedLabel(x) { return x > 0 ? x + "x" : "Unlimited" }
 
@@ -55,6 +56,13 @@ ApplicationWindow {
             MenuItem { text: "Highlight Combat"; checkable: true; checked: overlay.highlightCombat; onTriggered: overlay.highlightCombat = checked }
             MenuItem { text: "Show Labels"; checkable: true; checked: overlay.showLabels; onTriggered: overlay.showLabels = checked }
             MenuItem { text: "Show Road Names"; checkable: true; checked: overlay.showRoadNames; onTriggered: overlay.showRoadNames = checked }
+        }
+        Menu {
+            title: "&Tuning"
+            MenuItem { text: "&Zombie Behaviour..."; onTriggered: { tuningDialog.group = "zombies"; tuningDialog.open() } }
+            MenuItem { text: "&People Behaviour..."; onTriggered: { tuningDialog.group = "people"; tuningDialog.open() } }
+            MenuSeparator {}
+            MenuItem { text: "Reset All to Defaults"; onTriggered: win.sim.resetTuning("") }
         }
         Menu {
             title: "&View"
@@ -273,6 +281,11 @@ ApplicationWindow {
         fileMode: FileDialog.OpenFile
         nameFilters: ["Zombie saves (*.zsim)", "All files (*)"]
         onAccepted: win.sim.loadSave(win.sim.urlToPath(selectedFile))
+    }
+    TuningDialog {
+        id: tuningDialog
+        sim: win.sim
+        x: 40; y: 60
     }
     NewWorldDialog {
         id: newWorldDialog

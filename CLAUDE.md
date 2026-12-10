@@ -60,7 +60,8 @@ cmake -S . -B build -DCPZ_TEST_PACK=$PWD/data/fairfax-3km-pack && (cd build && c
 loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits (visual checks). Test aids:
 `--street EYE[,PITCH]`, `--follow human|zombie`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`,
 `--spawn human|zombie,X,Y[,N]` (a group at a spot; shows even while paused), `--avatars FILE`, `--avatar-count N` (0 = sprites only; given above 0 it
-turns 3D people on, otherwise off by default: View > Photo-realistic People), `--hour H` (start a new world at that clock time), `--select-building`;
+turns 3D people on, otherwise off by default: View > Photo-realistic People), `--hour H` (start a new world at that clock time), `--select-building`,
+`--tuning zombies|people` (opens that Tuning dialog);
 env `CPZ_DECAY=spread|D` (zombie decay shown, for screenshots), `CPZ_AVATAR_DEBUG=1` (CPU ms per frame of the 3D people). Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
@@ -94,7 +95,14 @@ This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); m
   `--no-heading`, `--no-moans`, `--no-siege-drive` (`--siege-half-life MIN`, default 30), `--no-siege-crowd`,
   `--no-weapon-tactics`, `--no-melee`, `--no-skill`.
 - People features (BEHAVIOR.md A.4, A.7, A.8, A.10, A.11), same rule: `--no-solid-walls`, `--no-hide-passerby`,
-  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`, `--no-child-care`. `zsim --names N` prints sample names and checks uniqueness.
+  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`, `--no-child-care`.
+- Tuning menu (app): global `SimConfig` values (zombie speed, sight, siege damage; people's sight and escape run speed
+  `HumanRunSpeedMPS`, walking paces stay fractions of `HumanSpeedMPS`). `kTuning` in SimController.cpp lists them; they are
+  applied to each loaded world with `SimulationEngine::SetConfig` (under the engine lock), kept in QSettings `tuning/*`, not saved
+  with the world. Anything that bounds speeds (the step levels) must read the config each step.
+- Step levels (`RunAdaptive`) sample every distance threshold at the closing speed of the pair, so no event is stepped
+  over; `UseThresholdSteps` (`--no-threshold-steps`) adds people's non-zombie thresholds (BEHAVIOR.md A.1). A new
+  distance-triggered behaviour needs its range and closing speed added to `thresholdStep` there, or a swept test. `zsim --names N` prints sample names and checks uniqueness.
 
 ## Efficiency (docs/ARCHITECTURE.md §12)
 - `zsim --profile` prints per-step checks (queries, cells, candidates per query site), phase timers and update-section CPU; `CPZ_OVERLAPS=1` adds overlapping-body samples.

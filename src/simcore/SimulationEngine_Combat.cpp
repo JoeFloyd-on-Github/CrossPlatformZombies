@@ -349,7 +349,7 @@ void SimulationEngine::UpdateBuildings(double dt) {
             const double fit = (std::max)(2.0, outline / SIEGE_WALL_METERS_PER_ZOMBIE);
             attackers = std::pow((std::min)(attackers, fit), SIEGE_CROWD_EXPONENT);
         }
-        b.Health -= (attackers * SIEGE_DAMAGE_PER_ZOMBIE_PER_HOUR * (dt / SECONDS_PER_HOUR) * defense * broken);
+        b.Health -= (attackers * m_Params.Config.SiegeDamagePerZombiePerHour * (dt / SECONDS_PER_HOUR) * defense * broken);
         if (b.Health <= 0) { b.IsDestroyed = true; m_Stats.BuildingsDestroyed++; }
     }
 }

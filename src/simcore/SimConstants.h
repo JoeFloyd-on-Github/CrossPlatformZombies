@@ -294,6 +294,11 @@ const double AWARE_STEP_SECONDS = 5.0;            // Step for entities that coul
 const double SYNC_INTERVAL_SECONDS = 10.0;        // Step levels are re-assigned at least this often (shorter = smaller safety margin, fewer fine entities)
 const double ADAPTIVE_SPEED_MARGIN = 1.1;         // Safety factor on the human + zombie top speeds
 const double ADAPTIVE_FIELD_CELL_METERS = 100.0;
+// Thresholds sampled by the step levels besides human-zombie ones (UseThresholdSteps). For a disc of radius R and a
+// closing speed v, ticks of THRESHOLD_SAMPLE_FACTOR * R / v put a sample inside the disc on every path that passes
+// within half of R of its centre (sqrt(3): the chord at half the radius).
+const double THRESHOLD_SAMPLE_FACTOR = 1.7320508;
+const double ITEM_FIELD_CELL_METERS = 25.0;        // Distance fields for piles and hiding people (finer: their ranges are short)
 const int HUMAN_UPDATE_CHUNK = 32;                 // Humans per work item in the parallel update (~10 us each near zombies)
 const int ZOMBIE_UPDATE_CHUNK = 4;                 // Zombies per work item (~60 us each with line of sight)
 const int PARALLEL_MIN_ITEMS_PER_SLICE = 256;      // Smaller batches run on fewer threads (waking the pool costs ~10 us/thread)  // Distance-field cell for the whole-step near/far test
