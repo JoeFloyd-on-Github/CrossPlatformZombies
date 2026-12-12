@@ -5,8 +5,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
+        experimental: [false]
+        include:
+          - os: macos-latest      # Never built yet; its failure doesn't fail the run (see docs/WORKLOG-windows.md)
+            experimental: true
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
     env:
       # Windows: vcpkg's built GDAL is kept between runs (the first build takes ~30-60 minutes).
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
@@ -50,7 +55,7 @@ jobs:
       - name: Configure and build (Linux, macOS)
         if: runner.os != 'Windows'
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCPZ_TEST_PACK=$PWD/data/fairfax-8km-pack
           cmake --build build --config Release --parallel
           ctest --test-dir build --output-on-failure
 

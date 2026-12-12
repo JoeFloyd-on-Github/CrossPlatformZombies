@@ -46,8 +46,24 @@ are kept, so re-running `zsim fetch` resumes. For very large areas pass `--osm-f
 Linux packages: `qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-shadertools-dev libgdal-dev`.
 
 Windows (MSVC + Ninja, Qt from the Qt installer/aqt, GDAL from vcpkg via `vcpkg.json`): `cmake --preset windows`,
-`cmake --build --preset windows`; programs, DLLs and GDAL/PROJ data land in `build-win/bin`. See `docs/BUILD-windows.md`.
-`<windows.h>` only in `gisdata/Platform.cpp`. Keep code buildable by MSVC: include every standard header you use.
+`cmake --build --preset windows`, `ctest --preset windows`, run inside the MSVC environment (vcvars64.bat; from Git Bash:
+`cmd //c "<vcvars64.bat> && cmake ..."`). Programs, DLLs and GDAL/PROJ data land in `build-win/bin`, so the commands
+below become `build-win/bin/zsim.exe`, `build-win/bin/CrossPlatformZombies.exe`. See `docs/BUILD-windows.md`; the
+Windows bring-up status and next steps are in `docs/WORKLOG-windows.md`.
+
+## Two machines, one repo
+The project is developed on a Linux VM (GCC, system Qt/GDAL; no GPU) and a Windows machine (MSVC, VS Community, Qt
+from aqt, GDAL from vcpkg). Both push to `origin/main`: pull before starting, push when done, don't work on both at once.
+- **Keep both builds working.** On push, CI (`.github/workflows/build.yml`) builds Linux and Windows and runs every
+  test on `data/fairfax-8km-pack` (macOS is experimental and may fail). After pushing, check it:
+  `gh run list`, `gh run view --log-failed`. On Windows, WSL (Ubuntu + the Linux packages above) builds the Linux version locally.
+- Portable code: no `<windows.h>` or POSIX headers outside `gisdata/Platform.cpp` (and the `__linux__` profiler in
+  zsim); include every standard header you use (MSVC's headers include each other less than GCC's); archive only
+  fixed-width types; no GCC extensions (VLAs, statement expressions); paths via `std::filesystem`.
+- Line endings stay LF on both (`.gitattributes`). Region packs, avatar packs and saves are the same files on both.
+- `data/` is gitignored except `data/fairfax-8km-pack` (the test pack). The other packs and `data/avatars/avatars.bin`
+  are copied between machines as zips (`docs/WORKLOG-windows.md`); never commit them. Don't copy `cache/` folders:
+  `world.bin` is rebuilt on first load.
 
 ## Test
 ```
@@ -68,11 +84,15 @@ turns 3D people on, otherwise off by default: View > Photo-realistic People), `-
 `--tuning zombies|people` (opens that Tuning dialog);
 env `CPZ_DECAY=spread|D` (zombie decay shown, for screenshots), `CPZ_AVATAR_DEBUG=1` (CPU ms per frame of the 3D people). Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
-This dev machine is a VM without a GPU: rendering runs on software (llvmpipe); measure frame rates on real hardware.
+The Linux machine is a VM without a GPU: rendering there runs on software (llvmpipe); measure frame rates on real hardware.
+On Windows the app uses Direct3D 11 (`QSG_RHI_BACKEND=opengl|vulkan|d3d12` to compare).
 
 ## Behaviour modules (simcore)
 `docs/BEHAVIOR.md` describes current human and zombie behaviour (Part A) and the requested changes not yet built
 (Part B). Update Part A whenever behaviour changes, and move Part B items over when they are done.
+Behaviour should model the survival tactics of Max Brooks's *The Zombie Survival Guide* (noise draws zombies, silent
+ranged and melee weapons over guns, training and experience matter, sieges, moans that spread, people learning which
+tactics work). Check designs against it and note departures in BEHAVIOR.md; paraphrase it, never quote at length.
 - `SimulationEngine_Homes.cpp` — building doors, capped census homes, per-household home points and addresses.
 - `SimulationEngine_Routing.cpp` — cost grid (10 m) and two-level route planning (grid A* + road graph); stuck re-plans.
 - `SimulationEngine_Cover.cpp` — line of sight, hiding / taking cover / entering buildings.
@@ -135,6 +155,13 @@ SimWorldLoader's output changes**, or stale worlds will load.
 Compare two or more runs per variant (single runs vary a lot). Copy the zsim binary first (`cp build/src/cli/zsim data/runs/zsim_x`)
 when running in the background, so rebuilding doesn't change a run midway. Don't `pkill -f zsim` from a shell whose own
 command line contains "zsim" (it kills itself).
+
+## Working agreements
+- Commit or push only when asked ("commit" means commit only, not push). Commit messages end with the
+  `Co-Authored-By:` line for the model in use.
+- Ask before downloading anything (packs, avatars, tools), stating what, from where and how big.
+- After a change: build, run ctest, and for visible changes take an app `--screenshot` and look at it.
+- Report balance results across 2+ runs per variant, with and without `--legacy` where region data matters.
 
 ## Conventions (carried over from the MFC project)
 - The UI never takes the engine lock to draw: read `GetSnapshot()` / `GetCombatData()`. Other engine locks use `PriorityLock`.

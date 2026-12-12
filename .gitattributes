@@ -1,4 +1,16 @@
+# LF everywhere, also in Windows checkouts (Git for Windows would otherwise convert to CRLF; CLAUDE.md: LF only).
 * text=auto eol=lf
-*.png binary
-*.tif binary
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary data (region packs, avatar packs, saves, images)
+*.tif  binary
+*.tiff binary
 *.gpkg binary
+*.bin  binary
+*.zsim binary
+*.qsb  binary
+*.png  binary
+*.jpg  binary
+*.zip  binary
+*.pbf  binary
