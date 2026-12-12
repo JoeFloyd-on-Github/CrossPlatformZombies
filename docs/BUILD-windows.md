@@ -85,6 +85,11 @@ the PATH, too.
 
 - **`Could NOT find Qt6`**: `QT_ROOT_DIR` isn't set in this prompt, or points at the wrong folder. It should be the
   folder holding `bin\qmake.exe` and `lib\cmake\Qt6`.
+- **aqt puts Qt's folders straight into the `-O` folder and ends with an IO error about `mkspecs\qconfig.pri`:**
+  - This happens with old aqtinstall releases, such as 3.1.18, the last one for Python 3.8. They don't know Qt 6.8.3's
+    archive names.
+  - Either use a newer aqtinstall on a newer Python, or move everything in the `-O` folder into
+    `6.8.3\msvc2022_64`. The files are complete, and Qt's CMake packages work from any folder.
 - **A vcpkg error about the toolchain or `VCPKG_ROOT`**: open a new prompt after `setx`; existing prompts keep
   the old environment.
 - **Compile errors in our code**: MSVC's standard headers include each other differently from GCC's, so a missing

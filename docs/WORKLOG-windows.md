@@ -17,9 +17,27 @@ How the two machines share the repo: `CLAUDE.md` § *Two machines, one repo*.
   then run `CrossPlatformZombies.exe` or `zsim.exe` from it; that tries the app before a local build is set up.
 - **The data tests now run on the 8 km pack** in CI and in `ctest --preset windows`: world cache, homes, sight,
   wall following and items, using `data/fairfax-8km-pack`, the only pack in git. They pass on Linux in about a minute.
-- **Nothing has been run on a real Windows desktop yet.**
+- **First local build on the Windows desktop (2026-12-12), at commit ac80109:**
+  - **set-up:**
+    - VS 2026 Community (MSVC 14.52), with its own CMake and Ninja.
+    - vcpkg cloned into `J:\vcpkg`. The first configure took 11 minutes, building GDAL 3.12.4, PROJ, curl and the rest.
+    - Qt 6.8.3 in `J:\Qt\6.8.3\msvc2022_64`.
+    - `VCPKG_ROOT` and `QT_ROOT_DIR` set as user environment variables. The checkout is `J:\src\CrossPlatformZombies`.
+  - **build:** no errors or warnings.
+  - **tests:** `ctest --preset windows` passed all 6 (world_cache, homes, sight, wallfollow, items, grids) in 47 s.
+  - **zsim:** `zsim.exe --pack data/fairfax-8km-pack --humans 10000 --step 60 --days 0.25` loaded the world
+    cache in 0.3 s and ran in 30 s.
+  - **app:** `--pack data/fairfax-8km-pack --run --camera 30,40,350 --screenshot` runs on Direct3D 11.
+    - The screenshot shows terrain, buildings with windows, road names, people and the side panel.
+    - 3D people loaded from `data/avatars/avatars.bin` (115 bodies).
+    - The status bar read 14 fps and 279 ms per step (100k people, 1 min steps), seconds after loading. That isn't a
+      settled frame rate.
+  - **data:** all the zips listed below are extracted into `data\`.
+  - **aqt:** aqtinstall 3.1.18, the last release for Python 3.8, unpacked Qt 6.8.3 straight into its `-O` folder and
+    stopped with an IO error about `mkspecs\qconfig.pri`. The files were complete, so they were moved into
+    `6.8.3\msvc2022_64` by hand (`docs/BUILD-windows.md`, Troubleshooting).
 
-## Not verified yet (do these first)
+## Not verified yet (items 1–3 done on 2026-12-12, see above)
 
 1. **Local build:** `cmake --preset windows`, `cmake --build --preset windows`, `ctest --preset windows`, inside the
    MSVC environment (`docs/BUILD-windows.md`). The first configure builds GDAL with vcpkg, about 30–60 minutes.
