@@ -76,8 +76,13 @@ void SimController::loadAvatars(const QString& path, int limit) {
             std::fprintf(stderr, "3D people off: %s\n", err.c_str());
             return;
         }
-        std::lock_guard<std::mutex> lk(m_MeshMutex);
-        m_Avatars = std::move(lib);
+        {
+            std::lock_guard<std::mutex> lk(m_MeshMutex);
+            m_Avatars = std::move(lib);
+        }
+        std::fprintf(stderr, "3D people: loaded %s\n", file.c_str());
+        // Enable the View menu item (the destructor joins this thread, so `this` outlives the queued call).
+        QMetaObject::invokeMethod(this, [this] { emit settingsChanged(); }, Qt::QueuedConnection);
     });
 }
 

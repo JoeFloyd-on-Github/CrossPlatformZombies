@@ -1,4 +1,6 @@
 #include <QCommandLineParser>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
@@ -9,6 +11,28 @@
 #include "MapItem.h"
 #include "Platform.h"
 #include "SimController.h"
+
+namespace {
+
+// The default avatar pack (data/avatars/avatars.bin) is relative to the checkout, not to wherever the app was started
+// (a shortcut, or the full path to build-win/bin). If it isn't in the current folder, look beside the region pack
+// (<data>/<pack>/../avatars) and up from the program's folder (build-win/bin, build/src/app). A path given with
+// --avatars is used as it is.
+QString FindAvatarPack(const QString& path, bool given, const QString& pack) {
+    if (given || QFileInfo::exists(path)) return path;
+    QStringList candidates;
+    if (!pack.isEmpty()) candidates << QDir(pack).absoluteFilePath("../avatars/avatars.bin");
+    QDir dir(QCoreApplication::applicationDirPath());
+    for (int up = 0; up < 5; ++up) {
+        candidates << dir.absoluteFilePath(path);
+        if (!dir.cdUp()) break;
+    }
+    for (const QString& c : candidates)
+        if (QFileInfo::exists(c)) return QDir::cleanPath(c);
+    return path;
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     gisdata::AttachParentConsole();   // Windows: show printed messages in the console it was started from
@@ -154,7 +178,8 @@ int main(int argc, char* argv[]) {
         }
     });
 
-    controller.loadAvatars(cli.value(avatarsOpt), cli.value(avatarCountOpt).toInt());
+    controller.loadAvatars(FindAvatarPack(cli.value(avatarsOpt), cli.isSet(avatarsOpt), cli.value(packOpt)),
+                           cli.value(avatarCountOpt).toInt());
     if (cli.isSet(openOpt)) controller.loadSave(cli.value(openOpt));
     else if (cli.isSet(packOpt))
         controller.loadPack(cli.value(packOpt), cli.value(humansOpt) == "census" ? -1 : cli.value(humansOpt).toInt(),

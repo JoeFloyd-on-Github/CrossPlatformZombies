@@ -34,7 +34,7 @@ class SimController : public QObject {
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY settingsChanged)
     Q_PROPERTY(bool slowMo READ slowMo WRITE setSlowMo NOTIFY settingsChanged)
     Q_PROPERTY(bool showAvatars READ showAvatars WRITE setShowAvatars NOTIFY settingsChanged)   // 3D people (off: sprites only)
-    Q_PROPERTY(bool avatarsAvailable READ avatarsAvailable NOTIFY settingsChanged)              // A limit above 0 was given
+    Q_PROPERTY(bool avatarsAvailable READ avatarsAvailable NOTIFY settingsChanged)              // A limit above 0 and the pack loaded
     Q_PROPERTY(bool slowMoActive READ slowMoActive NOTIFY statusChanged)
     Q_PROPERTY(bool combatInFocus READ combatInFocus NOTIFY statusChanged)
     Q_PROPERTY(QVariantList statGroups READ statGroups NOTIFY statusChanged)
@@ -124,7 +124,7 @@ public:
     int avatarLimit() const { return m_AvatarLimit; }           // Configured limit (sizes the GPU palette)
     bool showAvatars() const { return m_ShowAvatars; }          // View menu switch: draw the 3D bodies or only sprites
     void setShowAvatars(bool on) { if (m_ShowAvatars.exchange(on) != on) emit settingsChanged(); }
-    bool avatarsAvailable() const { return m_AvatarLimit > 0; }
+    bool avatarsAvailable() const { return avatars() != nullptr; }   // Greys out the View menu item until the pack has loaded
     // --avatar-count given on the command line: show them whatever the remembered menu setting says.
     Q_INVOKABLE bool avatarsRequested() const { return m_AvatarsRequested; }
     void setAvatarsRequested(bool on) { m_AvatarsRequested = on; }
