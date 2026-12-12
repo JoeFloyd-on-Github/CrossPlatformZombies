@@ -163,7 +163,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -501,6 +501,8 @@ void SimController::UpdateStatus() {
             Row("Avg Group Size", Num(s.AvgGroupSize, 1)),
             Row("Resource Shares", Count(s.ResourceShares), "Times food, water, ammo or a gun was shared"),
             Row("Children Fed", Count(s.ChildCareShares), "Times an adult gave a child food or water from what they carried"),
+            Row("Scavenging Trips", QString("%1  (%2 bldgs, %3 d food)").arg(Count(s.ScavengeTrips), Num(s.ScavengeBuildingsPerTrip, 1), Num(s.ScavengeFoodHome, 1)),
+                "Scavenging trips ended since the world was loaded, with the mean number of buildings tried on each and the food (days) carried home"),
             Row("Thefts", Count(s.Thefts), "Betrayals: supplies stolen from a group member"),
             Row("Desertions", Count(s.Desertions), "Betrayers who left their group"),
             Row("Violent Betrayals", Count(s.ViolentBetrayals), "Group members shot by another member"),

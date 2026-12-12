@@ -87,12 +87,43 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
 - **At home** (`GOAL_AT_HOME`): stay inside and recover. A person at home leaves only:
   - to escort a group leader who sets off to scavenge;
   - to fetch a missing family member, while phones work (`CommsUp`);
-  - to scavenge, **only by day, age 13 or over, with less than 1 day of food (or of water after day 5), and only if
-    the home's store of what they lack is empty** (`SCAVENGE_FOOD_DAYS`).
+  - to scavenge, **only by day, at age 13 or over**, when one of these holds (`UseScavengeTrigger`, off with
+    `--no-scavenge-trigger` or `--legacy`):
+    - **Short:** supply under 2 days (`SCAVENGE_CRITICAL_DAYS`), rested or not, unless exhausted (energy under
+      25%, `REST_START_ENERGY`);
+    - **Rested** (energy at least 90%, `SCAVENGE_RESTED_ENERGY`) and supply under 4 days (`SCAVENGE_TOPUP_DAYS`:
+      a full load less a day's margin, so someone back from a full trip doesn't set out again at once). Only when
+      it's quiet:
+      - no zombie seen in the last 30 minutes (`SCAVENGE_QUIET_SECONDS`, their own sightings while out);
+      - and none in sight from where they are within the zombie sight range (300 m by default; Tuning), since
+        such a zombie could spot them.
+    - *Supply* is the days of food (and of water, once the taps fail on day 5) that they carry, plus their share
+      of the base's store: the store divided by the residents inside.
+    - Without the trigger (MFC rule): only with less than 1 day of food (or of water after day 5), and only if the
+      base's store of what they lack is empty (`SCAVENGE_FOOD_DAYS`).
 - **Scavenge** (`GOAL_SCAVENGE`): pick a random building within 800 m (`SCAVENGE_SEARCH_METERS`), using up to 25
   random probes. Skip barricaded buildings, and locked homes unless desperate (half a day without food or water).
-  Walk in through the door, stay up to 30 minutes, then go home. Guns and ammo are taken only if the building
-  happens to have some.
+  Walk in through the door. What the building holds is taken up to the carrying limits: food and water up to
+  5 days each (`MAX_CARRY_*`), guns, ammunition, bows, arrows and hand weapons if it happens to have them.
+  - **Rounds** (`UseScavengeRounds`, off with `--no-scavenge-rounds` or `--legacy`):
+    - A trip tries to come back with full loads of food and water.
+    - Each building is searched for 10 minutes (`SCAVENGE_BUILDING_SECONDS`). Then they go on to the next building:
+      - It must be one they haven't tried on this trip, within 800 m of their base, and one they may enter. They
+        force a locked home only when desperate, as before.
+      - First choice: the nearest such building within 250 m (`SCAVENGE_NEXT_METERS`, 40 random probes).
+      - Failing that: the nearest such shop, workplace or school, since most homes are locked.
+      - A barricaded building is passed over in the same way.
+    - They head home at once when full. Otherwise they head home when any of these happens:
+      - the trip has lasted 4 hours (`SCAVENGE_TRIP_HOURS`);
+      - it is an hour before dusk (`SCAVENGE_HOME_BEFORE_DUSK_HOURS`);
+      - their energy falls below 40% (`SCAVENGE_MIN_ENERGY`);
+      - they have tried 12 buildings (`SCAVENGE_MAX_BUILDINGS`);
+      - no further building is found.
+    - The list of buildings tried isn't saved.
+    - The stats pane's Scavenging Trips row (zsim `scavenge_trips`, `scavenge_buildings_per_trip`,
+      `scavenge_food_home`) counts finished trips, with the mean number of buildings tried on each and the food carried home.
+  - **Without rounds** (the MFC behaviour): they stay up to 30 minutes, or until they carry 2.5 days of food and of
+    water, then go home, even when the building held little or nothing.
 - **Go home / to shelter**: walk the route home, join a group leader heading to the same shelter, keep pace with
   family. At the door: enter.
 - **Commute and school** (`SimulationEngine_Population.cpp`, `OutingKind`): on day 0, adults go to work (LODES
@@ -109,7 +140,14 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
   (`SIGHT_CHECKS_PER_HUMAN`), and only zombies actually visible count.
 - **Noticing.** A person who isn't already alert notices visible zombies at 0.05 per second, faster when they are
   close. A zombie hunting the person within 30 m is always noticed. Noticing sets `RefugeTimer` to 120 s
-  (`HUMAN_ALERT_SECONDS`), and the person stays alert ("panicked") while it runs.
+  (`HUMAN_ALERT_SECONDS`), and the person stays alert ("panicked", shown as Alarmed) while it runs.
+- **Calming down** (`UseCalmDown`, off with `--no-calm-down` or `--legacy`):
+  - Once alert, a person's alarm is renewed only by a threat: a zombie in sight close enough to notice them (half
+    the zombie sight range, 150 m by default; `MOVE_ON_IGNORE_FRACTION`), or one hunting them.
+  - Zombies merely in sight farther off let the 120 s run out. The person then goes back to their goal and, for
+    10 minutes (`MOVE_ON_SECONDS`, as after hiding), ignores zombies too far off to notice them.
+  - Without this, any zombie in sight renewed the alarm, so people fled for as long as one was visible, often
+    for hours once zombies were about.
 - **Sheltered** people (inside an intact building, at home or waiting) ignore zombies more than 15 m away and stay
   put. Armed sheltered people shoot.
 - **Fight.** An armed person (gun and ammo) fights if a noticed zombie is within gun range (60 m), or within
@@ -1002,3 +1040,52 @@ mean.
   notice range), 33 were gone in the first half hour and 39 in two hours; the other 11 lay where nobody who
   wanted them came by.
 - **No measurable cost**: step times follow the size of the outbreak, not the feature.
+
+### B.17 Results: calming down and scavenging rounds (2026-12-12, Windows)
+Two runs per variant. "Before" means `--no-calm-down --no-scavenge-rounds`.
+
+**Scavenging, 8 km Fairfax, 10,000 people, 5-minute steps, 4 days**
+
+| | Trips | Buildings per trip | Food carried home |
+|---|---|---|---|
+| Rounds | 1,645 / 1,513 | 1.63 / 1.55 | 4.82 / 4.84 days |
+| Before | 1,883 / 1,982 | 1.00 / 0.98 | 3.69 / 3.91 days |
+
+**Scavenging, 3 km Fairfax, census population (about 64,000 people), 1-minute steps, 6 hours**
+
+| | Trips | Buildings per trip | Food carried home |
+|---|---|---|---|
+| Rounds | 11,017 / 10,938 | 6.3 | 2.2 days |
+| Before | 26,193 / 28,396 | 1.0 | 0.9 days |
+
+- In the dense case, the buildings nearby are soon emptied, so trips go on from building to building.
+- The first version of the rounds ended 40% of trips after one building: "no next building found" (most homes are
+  locked) or "already tired". Two changes fixed that: the fallback to the nearest shop, workplace or school, and
+  resting to 60% before setting out. After them, 96% of trips ended with full loads.
+
+**Fleeing, 3 km Fairfax, 10,000 people, 300 zombies, 1-minute steps, 1 day** (hourly samples)
+
+| | Mean fleeing | Peak fleeing |
+|---|---|---|
+| Calm down | 66 / 71 | 378 / 422 |
+| Before | 86 / 95 | 485 / 548 |
+
+Infections varied too much between runs to compare: 275 and 417 with calming down, 304 and 307 before.
+
+**Step times:** no slowdown was seen. Eight runs shared the machine, so the timings are rough.
+**The scavenging trigger** (`UseScavengeTrigger`), against `--no-scavenge-trigger`. Two runs each; rounds and
+calming down are on in both.
+
+| | Trips | Buildings per trip | Food carried home | Infected |
+|---|---|---|---|---|
+| 8 km, 10,000 people, 10 zombies, 4 days: trigger | 8,494 / 7,688 | 1.9 / 1.6 | 4.83 / 4.89 | 40 / 20 |
+| 8 km: trigger with the quiet rule | 7,830 / 7,573 | 1.7 / 1.8 | 4.89 / 4.87 | 20 / 17 |
+| 8 km: old trigger | 1,488 / 1,425 | 1.7 / 1.6 | 4.77 / 4.76 | 27 / 21 |
+| 3 km, 10,000 people, 300 zombies, 2 days: trigger | 4,298 / 4,674 | 3.5 / 4.2 | 4.34 / 4.18 | 467 / 433 |
+| 3 km: trigger with the quiet rule | 4,470 / 5,147 | 3.9 / 4.5 | 4.26 / 4.09 | 263 / 317 |
+| 3 km: old trigger | 1,015 / 842 | 1.9 / 2.1 | 3.95 / 3.91 | 224 / 289 |
+
+Rested people now go out to top up before they run short, so there are 4–5 times as many trips. With zombies
+about, infections rise by about 70%: more people are outside. The quiet rule (topping up only when no zombie
+has been seen for 30 minutes and none is in sight) brings infections back to the old level (263 / 317, against 224 / 289),
+with as many trips as before.

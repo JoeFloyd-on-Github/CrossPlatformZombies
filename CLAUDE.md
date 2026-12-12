@@ -119,7 +119,8 @@ tactics work). Check designs against it and note departures in BEHAVIOR.md; para
   `--no-heading`, `--no-moans`, `--no-siege-drive` (`--siege-half-life MIN`, default 30), `--no-siege-crowd`,
   `--no-weapon-tactics`, `--no-melee`, `--no-skill`.
 - People features (BEHAVIOR.md A.4, A.7, A.8, A.10, A.11), same rule: `--no-solid-walls`, `--no-hide-passerby`,
-  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`, `--no-child-care`.
+  `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`, `--no-child-care`, `--no-calm-down` (A.4),
+  `--no-scavenge-rounds` and `--no-scavenge-trigger` (A.3).
 - Tuning menu (app): global `SimConfig` values (zombie speed, sight, siege damage; people's sight and escape run speed
   `HumanRunSpeedMPS`, walking paces stay fractions of `HumanSpeedMPS`). `kTuning` in SimController.cpp lists them; they are
   applied to each loaded world with `SimulationEngine::SetConfig` (under the engine lock), kept in QSettings `tuning/*`, not saved

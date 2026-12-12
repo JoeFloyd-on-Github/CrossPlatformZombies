@@ -514,6 +514,10 @@ private:
     void SteerFromSound(const Human& h, double& dirX, double& dirY) const;   // Drop (part of) the heading towards it
     std::atomic<long> m_HeardThisStep{ 0 }, m_SoundReplansThisStep{ 0 };
     std::atomic<long> m_SpearsMade{ 0 }, m_BowsMade{ 0 }, m_ArrowsMade{ 0 };
+    // Scavenging trips since the world was loaded (not saved): trips ended, buildings tried on them,
+    // food (hundredths of a day) carried when they turned for home
+    std::atomic<long> m_ScavengeTrips{ 0 }, m_ScavengeBuildings{ 0 };
+    std::atomic<long long> m_ScavengeFoodCentidays{ 0 };
     double MeleeStrength(const Human& h) const;       // Weapon x age x health x energy x skill
     int MeleeCapacity(const Human& h) const;          // Zombies at once they expect to beat
     int ChooseWeapon(const Human& h, int self, int nClose, bool sheltered) const;

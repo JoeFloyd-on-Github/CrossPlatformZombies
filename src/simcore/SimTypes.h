@@ -76,6 +76,8 @@ struct SimStats {
     long GroupsActive = 0, HumansInGroups = 0;
     double AvgGroupSize = 0.0;
     long ChildCareShares = 0;
+    long ScavengeTrips = 0;            // Scavenging trips ended since the world was loaded
+    double ScavengeBuildingsPerTrip = 0.0, ScavengeFoodHome = 0.0;   // Their mean buildings tried / food (days) carried home
     long ThresholdHumans = 0;   // People on a shorter tick for a threshold other than zombies (peak per step; UseThresholdSteps)   // Times an adult gave a child food or water from what they carried (UseChildCare)
     long ResourceShares = 0, Thefts = 0, Desertions = 0, Abandonments = 0, ViolentBetrayals = 0, KilledByHumans = 0;
     long HotEntities = 0;       // Entities on the "aware" (5 s) step level in the last step (peak over its sync intervals)
@@ -421,6 +423,10 @@ struct Human {
     double GoalBestDist = 1e18;     // Closest approach so far (detects being stuck on the road network)
     double GoalStuckSeconds = 0;
     double CrossCountrySeconds = 0; // > 0: head straight for the goal instead of following roads
+    // The scavenging trip under way (UseScavengeRounds). Not saved: after loading, a trip carries on with an empty list.
+    double ScavengeTripStart = -1;  // Sim seconds the trip began
+    int ScavengeVisited[SCAVENGE_MAX_BUILDINGS] = {};   // Buildings searched (or found barred) on this trip
+    int ScavengeVisitedCount = 0;
     int ShelterBuildingID = -1;     // Where to spend the night (group shelter, else home)
     // Planned road route (from SimRoadGraph) toward the current goal
     std::vector<SimPoint> Route;
@@ -545,6 +551,14 @@ struct SimParams {
                                       // human-zombie ones (off = those are sampled at whatever level zombies set)
     bool UseChildCare = true;         // Adults never abandon a child of their family or group they are with, and feed
                                       // them from what they carry (BEHAVIOR.md A.4)
+    bool UseCalmDown = true;          // Once alarmed, only a zombie near enough to notice them (or hunting them) keeps
+                                      // the alarm going; calm again, distant zombies are ignored for a while (BEHAVIOR.md A.1;
+                                      // off = any zombie in sight renews the alarm)
+    bool UseScavengeTrigger = true;   // People set out to scavenge when short (under 2 days' supply, unless exhausted) or rested
+                                      // (90%+) and under 4 days; supply includes their share of the base's store (BEHAVIOR.md A.3;
+                                      // off = only when out of food or water with the base's store empty)
+    bool UseScavengeRounds = true;    // A scavenging trip goes from building to building until they carry full loads of
+                                      // food and water, or time, daylight or energy runs out (BEHAVIOR.md A.13; off = one building)
     bool UseGroundItems = true;       // People pick up what lies on the ground (and go to get what they see); the fallen drop all they carry
     bool UseWeaponCrafting = true;    // People at home make spears, bows and arrows (needs UseWeaponTactics; B.11)
     bool UseKinAlignment = true;      // Families/groups near each other head the same way: flee together, walk home behind

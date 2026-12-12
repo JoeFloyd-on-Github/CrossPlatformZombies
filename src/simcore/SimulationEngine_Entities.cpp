@@ -1,5 +1,6 @@
 #include "SimulationEngine.h"
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 // Family members and fellow members of h's groups (those whose strongest group is that group). These are the only people the
@@ -209,6 +210,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         double awayX = 0.0, awayY = 0.0;
         double nearestSeen = 1e300;
         int seen = 0;
+        bool huntedSeen = false;   // A zombie in sight is hunting this person
         // Zombies in range, nearest first; with line of sight only the nearest few are checked (and seen).
         std::pair<double, int> inRange[32];
         int nInRange = 0;
@@ -242,6 +244,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             }
             ++seen;
             if (d < nearestSeen) nearestSeen = d;
+            if (z.State == Z_HUNTING && z.TargetHumanID == i) huntedSeen = true;
             const double dx = h.X - z.X, dy = h.Y - z.Y;
             if (d > 1e-6) {
                 const double w = 1.0 / (std::max)(d, 1.0);   // Nearer zombies push harder
@@ -249,7 +252,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             }
         }
 
-        if (sheltered && nearestSeen > SHELTER_ALERT_METERS) { seen = 0; awayX = awayY = 0.0; nearestSeen = 1e300; }
+        if (sheltered && nearestSeen > SHELTER_ALERT_METERS) { seen = 0; awayX = awayY = 0.0; nearestSeen = 1e300; huntedSeen = false; }
 
         // Humans aren't always watching: an unalerted human notices zombies in range at a per-second rate,
         // so at night (25 m detection) a zombie can get close before it's seen. Alert humans keep tracking.
@@ -270,6 +273,11 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 }
             }
             noticed = alreadyAlert || roll(t_rng) < 1.0 - std::exp(-rate * dtSeconds);
+            // Calming down (UseCalmDown): once alarmed, only a threat keeps the alarm going: a zombie close enough to
+            // notice them, or one hunting them. Zombies merely in sight far off let the alarm run out
+            // (HUMAN_ALERT_SECONDS). Without this, any zombie in sight renewed it, and people fled for as long as one was visible.
+            if (alreadyAlert && m_Params.UseCalmDown && !huntedSeen &&
+                nearestSeen > m_Params.Config.ZombieDetect_Open * MOVE_ON_IGNORE_FRACTION) noticed = false;
         }
         if (!h.IsPanicked && h.Evasion != EVADE_NONE && h.RefugeTimer <= 0.0) { h.Evasion = EVADE_NONE; h.EvadeRoute.clear(); h.EvadeTimer = 0; }   // Calm again
         if (h.MoveOnSeconds > 0.0) {
@@ -279,7 +287,11 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
         }
         if (noticed) h.RefugeTimer = HUMAN_ALERT_SECONDS;
         else if (h.RefugeTimer > 0.0) h.RefugeTimer = (std::max)(0.0, h.RefugeTimer - dtSeconds);
+        const bool wasPanicked = h.IsPanicked;
         h.IsPanicked = h.RefugeTimer > 0.0;
+        // Calmed down: carry on with what they were doing, not alarmed again at once by the same distant zombies
+        // (as when moving on after hiding; MOVE_ON_SECONDS).
+        if (wasPanicked && !h.IsPanicked && m_Params.UseCalmDown) h.MoveOnSeconds = MOVE_ON_SECONDS;
 
         // The lesson of gunfire: their shots drew zombies (DeliverSounds), and now more are about than when they
         // started shooting. Only within LESSON_WINDOW_SECONDS of the last shot; after that they don't connect the two.
@@ -426,6 +438,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
             h.Energy = (std::min)(1.0, h.Energy + REST_RECOVERY_PER_HOUR * dtSeconds / SECONDS_PER_HOUR);
         }
         else {
+            if (h.State == STATE_FLEEING && m_Params.UseCalmDown) h.State = STATE_ROAMING;   // Not shown fleeing once calm
             effortMeters = PursueGoal(h, i, currentSpeed, dtSeconds, t_rng);
             energyMultiplier = 1.0;
         }
@@ -567,18 +580,77 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         const int target = m_Params.UseBuildingAccess ? IntactBuildingAt(h.GoalX, h.GoalY) : -1;
         // Looters force a locked door only when desperate (no food or water for a while).
         const bool desperate = h.TimeWithoutFood >= SCAVENGE_FORCE_AFTER_DAYS || h.TimeWithoutWater >= SCAVENGE_FORCE_AFTER_DAYS;
+        // Scavenging rounds (UseScavengeRounds): each trip tries to come back with full loads of food and water, going on
+        // from building to building until it does, or until time, daylight or energy runs short.
+        const bool rounds = m_Params.UseScavengeRounds;
+        const int here = target >= 0 ? target : IntactBuildingAt(h.GoalX, h.GoalY);
+        auto full = [&]() { return h.FoodDays >= MAX_CARRY_FOOD_DAYS - 0.25 && h.WaterDays >= MAX_CARRY_WATER_DAYS - 0.25; };
+        auto remember = [&]() {
+            if (here >= 0 && h.ScavengeVisitedCount < SCAVENGE_MAX_BUILDINGS) h.ScavengeVisited[h.ScavengeVisitedCount++] = here;
+        };
+        auto endTrip = [&]() {
+            m_ScavengeTrips++; m_ScavengeBuildings += h.ScavengeVisitedCount;
+            m_ScavengeFoodCentidays += (long long)std::llround(h.FoodDays * 100.0);
+            h.ScavengeTripStart = -1.0; h.ScavengeVisitedCount = 0;
+            setGoal(GOAL_GO_HOME, -1);
+            return 0.0;
+        };
+        // Done with this building (searched, or barred): on to the nearest one round here not tried yet on this trip,
+        // within reach of their base; home when the trip is over or there's none.
+        auto moveOn = [&]() {
+            remember();
+            const bool late = IsNight() || m_Params.CurrentTimeOfDay >= DUSK_HOUR - SCAVENGE_HOME_BEFORE_DUSK_HOURS;
+            const bool longOut = h.ScavengeTripStart >= 0.0 && SimSeconds() - h.ScavengeTripStart > SCAVENGE_TRIP_HOURS * SECONDS_PER_HOUR;
+            if (full() || late || longOut || h.Energy < SCAVENGE_MIN_ENERGY || h.ScavengeVisitedCount >= SCAVENGE_MAX_BUILDINGS) return endTrip();
+            int best = -1;
+            double bestD = 1e300;
+            auto consider = [&](int bi) {
+                if (bi < 0 || bi == baseIdx || bi == best || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) return;
+                const SimBuilding& b = m_Buildings[bi];
+                const double bd = FastHypot(b.DoorX - h.X, b.DoorY - h.Y);
+                if (bd >= bestD || FastHypot(b.DoorX - baseX, b.DoorY - baseY) > SCAVENGE_SEARCH_METERS) return;
+                if (std::find(h.ScavengeVisited, h.ScavengeVisited + h.ScavengeVisitedCount, bi) != h.ScavengeVisited + h.ScavengeVisitedCount) return;
+                const AccessResult acc = AccessFor(h, bi);
+                if (acc == ACCESS_NO || (acc == ACCESS_BREAK_IN && !desperate)) return;
+                bestD = bd; best = bi;
+            };
+            // Nearby first (any building they may enter: open homes too), by random probes round here.
+            std::uniform_real_distribution<double> off(-SCAVENGE_NEXT_METERS, SCAVENGE_NEXT_METERS);
+            for (int attempt = 0; attempt < 40; ++attempt) {
+                const int gi = GetGridIdx(h.X + off(rng), h.Y + off(rng));
+                if (gi >= 0) consider(WorldGrid[gi].BuildingRefID);
+            }
+            // None: homes are mostly locked, so look further, at the nearest shop, workplace or school (open until barricaded).
+            if (best < 0) {
+                for (int bi : m_ShopBuildings) consider(bi);
+                for (int bi : m_WorkBuildings) consider(bi);
+            }
+            if (best < 0) return endTrip();
+            h.GoalX = m_Buildings[best].DoorX; h.GoalY = m_Buildings[best].DoorY;
+            h.GoalBestDist = 1e18; h.GoalStuckSeconds = 0.0; h.CrossCountrySeconds = 0.0;
+            return 0.0;
+        };
         if (target >= 0 && h.InsideBuilding != target) {
             if (d > DOOR_ENTER_METERS && h.WallBuilding != target) return walkTo(h.GoalX, h.GoalY, walk);   // Its wall is its door
             if (!TryEnter(h, target, dtSeconds, desperate)) {
                 if (h.BreakInBuilding == target) { h.State = STATE_SCAVENGING; return 0.0; }   // Still forcing the door
-                setGoal(GOAL_GO_HOME, -1);                                                     // Barricaded: try elsewhere later
-                return 0.0;
+                if (rounds) return moveOn();                                                   // Barricaded: try the next one
+                remember(); return endTrip();                                                  // Barricaded: try elsewhere later
             }
+        }
+        if (rounds && (target >= 0 || d <= GOAL_ARRIVE_METERS)) {
+            // Searching: what's here is taken as they stand in it (start of the step). Full: home; else search a
+            // while, then on to the next building.
+            h.GoalStuckSeconds += dtSeconds;
+            h.State = STATE_SCAVENGING;
+            if (full()) { remember(); return endTrip(); }
+            if (h.GoalStuckSeconds >= SCAVENGE_BUILDING_SECONDS) return moveOn();
+            return 0.0;
         }
         if (target >= 0 || d <= GOAL_ARRIVE_METERS) {
             // Scavenging happens while standing in a building; give it a little time, then head back.
             h.GoalStuckSeconds += dtSeconds;
-            if (h.GoalStuckSeconds > 1800.0 || (h.FoodDays >= SHARE_SPARE_FOOD_DAYS && h.WaterDays >= SHARE_SPARE_WATER_DAYS)) setGoal(GOAL_GO_HOME, -1);
+            if (h.GoalStuckSeconds > 1800.0 || (h.FoodDays >= SHARE_SPARE_FOOD_DAYS && h.WaterDays >= SHARE_SPARE_WATER_DAYS)) { remember(); endTrip(); }   // (counted for the stats only)
             h.State = STATE_SCAVENGING;
             return 0.0;
         }
@@ -612,29 +684,58 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             }
             if (missing >= 0) { setGoal(GOAL_FIND_FAMILY, missing); return 0.0; }
         }
-        // Out of food or water and nothing left here: go scavenging (by day, teenagers and adults).
-        if (!IsNight() && h.Age >= CHILD_AGE &&
-            (h.FoodDays < SCAVENGE_FOOD_DAYS || (h.WaterDays < SCAVENGE_FOOD_DAYS && m_Params.TotalSimDays >= WATER_PRESSURE_FAIL_DAY))) {
-            bool homeEmpty = true;
+        // Go scavenging (by day, teenagers and adults).
+        const bool tapsOn = m_Params.TotalSimDays < WATER_PRESSURE_FAIL_DAY;
+        bool goOut;
+        if (m_Params.UseScavengeTrigger) {
+            // Rested, or short of something critical (UseScavengeTrigger). Supply counts what they carry and their share of
+            // the base's store; while the taps run, water is no concern.
+            double food = h.FoodDays, water = tapsOn ? 1e9 : h.WaterDays;
             if (baseIdx >= 0) {
                 const SimBuilding& b = m_Buildings[baseIdx];
-                homeEmpty = (h.FoodDays < SCAVENGE_FOOD_DAYS && b.FoodStoreDays <= 0.0) || (h.WaterDays < SCAVENGE_FOOD_DAYS && b.BottledWaterDays <= 0.0);
+                const double sharers = (std::max)(1, b.ResidentOccupants);
+                food += b.FoodStoreDays / sharers;
+                if (!tapsOn) water += b.BottledWaterDays / sharers;
             }
-            if (homeEmpty) {
-                std::uniform_real_distribution<double> off(-SCAVENGE_SEARCH_METERS, SCAVENGE_SEARCH_METERS);
-                for (int attempt = 0; attempt < 25; ++attempt) {
-                    int gi = GetGridIdx(h.X + off(rng), h.Y + off(rng));
-                    if (gi < 0) continue;
-                    int bi = WorldGrid[gi].BuildingRefID;
-                    if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
-                    const AccessResult acc = AccessFor(h, bi);
-                    if (acc == ACCESS_NO) continue;   // Barricaded by others
-                    if (acc == ACCESS_BREAK_IN && h.TimeWithoutFood < SCAVENGE_FORCE_AFTER_DAYS &&
-                        h.TimeWithoutWater < SCAVENGE_FORCE_AFTER_DAYS) continue;   // Locked: only worth forcing when desperate
-                    h.GoalX = m_Buildings[bi].DoorX; h.GoalY = m_Buildings[bi].DoorY;   // In through the front door
-                    setGoal(GOAL_SCAVENGE, -1);
-                    return 0.0;
-                }
+            const double supply = (std::min)(food, water);
+            const bool critical = supply < SCAVENGE_CRITICAL_DAYS && h.Energy >= REST_START_ENERGY;   // Not when exhausted
+            bool topUp = !critical && supply < SCAVENGE_TOPUP_DAYS && h.Energy >= SCAVENGE_RESTED_ENERGY && !IsNight();
+            // ...and only when it's quiet: no zombie seen lately, and none in sight from here that could spot them.
+            if (topUp && SimSeconds() - h.LastZombieSeenSeconds <= SCAVENGE_QUIET_SECONDS) topUp = false;
+            if (topUp) {
+                const double range = m_Params.Config.ZombieDetect_Open;
+                const int myBuilding = IntactBuildingAt(h.X, h.Y);   // Looking out of their own windows
+                m_ZombieOcc.ForEachNearest(h.X, h.Y, range, [&](int zi, double) {
+                    const Zombie& z = Zombies[zi];
+                    if (!z.IsActive) return range;
+                    if (!m_Params.UseLineOfSight || SightDistance(h.X, h.Y, z.X, z.Y, myBuilding, -1) >= 0.0) { topUp = false; return 0.0; }
+                    return range;
+                }, SimProfile::Q_OTHER);
+            }
+            goOut = critical || topUp;
+        } else {
+            // MFC rule: out of food or water and nothing left here.
+            goOut = h.FoodDays < SCAVENGE_FOOD_DAYS || (h.WaterDays < SCAVENGE_FOOD_DAYS && !tapsOn);
+            if (goOut && baseIdx >= 0) {
+                const SimBuilding& b = m_Buildings[baseIdx];
+                goOut = (h.FoodDays < SCAVENGE_FOOD_DAYS && b.FoodStoreDays <= 0.0) || (h.WaterDays < SCAVENGE_FOOD_DAYS && b.BottledWaterDays <= 0.0);
+            }
+        }
+        if (!IsNight() && h.Age >= CHILD_AGE && goOut) {
+            std::uniform_real_distribution<double> off(-SCAVENGE_SEARCH_METERS, SCAVENGE_SEARCH_METERS);
+            for (int attempt = 0; attempt < 25; ++attempt) {
+                int gi = GetGridIdx(h.X + off(rng), h.Y + off(rng));
+                if (gi < 0) continue;
+                int bi = WorldGrid[gi].BuildingRefID;
+                if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
+                const AccessResult acc = AccessFor(h, bi);
+                if (acc == ACCESS_NO) continue;   // Barricaded by others
+                if (acc == ACCESS_BREAK_IN && h.TimeWithoutFood < SCAVENGE_FORCE_AFTER_DAYS &&
+                    h.TimeWithoutWater < SCAVENGE_FORCE_AFTER_DAYS) continue;   // Locked: only worth forcing when desperate
+                h.GoalX = m_Buildings[bi].DoorX; h.GoalY = m_Buildings[bi].DoorY;   // In through the front door
+                h.ScavengeTripStart = SimSeconds(); h.ScavengeVisitedCount = 0;      // A new trip (UseScavengeRounds)
+                setGoal(GOAL_SCAVENGE, -1);
+                return 0.0;
             }
         }
         return stayInside();

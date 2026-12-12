@@ -205,6 +205,21 @@ const double GOAL_STUCK_SECONDS = 1800.0;         // Legacy (MFC) movement only:
 const double FAMILY_HOME_RADIUS_METERS = 60.0;    // A family member this close to home counts as home
 const double SCAVENGE_FOOD_DAYS = 1.0;            // Leave shelter to scavenge below this much food or water
 const double SCAVENGE_SEARCH_METERS = 800.0;
+// Scavenging rounds (UseScavengeRounds): a trip goes from building to building until they carry full loads of food and
+// water (MAX_CARRY_*), then heads back. It also ends at any of the limits below. Buildings already searched on this trip
+// are skipped.
+const double SCAVENGE_BUILDING_SECONDS = 600.0;    // Time spent searching each building
+const double SCAVENGE_NEXT_METERS = 250.0;         // The next building is looked for this far round the last one
+const double SCAVENGE_TRIP_HOURS = 4.0;            // Longest trip
+const double SCAVENGE_HOME_BEFORE_DUSK_HOURS = 1.0; // Head back this long before dusk
+const double SCAVENGE_MIN_ENERGY = 0.4;            // Head back when energy falls below this
+// What starts a trip (UseScavengeTrigger). Supply = days carried + their share of the base's store.
+const double SCAVENGE_CRITICAL_DAYS = 2.0;         // Below this much food or water: go, rested or not (unless exhausted)
+const double SCAVENGE_RESTED_ENERGY = REST_END_ENERGY;   // Rested: go out to top up below SCAVENGE_TOPUP_DAYS
+const double SCAVENGE_TOPUP_DAYS = 4.0;            // A full load (MAX_CARRY_*) less a day's margin
+const double SCAVENGE_QUIET_SECONDS = 1800.0;      // Topping up waits until no zombie has been seen for this long, and none is
+                                                   // in sight from home within the zombie sight range (SimConfig::ZombieDetect_Open)
+const int SCAVENGE_MAX_BUILDINGS = 12;             // Most buildings searched on one trip
 const double DUSK_HOUR = 19.0, DAWN_HOUR = 7.0;   // Night shelter period
 
 // --- SHELTER ---
