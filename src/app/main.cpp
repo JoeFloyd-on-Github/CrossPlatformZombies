@@ -7,9 +7,11 @@
 #include <cstdio>
 
 #include "MapItem.h"
+#include "Platform.h"
 #include "SimController.h"
 
 int main(int argc, char* argv[]) {
+    gisdata::AttachParentConsole();   // Windows: show printed messages in the console it was started from
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName("CrossPlatformZombies");
     QGuiApplication::setOrganizationName("CrossPlatformZombies");

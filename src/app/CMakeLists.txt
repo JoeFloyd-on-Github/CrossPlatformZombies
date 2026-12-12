@@ -38,3 +38,19 @@ qt_add_shaders(CrossPlatformZombies "shaders"
 
 target_link_libraries(CrossPlatformZombies PRIVATE Qt6::Gui Qt6::GuiPrivate Qt6::Quick simcore gisdata render)
 set_target_properties(CrossPlatformZombies PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
+
+# Windows: copy the Qt DLLs, plugins and QML modules beside the program after each build, so it runs from the
+# build folder and the folder can be zipped and handed out (GDAL's DLLs are copied by vcpkg's toolchain).
+option(CPZ_WINDEPLOYQT "Windows: run windeployqt after building the app" ON)
+if(WIN32 AND CPZ_WINDEPLOYQT)
+  if(TARGET Qt6::windeployqt)
+    set(_windeployqt "$<TARGET_FILE:Qt6::windeployqt>")
+  else()
+    find_program(CPZ_WINDEPLOYQT_EXE windeployqt HINTS "${QT6_INSTALL_PREFIX}/bin" REQUIRED)
+    set(_windeployqt "${CPZ_WINDEPLOYQT_EXE}")
+  endif()
+  add_custom_command(TARGET CrossPlatformZombies POST_BUILD
+    COMMAND "${_windeployqt}" --no-translations --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/qml" "$<TARGET_FILE:CrossPlatformZombies>"
+    COMMENT "windeployqt: Qt runtime beside CrossPlatformZombies.exe"
+    VERBATIM)
+endif()

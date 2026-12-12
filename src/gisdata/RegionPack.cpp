@@ -1,16 +1,21 @@
 #include "RegionPack.h"
+#include "Platform.h"
 #include "SimTypes.h"
 
+#include <cpl_conv.h>
 #include <cpl_json.h>
 #include <gdal_priv.h>
+#include <ogr_srs_api.h>
 #include <ogrsf_frmts.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <mutex>
+#include <system_error>
 
 namespace fs = std::filesystem;
 
@@ -18,7 +23,24 @@ namespace gisdata {
 
 void EnsureGdalRegistered() {
     static std::once_flag once;
-    std::call_once(once, [] { GDALAllRegister(); });
+    std::call_once(once, [] {
+        // Data files GDAL and PROJ read at run time (osmconf.ini for the OSM reader, proj.db for EPSG codes). A
+        // Windows build copies them beside the programs (gdal-data/, proj-data/); elsewhere the system install
+        // has them where GDAL looks. GDAL_DATA / PROJ_DATA set by the user still win.
+        const std::string dir = ExecutableDir();
+        if (!dir.empty()) {
+            const fs::path base(std::u8string(dir.begin(), dir.end()));
+            std::error_code ec;
+            if (!CPLGetConfigOption("GDAL_DATA", nullptr) && fs::exists(base / "gdal-data" / "osmconf.ini", ec))
+                CPLSetConfigOption("GDAL_DATA", (dir + "/gdal-data").c_str());
+            if (!std::getenv("PROJ_DATA") && !std::getenv("PROJ_LIB") && fs::exists(base / "proj-data" / "proj.db", ec)) {
+                const std::string proj = dir + "/proj-data";
+                const char* const paths[] = { proj.c_str(), nullptr };
+                OSRSetPROJSearchPaths(paths);
+            }
+        }
+        GDALAllRegister();
+    });
 }
 
 BBox BoxAround(double lat, double lon, double radiusMeters) {

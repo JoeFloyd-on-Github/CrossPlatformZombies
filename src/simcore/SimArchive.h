@@ -9,6 +9,13 @@
 #include <type_traits>
 #include <vector>
 
+// Types whose size differs between platforms: save fixed-width integers (std::int64_t...) instead, so a save or
+// world cache written on one platform loads on the others. long is 8 bytes on Linux and macOS but 4 on Windows;
+// on Linux/macOS std::int64_t *is* long, so the check on long can only fire in a Windows build.
+template <typename T> inline constexpr bool kArchivePortable =
+    !(sizeof(long) != 8 && (std::is_same_v<T, long> || std::is_same_v<T, unsigned long>)) &&
+    !std::is_same_v<T, long double> && !std::is_same_v<T, wchar_t>;
+
 class SimArchive {
 public:
     enum Mode { Load, Store };
@@ -25,10 +32,16 @@ public:
     bool AtEnd() { return m_File.peek() == std::char_traits<char>::eof(); }
 
     template <typename T, std::enable_if_t<std::is_arithmetic_v<T> || std::is_enum_v<T>, int> = 0>
-    SimArchive& operator<<(const T& v) { Write(&v, sizeof(T)); return *this; }
+    SimArchive& operator<<(const T& v) {
+        static_assert(kArchivePortable<T>, "Platform-dependent size: archive a fixed-width type (e.g. std::int64_t)");
+        Write(&v, sizeof(T)); return *this;
+    }
 
     template <typename T, std::enable_if_t<std::is_arithmetic_v<T> || std::is_enum_v<T>, int> = 0>
-    SimArchive& operator>>(T& v) { Read(&v, sizeof(T)); return *this; }
+    SimArchive& operator>>(T& v) {
+        static_assert(kArchivePortable<T>, "Platform-dependent size: archive a fixed-width type (e.g. std::int64_t)");
+        Read(&v, sizeof(T)); return *this;
+    }
 
     SimArchive& operator<<(const std::string& s) {
         std::uint32_t n = (std::uint32_t)s.size();
@@ -47,12 +60,12 @@ public:
 
     // Bulk I/O of trivially copyable element arrays (a uint64 count, then the raw elements).
     template <typename T> void WriteArray(const std::vector<T>& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
+        static_assert(std::is_trivially_copyable_v<T> && kArchivePortable<T>);
         std::uint64_t n = v.size(); Write(&n, sizeof n);
         if (n) Write(v.data(), n * sizeof(T));
     }
     template <typename T> void ReadArray(std::vector<T>& v, std::uint64_t maxCount = (1ull << 32)) {
-        static_assert(std::is_trivially_copyable_v<T>);
+        static_assert(std::is_trivially_copyable_v<T> && kArchivePortable<T>);
         std::uint64_t n = 0; Read(&n, sizeof n);
         if (n > maxCount) throw std::runtime_error("Corrupt file (array length)");
         v.resize((size_t)n);

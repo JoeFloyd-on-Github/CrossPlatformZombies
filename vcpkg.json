@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "crossplatformzombies",
+  "version": "0.1.0",
+  "description": "Libraries for the Windows build (Qt comes from the Qt installer or aqtinstall, not vcpkg). See docs/BUILD-windows.md.",
+  "dependencies": [
+    {
+      "name": "gdal",
+      "default-features": false,
+      "features": [ "curl", "expat", "sqlite3" ]
+    },
+    "curl",
+    "zlib"
+  ]
+}

@@ -45,6 +45,10 @@ are kept, so re-running `zsim fetch` resumes. For very large areas pass `--osm-f
 
 Linux packages: `qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-shadertools-dev libgdal-dev`.
 
+Windows (MSVC + Ninja, Qt from the Qt installer/aqt, GDAL from vcpkg via `vcpkg.json`): `cmake --preset windows`,
+`cmake --build --preset windows`; programs, DLLs and GDAL/PROJ data land in `build-win/bin`. See `docs/BUILD-windows.md`.
+`<windows.h>` only in `gisdata/Platform.cpp`. Keep code buildable by MSVC: include every standard header you use.
+
 ## Test
 ```
 build/src/cli/zsim fetch --out data/fairfax-3km-pack --lat 38.8418 --lon -77.3005 --radius 3000 --name "Fairfax VA 3 km"
@@ -121,7 +125,8 @@ sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump
 SimWorldLoader's output changes**, or stale worlds will load.
 
 ## Versions
-- Save format: `ZOMBIESIM_V9` (SimulationEngine_IO.cpp); bump the magic and append a section for new saved state, keeping
+- Save format: `ZOMBIESIM_V9` (SimulationEngine_IO.cpp); archive fixed-width types (`std::int64_t`, not `long`: 4 bytes on
+  Windows), so saves and caches move between platforms; bump the magic and append a section for new saved state, keeping
   older versions loadable.
 - World cache: `WORLD_CACHE_VERSION` (now 7) whenever SimWorldLoader output changes.
 - Avatar pack: `kAvatarPackVersion` (AvatarPack.h, now 1) whenever the pack layout changes; then re-run import-avatars.

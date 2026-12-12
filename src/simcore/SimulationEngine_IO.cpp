@@ -83,18 +83,19 @@ void SimulationEngine::Serialize(SimArchive& ar)
         // V8: building access (locks, broken doors, barricades) and who is indoors.
         for (auto& b : m_Buildings) ar << b.OpenToOutsiders << b.DoorBroken << b.BarricadeFamily << b.BarricadeGroup << b.BarricadeMinutes;
         for (auto& h : Humans) ar << h.InsideBuilding << h.LastZombieSeenSeconds;
-        ar << (long)m_BreakIns.load();
+        ar << (std::int64_t)m_BreakIns.load();   // 64-bit counters: the size of long on Linux, where V9 began
         // V9: zombie heading habit, moans and siege interest.
         for (auto& z : Zombies) ar << z.WanderSeconds << z.MoanWave << z.PendingMoanWave << z.FollowingSound << z.SiegeBuilding << z.SiegeDrive << z.SiegeBoredSeconds;
-        ar << (int)m_NextMoanWave.load() << (long)m_SiegesAbandoned.load();
+        ar << (int)m_NextMoanWave.load() << (std::int64_t)m_SiegesAbandoned.load();
         // V9 (cont.): weapons, noise lessons and combat skill.
         for (auto& z : Zombies) ar << z.StunSeconds;
         for (auto& h : Humans) ar << h.Bows << h.Arrows << h.MeleeType << h.Weapon << h.CombatSkill << h.NoiseAversion << h.ZombiesDrawn << h.SeenAtShot << h.LastShotSeconds
                                   << h.GunType << h.BowType << h.CraftItem << h.CraftHours
                                   << h.HeardX << h.HeardY << h.HeardSeconds << h.HeardKind;
         for (auto& b : m_Buildings) ar << b.BowStore << b.ArrowStore << b.MeleeStore;
-        ar << m_Stats.MeleeWins << m_Stats.MeleeLosses << m_Stats.KillsGun << m_Stats.KillsBow << m_Stats.KillsMelee;
-        ar << m_SpearsMade.load() << m_BowsMade.load() << m_ArrowsMade.load();
+        for (long v : { m_Stats.MeleeWins, m_Stats.MeleeLosses, m_Stats.KillsGun, m_Stats.KillsBow, m_Stats.KillsMelee })
+            ar << (std::int64_t)v;
+        ar << (std::int64_t)m_SpearsMade.load() << (std::int64_t)m_BowsMade.load() << (std::int64_t)m_ArrowsMade.load();
         // V9 (cont.): names, as text (zombies: who they were).
         for (auto& h : Humans) ar << SimNames::FirstText(h.Name) << SimNames::FamilyBase(h.Name) << SimNames::NickSaved(h.Name);
         for (auto& z : Zombies) ar << SimNames::FirstText(z.Name) << SimNames::FamilyBase(z.Name) << SimNames::NickSaved(z.Name) << z.FormerAge << z.FormerSex;
@@ -239,7 +240,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
         if (isV8) {
             for (auto& b : m_Buildings) ar >> b.OpenToOutsiders >> b.DoorBroken >> b.BarricadeFamily >> b.BarricadeGroup >> b.BarricadeMinutes;
             for (auto& h : Humans) { ar >> h.InsideBuilding >> h.LastZombieSeenSeconds; if (h.InsideBuilding >= (int)m_Buildings.size()) h.InsideBuilding = -1; }
-            long breakIns = 0; ar >> breakIns; m_BreakIns = breakIns;
+            std::int64_t breakIns = 0; ar >> breakIns; m_BreakIns = (long)breakIns;
         } else {
             // Older saves: locks drawn now; people standing in a building count as having gone in.
             InitializeBuildingAccess();
@@ -250,15 +251,17 @@ void SimulationEngine::Serialize(SimArchive& ar)
                 ar >> z.WanderSeconds >> z.MoanWave >> z.PendingMoanWave >> z.FollowingSound >> z.SiegeBuilding >> z.SiegeDrive >> z.SiegeBoredSeconds;
                 if (z.SiegeBuilding >= (int)m_Buildings.size()) z.SiegeBuilding = -1;
             }
-            int wave = 0; long abandoned = 0; ar >> wave >> abandoned;
-            m_NextMoanWave = wave; m_SiegesAbandoned = abandoned;
+            int wave = 0; std::int64_t abandoned = 0; ar >> wave >> abandoned;
+            m_NextMoanWave = wave; m_SiegesAbandoned = (long)abandoned;
             for (auto& z : Zombies) ar >> z.StunSeconds;
             for (auto& h : Humans) ar >> h.Bows >> h.Arrows >> h.MeleeType >> h.Weapon >> h.CombatSkill >> h.NoiseAversion >> h.ZombiesDrawn >> h.SeenAtShot >> h.LastShotSeconds
                                       >> h.GunType >> h.BowType >> h.CraftItem >> h.CraftHours
                                       >> h.HeardX >> h.HeardY >> h.HeardSeconds >> h.HeardKind;
             for (auto& b : m_Buildings) ar >> b.BowStore >> b.ArrowStore >> b.MeleeStore;
-            ar >> m_Stats.MeleeWins >> m_Stats.MeleeLosses >> m_Stats.KillsGun >> m_Stats.KillsBow >> m_Stats.KillsMelee;
-            long sp = 0, bw = 0, ar_ = 0; ar >> sp >> bw >> ar_;
+            for (long* v : { &m_Stats.MeleeWins, &m_Stats.MeleeLosses, &m_Stats.KillsGun, &m_Stats.KillsBow, &m_Stats.KillsMelee }) {
+                std::int64_t x = 0; ar >> x; *v = (long)x;
+            }
+            std::int64_t sp = 0, bw = 0, ar_ = 0; ar >> sp >> bw >> ar_;
             auto readName = [&](PersonName& n) {
                 std::string f, fam, nick; ar >> f >> fam >> nick;
                 n.First = SimNames::FindFirst(f); n.Family = SimNames::FindFamily(fam); n.Nick = SimNames::FindNick(nick, n);
@@ -266,7 +269,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
             };
             for (auto& h : Humans) readName(h.Name);
             for (auto& z : Zombies) { readName(z.Name); ar >> z.FormerAge >> z.FormerSex; }
-            m_SpearsMade = sp; m_BowsMade = bw; m_ArrowsMade = ar_;
+            m_SpearsMade = (long)sp; m_BowsMade = (long)bw; m_ArrowsMade = (long)ar_;
             for (auto& r : m_Resources) { ar >> r.Kind; if ((int)r.Type < 0 || (int)r.Type >= RES_TYPE_COUNT) r.IsActive = false; }
         } else {
             // Older saves: a fresh start for these (besiegers get full interest in the building they're at).

@@ -7,6 +7,7 @@
 #include "AvatarFetch.h"
 #include "AvatarImport.h"
 #include "RegionPack.h"
+#include "Platform.h"
 #include "SimProfile.h"
 #include "SampleProfiler.h"
 
@@ -149,6 +150,7 @@ int ImportAvatarsMain(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    gisdata::UseUtf8Console();
     int namesToPrint = 0;
     if (argc > 1 && std::string(argv[1]) == "import-avatars") return ImportAvatarsMain(argc, argv);
     if (argc > 1 && std::string(argv[1]) == "fetch-avatars") return FetchAvatarsMain(argc, argv);

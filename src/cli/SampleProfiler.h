@@ -5,6 +5,7 @@
 // For machines where perf is unavailable (perf_event_paranoid, no root). Build with frame pointers or unwind
 // tables (RelWithDebInfo) for useful stacks.
 #if defined(__linux__)
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
