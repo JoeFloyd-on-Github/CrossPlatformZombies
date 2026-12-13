@@ -244,6 +244,8 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     m_HumanGridsDirty = true;
     Zombies.clear();
     m_ZombieSepDirty = true;
+    m_Corpses.clear();
+    m_IndoorZombieAt.clear();
     WorldGrid.clear();
     m_Roads.clear();
     m_Buildings.clear();
@@ -326,13 +328,13 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     ReportProgress(80, "Spawning Humans...");
     if (m_Params.LateStageDays > 0.0) {
         // A late-stage world: the clock starts that many days on (less the settling day), so the date, the season, the
-        // failed taps and phones all follow; zombies decay more slowly (LATE_DECAY_SCALE).
+        // failed taps and phones all follow; without UseSlowDecay zombies decay more slowly (LATE_DECAY_SCALE).
         // Settling runs up to the start time on day T, so the clock starts that long before it.
         const double settle = m_Params.LateSettleDays >= 0.0 ? m_Params.LateSettleDays : LATE_SETTLE_DAYS;
         const double begin = (std::max)(0.0, std::floor(m_Params.LateStageDays) + m_Params.CurrentTimeOfDay / 24.0 - settle);
         m_Params.TotalSimDays = std::floor(begin);
         m_Params.CurrentTimeOfDay = (begin - std::floor(begin)) * 24.0;
-        if (m_Params.ZombieDecayScale == 1.0) m_Params.ZombieDecayScale = LATE_DECAY_SCALE;
+        if (m_Params.ZombieDecayScale == 1.0 && !m_Params.UseSlowDecay) m_Params.ZombieDecayScale = LATE_DECAY_SCALE;   // Slow decay: one rate everywhere
     }
     InitializeWeather();      // Spawn locations depend on the calendar (weekday) and time of day
     m_StartHour = m_Params.CurrentTimeOfDay;
@@ -417,6 +419,7 @@ void SimulationEngine::Step(double dtSeconds) {
     // Everyone's brief once a step (catches changes made between ticks: deaths, social updates, edits);
     // after that each tick refreshes only those it updated.
     { SimProfile::Scope sp(SimProfile::T_BRIEFS); BuildHumanBriefs(nullptr); }
+    MarkIndoorZombies();   // Zombies that rose indoors: the people in those buildings aren't sheltered from them
     if (dtSeconds <= FINE_STEP_SECONDS + 1e-9) {
         RunPhases(dtSeconds, nullptr, nullptr, nullptr, nullptr);
         m_Stats.HotEntities = 0; m_Stats.FineEntities = 0; m_Stats.ThresholdHumans = 0;
@@ -462,13 +465,8 @@ void SimulationEngine::Step(double dtSeconds) {
     for (int di : dying) {
         Human& h = Humans[di];
         {
-            h.IsActive = false;
-
-            // DROP LOOT
-            DropLoot(h);
-
-            // Spawn Zombie
-            SpawnZombieAt(h.X, h.Y);
+            // Thirst or hunger. Turns at once without UseDeadRise; otherwise lies dead and rises later (UpdateCorpses).
+            KillHuman(h, h.TimeWithoutWater >= DEATH_DAYS_NO_WATER ? DEATH_THIRST : DEATH_HUNGER, 0.0);
 
             AttackEvent ae;
             ae.HumanID = h.ID;
@@ -481,6 +479,7 @@ void SimulationEngine::Step(double dtSeconds) {
             m_Stats.HumansInfected++;
         }
     }
+    UpdateCorpses(dtSeconds);   // The dead rise, unless someone dealt with them
 
     UpdateBuildings(dtSeconds);
     if (SimProfile::On()) SimProfile::Get().Ms[SimProfile::T_POST] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPost).count();
@@ -739,7 +738,8 @@ void SimulationEngine::RunAdaptive(double dt) {
         ParallelFor((int)nearH.size(), [&](int b, int e, unsigned) {
             for (int k = b; k < e; ++k) {
                 const Human& h = Humans[nearH[k]];
-                sheltered[nearH[k]] = (h.State == STATE_HOME_STAY && IsInside(h)) ? 1 : 0;   // Staying in, not passing through
+                sheltered[nearH[k]] = (h.State == STATE_HOME_STAY && IsInside(h) &&   // Staying in, not passing through,
+                    !(h.InsideBuilding < (int)m_IndoorZombieAt.size() && m_IndoorZombieAt[h.InsideBuilding])) ? 1 : 0;   // and no zombie inside
                 double best = inf;
                 m_ZombieOcc.ForEachNearest(h.X, h.Y, reach, [&](int zi, double d) {
                     if (Zombies[zi].IsActive) best = (std::min)(best, d);

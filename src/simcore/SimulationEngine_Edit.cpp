@@ -100,7 +100,7 @@ bool SimulationEngine::SetEditField(int selType, int id, const std::string& key,
             ok = true;
             if (key == "health") {
                 h.HealthHP = std::clamp(v, 0.0, 100.0);
-                if (h.HealthHP <= 0.0) { DropLoot(h); h.IsActive = false; h.State = STATE_DEAD; }   // Dead, doesn't turn
+                if (h.HealthHP <= 0.0) KillHuman(h, DEATH_OTHER, 0.0);   // Dead: rises later with UseDeadRise
             }
             else if (key == "energy") h.Energy = std::clamp(v, 0.0, 1.0);
             else if (key == "food") { h.FoodDays = std::max(0.0, v); if (v > 0) h.TimeWithoutFood = 0; }

@@ -112,7 +112,10 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
             const double vx = (h.X - zz.X) - rx, vy = (h.Y - zz.Y) - ry, vv = vx * vx + vy * vy;
             const double tMin = (vv > 1e-12) ? (std::max)(0.0, (std::min)(1.0, -(rx * vx + ry * vy) / vv)) : 1.0;
             const double sweptD = (std::min)(d, FastHypot(rx + tMin * vx, ry + tMin * vy));
-            if (sweptD < 1.0 && !IsInside(h) && m_Params.UseMeleeDefense) {
+            // Same side of the walls: both outdoors, or a zombie that rose inside the building the person is in.
+            const bool inH = IsInside(h);
+            const bool sameSide = zz.InsideBuilding >= 0 ? (inH && h.InsideBuilding == zz.InsideBuilding) : !inH;
+            if (sweptD < 1.0 && sameSide && m_Params.UseMeleeDefense) {
                 // A fight, not a certain bite: weapon, age, health, energy and skill against the number in contact.
                 Zombie& zm = Zombies[i];
                 if (zm.StunSeconds > 0.0) continue;   // Knocked back: can't bite yet
@@ -144,7 +147,7 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
                 }
                 m_Stats.MeleeLosses++;
             }
-            if (sweptD < 1.0 && !IsInside(h)) { // 1 meter bite range; walls protect people who went indoors until breached
+            if (sweptD < 1.0 && sameSide) { // 1 meter bite range; walls protect people who went indoors until breached
                 // A decayed zombie's bite often fails to break the skin (UseDecayWeakens).
                 if (m_Params.UseDecayWeakens && std::uniform_real_distribution<double>(0.0, 1.0)(rng) < Zombies[i].Degradation) continue;
                 AddCombatEvent(CEV_BITE, h.X, h.Y, Zombies[i].X, Zombies[i].Y);
@@ -157,18 +160,8 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
                 m_AttackLog.push_back(ae);
                 m_Stats.HumansInfected++;
 
-                // Previously the human was only flagged (IsActive=false + IsInfected) and Step()'s
-                // conversion pass, which requires IsActive, never turned them. Convert here instead.
-                h.IsActive = false;
-                h.IsInfected = true;
-                const double bx = h.X, by = h.Y;
-                DropLoot(h);
-                SpawnZombieAt(bx, by);  // May reallocate Zombies; nothing below uses zombie references
-                {
-                    Zombie& nz = Zombies.back();   // Keeps their name
-                    nz.Name = h.Name; nz.OriginalHumanID = h.ID;
-                    nz.FormerAge = (unsigned char)std::clamp(h.Age, 0, 255); nz.FormerSex = (unsigned char)h.Sex;
-                }
+                // Turns at once, keeping their name (indoors, inside the building, with UseDeadRise).
+                KillHuman(h, DEATH_BITE, 0.0);   // May reallocate Zombies; nothing below uses zombie references
                 break; // Human is done
             }
 

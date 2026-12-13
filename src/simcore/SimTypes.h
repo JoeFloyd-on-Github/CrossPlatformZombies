@@ -85,6 +85,12 @@ struct SimStats {
     double ScavengeBuildingsPerTrip = 0.0, ScavengeFoodHome = 0.0;   // Their mean buildings tried / food (days) carried home
     long ThresholdHumans = 0;   // People on a shorter tick for a threshold other than zombies (peak per step; UseThresholdSteps)   // Times an adult gave a child food or water from what they carried (UseChildCare)
     long ResourceShares = 0, Thefts = 0, Desertions = 0, Abandonments = 0, ViolentBetrayals = 0, KilledByHumans = 0;
+    // Deaths and the risen dead (UseDeadRise). Deaths count every death by cause; DeadRisen: corpses that rose;
+    // BodiesDealtWith: corpses someone made safe; HeadKills: deaths that left nothing to rise.
+    long DeathsBitten = 0, DeathsThirst = 0, DeathsHunger = 0, DeathsByHumans = 0, DeathsOther = 0;
+    long DeadRisen = 0, BodiesDealtWith = 0, HeadKills = 0;
+    long CorpsesPending = 0;    // Lying dead now, not yet risen
+    long ZombiesIndoors = 0;    // Zombies inside a standing building now (risen there)
     long HotEntities = 0;       // Entities on the "aware" (5 s) step level in the last step (peak over its sync intervals)
     long FineEntities = 0;      // Entities on the "fine" (0.5 s) step level in the last step (peak)
     long FortifiedBuildings = 0;
@@ -477,6 +483,9 @@ struct SimGroup {
 
 // Start-of-step copy of what other humans need to know about each human (read by parallel AI slices,
 // which may not read other humans directly while those are being updated).
+// Causes of death (SimulationEngine::KillHuman).
+enum DeathCause { DEATH_BITE = 0, DEATH_THIRST, DEATH_HUNGER, DEATH_HUMAN, DEATH_OTHER };
+
 struct HumanBrief {
     float X = 0, Y = 0;
     int FamilyID = -1;
@@ -519,6 +528,7 @@ struct Zombie {
     // Siege drive (UseSiegeDrive): the building besieged (or last given up on), interest 0..1 (decays), and how
     // long it stays bored with that building after giving up.
     int SiegeBuilding = -1; double SiegeDrive = 0.0; double SiegeBoredSeconds = 0.0;
+    int InsideBuilding = -1;        // Rose inside this standing building (UseDeadRise): moves within it and bites those inside
     double StunSeconds = 0.0;       // Knocked back in a melee fight: can't move or bite for this long
 };
 enum WeaponKind : unsigned char { WEAPON_NONE = 0, WEAPON_MELEE = 1, WEAPON_BOW = 2, WEAPON_GUN = 3 };
@@ -577,6 +587,12 @@ struct SimParams {
     double LateGroupShare = -1.0;     // ...survivors in groups
     double LateSettleDays = -1;       // < 0: LATE_SETTLE_DAYS; the unreported run before a late-stage world starts
     double ZombieDecayScale = 1.0;    // Multiplies zombies' decay rate (late-stage worlds: LATE_DECAY_SCALE, about 6 months)
+    bool UseSlowDecay = true;         // Zombies decay over years (8 at 20 C), frozen months barely count, and wear builds over
+                                      // 20,000 km (BEHAVIOR.md A.6; off = about 60 days at 20 C, 6 months in late worlds)
+    bool UseDeadRise = true;          // Everyone carries the infection: anyone who dies with their brain intact rises 15-60
+                                      // minutes later, unless someone deals with the body; bites still turn at once. A zombie
+                                      // that rises indoors is inside that building (BEHAVIOR.md A.15; off = only the bitten,
+                                      // the thirsty and the starving turn, at once)
     bool UseDecayWeakens = true;      // Decay also dulls zombies' sight and hearing and weakens bites and siege damage, by
                                       // (1 - decay) (BEHAVIOR.md A.6; off = decay only slows them)
     bool UseFieldcraft = true;        // People's fieldcraft skill (0-1) cuts the distance at which zombies spot them, by up to

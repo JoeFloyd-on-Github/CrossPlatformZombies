@@ -68,7 +68,7 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
 ### A.2 People: needs and survival
 - **Food and water** are counted in days, and both fall by one per sim day (`UpdateHumanSlice`,
   `SimulationEngine_Entities.cpp:93`). A person with no water for 3 days, or no food for 10, dies **and turns into
-  a zombie** (`DEATH_DAYS_NO_WATER`, `DEATH_DAYS_NO_FOOD`). The conversion happens in `Step`
+  a zombie** (`DEATH_DAYS_NO_WATER`, `DEATH_DAYS_NO_FOOD`): at once, or 15-60 minutes later with `UseDeadRise` (A.15). The conversion happens in `Step`
   (`SimulationEngine_Core.cpp:415`).
 - **Carrying limits** are 5 days of food, 5 days of water, 2 guns and 50 rounds (`MAX_CARRY_*`). Anyone standing
   in a building they are inside tops up from its stores to these limits, guns and ammo included. Until day 5
@@ -76,8 +76,8 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
 - **Supplies at spawn.** People who start at home start with 0 days carried; others start with up to 0.5 days.
   Homes hold random food and water stores. 5% of buildings start with a gun (`BUILDING_GUN_CHANCE`). Police
   stations and gun shops (OSM POIs) hold 15 guns and 600 rounds, and 40 guns and 2000 rounds.
-- **Health.** `HealthHP` (0–100) is changed only by betrayal violence. A person killed that way is dead and does
-  not turn. Health also slows people (`HumanSpeedFactor`) and marks them as vulnerable below 60.
+- **Health.** `HealthHP` (0–100) is changed only by betrayal violence. A person killed that way rises like any other dead person
+  (A.15), unless shot in the head; without `UseDeadRise` they stay dead. Health also slows people (`HumanSpeedFactor`) and marks them as vulnerable below 60.
 - **Weather.** NOAA climate normals drive daily temperature, rain and wetness (`SimWeather.cpp`). Weather affects
   zombie decay (A.6) and, with `--light`, sight. **It has no effect on people.**
 - **Energy.** Moving costs energy per metre, scaled by terrain effort; running costs 2.5×. People rest below
@@ -233,6 +233,14 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
   - With crowd dynamics, zombies within 12 m push the heading away from them.
 - **Decay.** Decay runs faster when warm (Q10), almost stops when frozen, and runs faster when wet. Wear grows
   with distance and terrain. At degradation 1 the zombie collapses.
+  - With `UseSlowDecay` (default; `--no-slow-decay`), zombies last years: full decay takes 8 years at a constant 20 °C
+    when dry (`SLOW_DECAY_PER_DAY_AT_20C`), frozen hours count 1% (`SLOW_DECAY_FROZEN_FACTOR`), and wear is full
+    after 20,000 km (`SLOW_WEAR_PER_METER`). That is about 4 years in a hot, humid climate, 8-10 around Fairfax and
+    about 30 in the subarctic. One rate for every world: late worlds no longer use `LATE_DECAY_SCALE`.
+  - Off: full decay in about 60 days at 20 °C and wear over 2,000 km; late worlds decay a third as fast.
+- **Risen indoors** (`UseDeadRise`, A.15): a zombie that rose inside a standing building (`InsideBuilding`) moves
+  within its walls, hunts the people inside it (within 80 m) and can bite them. With nobody left inside, it walks to
+  the door and steps out. People in a building with a zombie inside are not sheltered from it.
 - **Moans** (`UseMoans`, default on):
   - A zombie that sees someone moans at most every 20 s (`MOAN_INTERVAL_SECONDS`). The person must be out in the
     open: not hiding, and not sheltered (besiegers are quiet). Each first moan starts a new wave.
@@ -580,6 +588,26 @@ then turned into the state it would be in after T days; nothing of the months be
   and also after dark; buildings with 3 or more zombies within 60 m of the door are skipped.
 - **Drawing.** Ruins are drawn as low, uneven heaps 1-2.5 m high (the building's ground level goes to `mesh.vert` in
   the status texture).
+
+### A.15 Every death rises (`SimulationEngine_Dead.cpp`, `UseDeadRise`, off with `--no-dead-rise` or `--legacy`)
+Decided 2026-12-13 (`GROUP-POLITICS-DECISIONS.md` P4): everyone carries the infection, and anyone who dies with an
+intact brain becomes a zombie.
+- **Deaths** all go through `KillHuman` and are counted by cause: bitten, thirst, hunger, killed by people, other
+  (the editor).
+- **A bite** turns its victim at once, as before.
+- **Any other death** leaves a corpse that rises 15-60 minutes later (`DEAD_RISE_MIN/MAX_MINUTES`), keeping the
+  person's name. A killing by a person destroys the brain with probability 1/3 for a gun (`HEAD_KILL_CHANCE_GUN`;
+  today's only such killing is violent betrayal) and 1/2 for a hand weapon (for later use); then nothing rises.
+- **Dealing with the body.** Someone 16 or older (`BODY_DEAL_MIN_AGE`), not fleeing, fighting or hiding, within 20 m
+  of the corpse (`BODY_NOTICE_METERS`) and on the same side of the walls (in the same building, or both outdoors)
+  makes it safe in a minute (`BODY_DEAL_SECONDS`). For now anyone nearby does it; group customs come later (P4).
+- **Rising indoors.** A corpse in a standing building rises inside it (A.6, risen indoors): a death inside a
+  compound puts a zombie among the people sheltering there.
+- **Stats:** Deaths (by cause), Risen Dead (and lying dead now), Bodies Dealt With (and head kills), Zombies
+  Indoors; zsim `deaths_bitten`, `deaths_thirst`, `deaths_hunger`, `deaths_by_humans`, `dead_risen`,
+  `bodies_dealt`, `head_kills`, `corpses`, `zombies_indoors`.
+- **Saved** (V12): corpses and each zombie's `InsideBuilding`.
+- Off: the thirsty and the starving turn at once outdoors; people killed by people stay dead.
 
 ## Part B. Requested changes (2026-12-08)
 
@@ -1211,3 +1239,33 @@ people, 300 zombies, 2 days, 5-minute steps, against `--no-decay-weakens --no-fi
 | Without | 248 / 297 | 498 / 555 | 11,901 / 12,481 |
 
 Early zombies have decayed only about 2% and fieldcraft has grown to about 2%, so the rules hardly act yet.
+
+### B.19 Results: slow decay and every death rising (2026-12-13, Windows)
+Two runs per variant; 3 km Fairfax pack, 5-minute steps, 2 days.
+
+**Normal worlds** (10,000 people, 300 zombies), bitten after 2 days:
+
+| Variant | Run 1 | Run 2 |
+|---|---|---|
+| New rules (slow decay, dead rise) | 222 | 392 |
+| Without (`--no-slow-decay --no-dead-rise`) | 369 | 261 |
+
+No meaningful difference: in two days nobody died of thirst, hunger or betrayal, so no corpse rose, and decay over
+two days is negligible either way (mean 0.001 against 0.016).
+
+**Late worlds** (20,000 people), slow decay now applies to the history too:
+
+| | Day 90 | Day 365 |
+|---|---|---|
+| Mean zombie decay at the start | 0.022 (was about 0.2) | 0.157 (nearly all collapsed before) |
+| Zombies at the start | 1,562 / 1,407 | 1,427 / 1,551 (was 18) |
+| Survivors: start, after 2 days | 537 → 450, 528 → 369 | 542 → 452, 544 → 465 |
+| Bitten in 2 days | 87 / 159 | 90 / 79 |
+
+A year-old world now keeps its zombies. Losses at day 90 are at or above the old runs (101 and 44 of about 540)
+because the zombies are barely weakened; the killed share (`LATE_KILLED_MAX`) is unchanged and may need lowering
+with barriers (`GROUP-POLITICS-DECISIONS.md` U).
+
+**Rising** is covered by `tests/dead_test.cpp`: a body outdoors rises with the person's name where they fell; one
+beside a resting person is dealt with; one alone indoors rises inside and leaves by the door; without
+`UseDeadRise` nothing rises. A V12 save and load round trip works; it had no corpses lying at the time of saving.

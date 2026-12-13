@@ -323,10 +323,10 @@ void SimulationEngine::GenerateLateStage() {
         double factor = 0.0;
         for (int hr = 0; hr < 24; ++hr) {   // Coldest about 06:00, warmest about 15:00
             const double tc = 0.5 * (hi + lo) + 0.5 * (hi - lo) * std::cos(2.0 * PI * (hr - 15) / 24.0);
-            factor += (tc > 0.0 ? std::pow(ZOMBIE_DECAY_Q10, (tc - 20.0) / 10.0) : ZOMBIE_DECAY_FROZEN_FACTOR) / 24.0;
+            factor += DecayTempFactor(tc) / 24.0;
         }
-        const double rate = ZOMBIE_DECAY_PER_DAY_AT_20C * factor * (1.0 + ZOMBIE_DECAY_WET_BONUS * LATE_MEAN_WETNESS)
-                          + LATE_WANDER_METERS_PER_DAY * ZOMBIE_WEAR_PER_METER * TERRAIN_EFFORT_OPEN;
+        const double rate = DecayPerDayAt20() * factor * (1.0 + ZOMBIE_DECAY_WET_BONUS * LATE_MEAN_WETNESS)
+                          + LATE_WANDER_METERS_PER_DAY * WearPerMeter() * TERRAIN_EFFORT_OPEN;
         hist[d + 1] = hist[d] + rate;
     }
     auto histAt = [&](double t) {   // Decay accumulated by (fractional) day t
@@ -408,6 +408,8 @@ void SimulationEngine::SettleLateStage() {
     // Counters since the world was loaded (the settling day doesn't count).
     const long destroyedNow = m_Stats.BuildingsDestroyed;
     m_Stats.HumansInfected = 0; m_Stats.ZombiesDisabled = 0; m_Stats.Thefts = 0; m_Stats.Desertions = 0;
+    m_Stats.DeathsBitten = m_Stats.DeathsThirst = m_Stats.DeathsHunger = m_Stats.DeathsByHumans = m_Stats.DeathsOther = 0;
+    m_Stats.DeadRisen = m_Stats.BodiesDealtWith = m_Stats.HeadKills = 0;
     m_Stats.MeleeWins = m_Stats.MeleeLosses = 0; m_Stats.KillsGun = m_Stats.KillsBow = m_Stats.KillsMelee = 0;
     m_ScavengeTrips = 0; m_ScavengeBuildings = 0; m_ScavengeFoodCentidays = 0; m_CacheDepositCentidays = 0;
     m_Stats.BuildingsDestroyed = destroyedNow;

@@ -1151,6 +1151,63 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             return m_Params.UseFieldcraft ? 1.0 - FIELDCRAFT_DETECT_CUT * (std::min)(1.0f, (std::max)(0.0f, h.Fieldcraft)) : 1.0;
         };
         const double startX = z.X, startY = z.Y;
+        // --- DECAY ---
+        // Environmental decay: faster when warm (Q10 rule), nearly halted when frozen, faster when wet.
+        // Wear and tear: distance moved weighted by how hard the ground was to cross. (UseSlowDecay: over years.)
+        auto decay = [&]() {
+            const WeatherState& wx = m_Weather.Current();
+            const double environmental = DecayPerDayAt20() * DecayTempFactor(wx.TempC) * (1.0 + ZOMBIE_DECAY_WET_BONUS * wx.Wetness)
+                * (dt / SECONDS_PER_DAY);
+            const double moved = FastHypot(z.X - startX, z.Y - startY);
+            const double wear = moved * WearPerMeter() *
+                0.5 * (GetTerrainEffort(currentGridIdx) + GetTerrainEffort(GetGridIdx(z.X, z.Y)));
+            z.Degradation += (environmental + wear) * m_Params.ZombieDecayScale;
+            if (z.Degradation >= 1.0) {
+                z.Degradation = 1.0;
+                z.IsActive = false;          // Collapsed: too decayed to move
+                ++m_ZombiesDecayedThisStep;
+            }
+        };
+
+        // Rose indoors (UseDeadRise): it goes for the people in that building, and leaves by the door when none are left.
+        if (z.InsideBuilding >= 0 && m_Buildings[z.InsideBuilding].IsDestroyed) z.InsideBuilding = -1;
+        if (z.InsideBuilding >= 0) {
+            const int b = z.InsideBuilding;
+            const SimBuilding& sb = m_Buildings[b];
+            int prey = -1;
+            double best = INDOOR_ZOMBIE_SEARCH_METERS;
+            m_HumanNearGrid.ForEachNearest(z.X, z.Y, best, [&](int hi, double d) {
+                const Human& h = Humans[hi];
+                if (h.IsActive && !h.IsInfected && h.InsideBuilding == b && d < best && IsInside(h)) { best = d; prey = hi; }
+                return best;
+            }, SimProfile::Q_ZOMBIE_SEE_H);
+            double tx = sb.DoorX, ty = sb.DoorY;
+            if (prey >= 0) {
+                z.State = Z_HUNTING; z.TargetHumanID = prey;
+                tx = Humans[prey].X; ty = Humans[prey].Y;
+                z.LastSeenX = tx; z.LastSeenY = ty; z.WaitTimer = ZOMBIE_CHASE_MEMORY_SECONDS;
+            } else {
+                z.State = Z_WANDERING; z.TargetHumanID = -1;
+            }
+            const double dx = tx - z.X, dy = ty - z.Y, d = FastHypot(dx, dy);
+            if (d > 1e-6) {
+                const SimPoint aim{ tx, ty };
+                MoveWalled(z.X, z.Y, dx / d, dy / d, (std::min)(currentSpeed, d), b, &z.WallBuilding, &z.Track, -1, -1, true, &z.Follow, &aim);
+            }
+            if (prey < 0 && FastHypot(sb.DoorX - z.X, sb.DoorY - z.Y) <= INDOOR_ZOMBIE_EXIT_METERS) {
+                // Out through the door: just outside it, away from the middle of the building.
+                const double ox = sb.DoorX - sb.CenterX, oy = sb.DoorY - sb.CenterY, ol = FastHypot(ox, oy);
+                const double ux = ol > 1e-6 ? ox / ol : 1.0, uy = ol > 1e-6 ? oy / ol : 0.0;
+                for (double s = 1.5; s <= 6.0; s += 1.5) {
+                    const double nx = sb.DoorX + ux * s, ny = sb.DoorY + uy * s;
+                    if (WallAt(nx, ny, -1, -1) < 0) { z.X = nx; z.Y = ny; break; }
+                }
+                z.InsideBuilding = -1;
+                z.RoadDirX = ux; z.RoadDirY = uy; z.WanderSeconds = 0.0;
+            }
+            decay();
+            continue;
+        }
         SimProfile::Section_ secZSee(SimProfile::S_Z_SEE);
 
         // Detect: nearest human in range. m_HumanGrid was synced after the human phase, and humans
@@ -1302,22 +1359,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             z.PendingMoanWave = -1;   // A relay that had to wait is dropped
         }
 
-        // --- DECAY ---
-        // Environmental decay: faster when warm (Q10 rule), nearly halted when frozen, faster when wet.
-        // Wear and tear: distance moved weighted by how hard the ground was to cross.
-        const WeatherState& wx = m_Weather.Current();
-        const double tempFactor = (wx.TempC > 0.0) ? std::pow(ZOMBIE_DECAY_Q10, (wx.TempC - 20.0) / 10.0) : ZOMBIE_DECAY_FROZEN_FACTOR;
-        const double environmental = ZOMBIE_DECAY_PER_DAY_AT_20C * tempFactor * (1.0 + ZOMBIE_DECAY_WET_BONUS * wx.Wetness)
-            * (dt / SECONDS_PER_DAY);
-        const double moved = FastHypot(z.X - startX, z.Y - startY);
-        const double wear = moved * ZOMBIE_WEAR_PER_METER *
-            0.5 * (GetTerrainEffort(currentGridIdx) + GetTerrainEffort(GetGridIdx(z.X, z.Y)));
-        z.Degradation += (environmental + wear) * m_Params.ZombieDecayScale;   // Slower in late-stage worlds
-        if (z.Degradation >= 1.0) {
-            z.Degradation = 1.0;
-            z.IsActive = false;          // Collapsed: too decayed to move
-            ++m_ZombiesDecayedThisStep;
-        }
+        decay();
     }
 }
 

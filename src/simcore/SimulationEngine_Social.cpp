@@ -474,8 +474,7 @@ void SimulationEngine::ResolveBetrayals(double elapsedDays) {
                         if (betrayer.NumGuns == 0) betrayer.GunType = victim.GunType;
                         victim.NumGuns--; betrayer.NumGuns++;
                     }
-                    victim.IsActive = false;
-                    victim.State = STATE_DEAD;
+                    KillHuman(victim, DEATH_HUMAN, HEAD_KILL_CHANCE_GUN);   // Rises later unless shot in the head (UseDeadRise)
                     m_Stats.KilledByHumans++;
                     std::snprintf(text, sizeof(text), "Betrayal: #%d shot and killed group member #%d for supplies", betrayer.ID, victim.ID);
                 }

@@ -196,6 +196,32 @@ private:
     bool IsRubble(const GridNode& n) const { return m_Params.UseRuins && n.BuildingRefID >= 0 && m_Buildings[n.BuildingRefID].IsDestroyed; }
     int MaxGroupSize() const { return m_Params.LateStageDays > 0.0 ? LATE_MAX_GROUP_SIZE : MAX_GROUP_SIZE; }
     long m_LateCollapsed = 0;     // Zombies left out of a late-stage world as collapsed (decay reached 1)
+
+    // Zombie decay rates (UseSlowDecay picks the slow set).
+    double DecayPerDayAt20() const { return m_Params.UseSlowDecay ? SLOW_DECAY_PER_DAY_AT_20C : ZOMBIE_DECAY_PER_DAY_AT_20C; }
+    double DecayTempFactor(double tempC) const {
+        return tempC > 0.0 ? std::pow(ZOMBIE_DECAY_Q10, (tempC - 20.0) / 10.0) : (m_Params.UseSlowDecay ? SLOW_DECAY_FROZEN_FACTOR : ZOMBIE_DECAY_FROZEN_FACTOR);
+    }
+    double WearPerMeter() const { return m_Params.UseSlowDecay ? SLOW_WEAR_PER_METER : ZOMBIE_WEAR_PER_METER; }
+
+    // Every death rises (UseDeadRise): the dead lie as corpses until they rise, unless someone deals with the body.
+    struct Corpse {
+        double X = 0, Y = 0;
+        double RiseDay = 0;           // Sim day (TotalSimDays + time of day) when it rises
+        double WorkSeconds = 0;       // Time someone has spent dealing with it
+        int HumanID = -1;
+        int Building = -1;            // Standing building it lies in (-1: outdoors)
+        bool Active = true;
+    };
+    std::vector<Corpse> m_Corpses;
+    double NowDay() const { return m_Params.TotalSimDays + m_Params.CurrentTimeOfDay / 24.0; }
+    // A death. Bites turn at once (as before); any other death leaves a corpse that rises unless the brain was destroyed
+    // (headChance) or someone deals with it. Drops what they carried.
+    void KillHuman(Human& h, int cause, double headChance);
+    void UpdateCorpses(double dtSeconds);
+    void ZombieFromHuman(const Human& h, double x, double y, int building);   // Spawns it, keeping their name
+    std::vector<unsigned char> m_IndoorZombieAt;   // Per building: a zombie inside it now (people there aren't sheltered)
+    void MarkIndoorZombies();
     int CacheOf(int self) const;  // The cache building of a person's strongest group (from their brief), or -1
     bool CommsUp() const;                            // Phones still working (first COMMS_FAIL_DAYS)
     void RebuildFamilies();

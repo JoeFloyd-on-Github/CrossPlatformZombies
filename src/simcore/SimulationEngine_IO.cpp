@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V11";   // V11 = + late stage, fieldcraft, decay rate; V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
+        std::string magic = "ZOMBIESIM_V12";   // V12 = + corpses, zombies indoors; V11 = + late stage, fieldcraft, decay rate; V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -107,13 +107,18 @@ void SimulationEngine::Serialize(SimArchive& ar)
         // V11: late-stage world (days since the outbreak, decay rate) and each person's fieldcraft.
         ar << m_Params.LateStageDays << m_Params.ZombieDecayScale;
         for (auto& h : Humans) ar << h.Fieldcraft;
+        // V12: zombies that rose indoors, and the dead not yet risen.
+        for (auto& z : Zombies) ar << (std::int32_t)z.InsideBuilding;
+        ar << (std::int32_t)m_Corpses.size();
+        for (auto& c : m_Corpses) ar << c.X << c.Y << c.RiseDay << c.WorkSeconds << (std::int32_t)c.HumanID << (std::int32_t)c.Building;
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV11 = (magic == "ZOMBIESIM_V11");
+        const bool isV12 = (magic == "ZOMBIESIM_V12");
+        const bool isV11 = (magic == "ZOMBIESIM_V11") || isV12;
         const bool isV10 = (magic == "ZOMBIESIM_V10") || isV11;
         const bool isV9 = (magic == "ZOMBIESIM_V9") || isV10;
         const bool isV8 = (magic == "ZOMBIESIM_V8") || isV9;
@@ -307,6 +312,21 @@ void SimulationEngine::Serialize(SimArchive& ar)
         } else {
             m_Params.LateStageDays = 0.0; m_Params.ZombieDecayScale = 1.0;   // Older saves: a normal world, no fieldcraft yet
             for (auto& h : Humans) h.Fieldcraft = 0.0f;
+        }
+        m_Corpses.clear();
+        m_IndoorZombieAt.clear();
+        if (isV12) {
+            for (auto& z : Zombies) { std::int32_t b = -1; ar >> b; z.InsideBuilding = (b >= 0 && b < (int)m_Buildings.size()) ? b : -1; }
+            std::int32_t n = 0; ar >> n;
+            for (std::int32_t k = 0; k < n; ++k) {
+                Corpse c; std::int32_t hid = -1, cb = -1;
+                ar >> c.X >> c.Y >> c.RiseDay >> c.WorkSeconds >> hid >> cb;
+                c.HumanID = (hid >= 0 && hid < (int)Humans.size()) ? hid : -1;
+                c.Building = (cb >= 0 && cb < (int)m_Buildings.size()) ? cb : -1;
+                m_Corpses.push_back(c);
+            }
+        } else {
+            for (auto& z : Zombies) z.InsideBuilding = -1;   // Older saves: nobody lies dead, no zombie is indoors
         }
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)

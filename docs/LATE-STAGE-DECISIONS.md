@@ -273,6 +273,9 @@ note it as a known gap.
 
 ## H. Conflict between groups
 
+Replaced by `GROUP-POLITICS-DECISIONS.md` (2026-12-13), which extends it with consolidation, territory and
+leadership types. The rules below are still referred to there.
+
 **H1. When does a group raid another?** Recommended trigger, checked at each social update:
 - its cache is under 3 days per member;
 - it knows where another group's cache is (H2);

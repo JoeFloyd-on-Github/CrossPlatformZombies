@@ -178,6 +178,21 @@ const double ZOMBIE_DECAY_Q10 = 2.0;                // Decay rate doubles per 10
 const double ZOMBIE_DECAY_FROZEN_FACTOR = 0.05;     // At or below 0 C decay nearly stops
 const double ZOMBIE_DECAY_WET_BONUS = 1.0;          // Fully wet doubles the decay rate
 const double ZOMBIE_WEAR_PER_METER = 1.0 / 2000000.0; // Mechanical wear per metre (x terrain effort): ~2000 km of road
+// Slow decay (UseSlowDecay, GROUP-POLITICS-DECISIONS.md Y): zombies last years. Full decay in 8 years at 20 C dry, so about
+// 4 years in a hot, humid climate, 8-10 around Fairfax and about 30 in the subarctic, where frozen months count for little.
+const double SLOW_DECAY_PER_DAY_AT_20C = 1.0 / (8.0 * 365.0);
+const double SLOW_DECAY_FROZEN_FACTOR = 0.01;       // At or below 0 C
+const double SLOW_WEAR_PER_METER = 1.0 / 20000000.0; // ~20,000 km of road
+
+// --- THE DEAD RISE (UseDeadRise) ---
+const double DEAD_RISE_MIN_MINUTES = 15.0, DEAD_RISE_MAX_MINUTES = 60.0;   // Corpses rise this long after death (bites: at once)
+const double HEAD_KILL_CHANCE_GUN = 1.0 / 3.0;      // A person shot dead by a person: the brain is destroyed, nothing rises
+const double HEAD_KILL_CHANCE_MELEE = 0.5;          // ...killed with a hand weapon
+const double BODY_NOTICE_METERS = 20.0;             // Someone this near a corpse (same building, or both outdoors) deals with it...
+const double BODY_DEAL_SECONDS = 60.0;              // ...in this long
+const int BODY_DEAL_MIN_AGE = 16;
+const double INDOOR_ZOMBIE_SEARCH_METERS = 80.0;    // A zombie that rose indoors looks for the people inside this far
+const double INDOOR_ZOMBIE_EXIT_METERS = 1.5;       // ...and, with none left, is out once this near the door
 const double ZOMBIE_WANDER_SPEED_FRACTION = 0.3;    // A zombie with no target shambles rather than striding
 const double ZOMBIE_MIN_SPEED_FRACTION = 0.25;
 
@@ -228,7 +243,7 @@ const double LATE_TRICKLE_SHARE = 0.05;            // Of the zombies, the share 
 // ~10,000 zombies on the 3 km pack, and compounds fell within the day.
 const double LATE_KILLED_MAX = 0.85;
 const double LATE_KILLED_DAYS = 15.0;
-const double LATE_DECAY_SCALE = 1.0 / 3.0;         // Decay a third as fast: about 6 months at 20 C (1/180 a day)
+const double LATE_DECAY_SCALE = 1.0 / 3.0;         // Without UseSlowDecay: late worlds decay a third as fast (about 6 months at 20 C)
 const double LATE_MEAN_WETNESS = 0.3;              // Mean ground wetness assumed for the decay before the run
 const double LATE_WANDER_METERS_PER_DAY = 2000.0;  // How far a zombie shambles in a day, for wear before the run
 const double LATE_DECAY_SPREAD = 0.15;             // Each zombie's decay varies by up to this share either way

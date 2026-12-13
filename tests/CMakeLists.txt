@@ -47,3 +47,10 @@ set(CPZ_AVATAR_PACK "" CACHE FILEPATH "Avatar pack used by avatar_test")
 if(CPZ_AVATAR_PACK)
   add_test(NAME avatars COMMAND avatar_test ${CPZ_AVATAR_PACK})
 endif()
+
+# Every death rises (UseDeadRise): corpses rise, bodies dealt with, risen indoors and out of the door.
+add_executable(dead_test dead_test.cpp)
+target_link_libraries(dead_test PRIVATE simcore gisdata)
+if(CPZ_TEST_PACK)
+  add_test(NAME dead COMMAND dead_test ${CPZ_TEST_PACK})
+endif()

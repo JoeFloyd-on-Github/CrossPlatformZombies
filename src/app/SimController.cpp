@@ -163,7 +163,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = p.UseDecayWeakens = p.UseFieldcraft = p.UseRuins = p.UseLateScavenging = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = p.UseDecayWeakens = p.UseFieldcraft = p.UseRuins = p.UseLateScavenging = p.UseSlowDecay = p.UseDeadRise = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -515,6 +515,13 @@ void SimController::UpdateStatus() {
             Row("Desertions", Count(s.Desertions), "Betrayers who left their group"),
             Row("Violent Betrayals", Count(s.ViolentBetrayals), "Group members shot by another member"),
             Row("Killed by Humans", Count(s.KilledByHumans), "Deaths from violent betrayal"),
+            Row("Deaths", QString("%1 bitten, %2 thirst, %3 hunger, %4 people").arg(Count(s.DeathsBitten), Count(s.DeathsThirst), Count(s.DeathsHunger), Count(s.DeathsByHumans)),
+                "Every death by cause. Everyone carries the infection: any death with the brain intact makes a zombie"),
+            Row("Risen Dead", QString("%1  (%2 lying dead)").arg(Count(s.DeadRisen), Count(s.CorpsesPending)),
+                "Corpses that rose 15-60 minutes after death (bites turn at once), and those not yet risen"),
+            Row("Bodies Dealt With", QString("%1  (+%2 head kills)").arg(Count(s.BodiesDealtWith), Count(s.HeadKills)),
+                "Corpses someone made safe before they rose, and killings that destroyed the brain"),
+            Row("Zombies Indoors", Count(s.ZombiesIndoors), "Zombies that rose inside a building: they hunt the people there, then leave by the door"),
             Row("Abandoning Now", Count(s.Abandonments), "People leaving a group member unprotected this step"),
             Row("Still at Work / School", QString("%1 / %2").arg(Count(s.StillAtWork)).arg(Count(s.StillAtSchool)), "People who haven't left their workplace or school yet"),
             Row("Commuting Home", Count(s.CommutingHome), "Left work, school or a shop and on the way home"),
