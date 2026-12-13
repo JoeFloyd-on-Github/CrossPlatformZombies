@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V10";   // V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
+        std::string magic = "ZOMBIESIM_V11";   // V11 = + late stage, fieldcraft, decay rate; V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -104,13 +104,17 @@ void SimulationEngine::Serialize(SimArchive& ar)
         // V10: each group's cache building and what has gone into caches.
         for (auto& g : m_Groups) ar << (std::int32_t)g.CacheBuildingID;
         ar << (std::int64_t)m_CacheDepositCentidays.load();
+        // V11: late-stage world (days since the outbreak, decay rate) and each person's fieldcraft.
+        ar << m_Params.LateStageDays << m_Params.ZombieDecayScale;
+        for (auto& h : Humans) ar << h.Fieldcraft;
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV10 = (magic == "ZOMBIESIM_V10");
+        const bool isV11 = (magic == "ZOMBIESIM_V11");
+        const bool isV10 = (magic == "ZOMBIESIM_V10") || isV11;
         const bool isV9 = (magic == "ZOMBIESIM_V9") || isV10;
         const bool isV8 = (magic == "ZOMBIESIM_V8") || isV9;
         const bool isV7 = (magic == "ZOMBIESIM_V7") || isV8;
@@ -296,6 +300,13 @@ void SimulationEngine::Serialize(SimArchive& ar)
         } else {
             for (auto& g : m_Groups) g.CacheBuildingID = -1;   // Older saves: caches are chosen at the next social update
             m_CacheDepositCentidays = 0;
+        }
+        if (isV11) {
+            ar >> m_Params.LateStageDays >> m_Params.ZombieDecayScale;
+            for (auto& h : Humans) ar >> h.Fieldcraft;
+        } else {
+            m_Params.LateStageDays = 0.0; m_Params.ZombieDecayScale = 1.0;   // Older saves: a normal world, no fieldcraft yet
+            for (auto& h : Humans) h.Fieldcraft = 0.0f;
         }
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)

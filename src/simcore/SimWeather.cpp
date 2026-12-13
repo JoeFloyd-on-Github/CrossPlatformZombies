@@ -102,6 +102,19 @@ void SimWeather::ClimateFor(int dayOfYear, int year, double& highC, double& lowC
     daysInMonth = DaysIn(m_State.Month, year);
 }
 
+void SimWeather::NormalsFor(long long dayIndex, double& highC, double& lowC) const {
+    highC = 15.0; lowC = 5.0;
+    if (!m_pStation) return;
+    std::tm t = {};
+    t.tm_year = m_StartYear - 1900; t.tm_mon = m_StartMonth - 1; t.tm_mday = m_StartDay + (int)dayIndex;
+    t.tm_hour = 12; t.tm_isdst = -1;
+    std::mktime(&t);
+    double precip; int days;
+    ClimateFor(t.tm_yday + 1, t.tm_year + 1900, highC, lowC, precip, days);
+}
+
+double SimWeather::WetDayFraction() { return kWetDayFraction; }
+
 void SimWeather::GenerateDay(long long dayIndex) {
     UpdateCalendar(dayIndex);
     double highC, lowC, precipMM; int daysInMonth;

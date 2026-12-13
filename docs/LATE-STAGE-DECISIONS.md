@@ -1,7 +1,7 @@
 # Late-stage outbreak scenario: decisions needed
 
-Status: **draft for decision** (2026-12-12). Nothing here is built yet. Each decision has a recommendation; once it
-is answered, the design moves into `BEHAVIOR.md` Part B and the work starts.
+Status (2026-12-12): A, E1 and the generator (B, C, D, F) are built with the recommended answers, as described in
+`BEHAVIOR.md` A.14, with three changes found in testing (marked under B, C and F). G-J are still open.
 
 ## The request, in short
 1. **Scavenging rule.** People scavenge only when well rested, or when below 2 days of a critical resource.
@@ -59,6 +59,9 @@ late-stage scenario, where everyone is short (D6).
 
 ## B. The scenario generator: how a late world is made
 
+**Built 2026-12-12** with the recommendations. Changed: settling runs 6 hours, not a day (a late world always has
+fighting somewhere, so its steps are slow, and zombies gather within about 3 hours); `--late-settle` sets it.
+
 **B1. Simulate the months, or build the state directly?**
 - **(a)** Run the normal simulation forward for months. This is far too slow, and today's model has no barriers
   or raids, so it wouldn't arrive at the requested state.
@@ -86,6 +89,11 @@ which matters because decay depends on temperature (C3).
 ---
 
 ## C. Zombies
+
+**Built 2026-12-12.** Changed: the killed share is 0.85 x (1 - e^(-T/15)), not 10-20%. With 10-20% the 3 km pack
+had about 10,000 zombies for 560 survivors at day 90, and compounds fell within the day (crowds of 20 at a house
+outdo the repairs). The model's survivors kill about half of 1,500 zombies in 12 hours, so the high share is
+consistent with it. Also: no zombie starts within 100 m of a compound or 40 m of a loner's home.
 
 **C1. How many people are left after N days?** You described fast conversion at first, then a sharp fall in new
 zombies as people grow scarce.
@@ -127,6 +135,8 @@ and almost not at all below 0 °C.
 ---
 
 ## D. Survivors
+
+**Built 2026-12-12** as recommended.
 
 **D1. In groups or alone?** Recommendation:
 - 85% in groups and 15% alone or in a single family.
@@ -200,6 +210,8 @@ note it as a known gap.
 ---
 
 ## F. Ruins
+
+**Built 2026-12-12** as recommended. Also: standing buildings outside compounds start with half their doors broken.
 
 **F1. How many buildings are destroyed?** Recommendation:
 - 75% at 90 days and later, fewer earlier.

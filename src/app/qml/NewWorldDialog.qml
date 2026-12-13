@@ -13,11 +13,11 @@ Dialog {
     standardButtons: Dialog.Ok | Dialog.Cancel
     required property SimController sim
     property string lastPack: ""
-    signal create(string pack, int humans, int zombies, string date, real hour, real gunRate, bool useRegionData)
+    signal create(string pack, int humans, int zombies, string date, real hour, real gunRate, bool useRegionData, real lateDays)
 
     onAboutToShow: if (packField.text === "") packField.text = lastPack
     onAccepted: create(packField.text, censusPop.checked ? -1 : humans.value, zombies.value, dateField.text, hour.value / 100,
-                       gunRate.value / 100, regionData.checked)
+                       gunRate.value / 100, regionData.checked, lateDays.value)
 
     GridLayout {
         columns: 3
@@ -54,6 +54,16 @@ Dialog {
 
         Label { text: "Gun rate (%)" }
         SpinBox { id: gunRate; from: 0; to: 100; value: 5; editable: true; Layout.columnSpan: 2 }
+
+        Label { text: "Late stage (days)" }
+        RowLayout {
+            Layout.columnSpan: 2
+            SpinBox { id: lateDays; from: 0; to: 730; stepSize: 7; value: 0; editable: true
+                      ToolTip.visible: hovered
+                      ToolTip.text: "0 = the outbreak starts now. Otherwise the world starts this many days in: a few percent survive, " +
+                                    "in groups round fortified buildings with caches; zombies have decayed and many buildings are ruins." }
+            Label { text: lateDays.value > 0 ? "Zombie count comes from the dead" : ""; opacity: 0.7 }
+        }
 
         Label { text: "Model" }
         CheckBox {

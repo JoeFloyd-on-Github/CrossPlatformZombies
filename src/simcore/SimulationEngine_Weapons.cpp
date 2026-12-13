@@ -139,16 +139,19 @@ void SimulationEngine::LearnFromFight(Human& h, double amount) {
 // Every social update: families and groups pass on what their most wary member has learned about gunfire; while
 // phones work, the news spreads it in proportion to how many have learned it. Also the CSV means.
 void SimulationEngine::ShareNoiseLessons(double elapsedSeconds) {
-    double sumA = 0.0, sumS = 0.0, sumArmed = 0.0; long n = 0, learned = 0, armed = 0;
+    double sumA = 0.0, sumS = 0.0, sumArmed = 0.0, sumF = 0.0; long n = 0, learned = 0, armed = 0;
     for (const Human& h : Humans) {
         if (!h.IsActive || h.Age < CHILD_AGE) continue;
-        sumA += h.NoiseAversion; sumS += h.CombatSkill; ++n;
+        sumA += h.NoiseAversion; sumS += h.CombatSkill; sumF += h.Fieldcraft; ++n;
         if (h.NoiseAversion > 0.5f) ++learned;
         if (h.NumGuns > 0) { sumArmed += h.NoiseAversion; ++armed; }
     }
     m_Stats.MeanNoiseAversion = n ? sumA / n : 0.0;
     m_Stats.MeanNoiseAversionArmed = armed ? sumArmed / armed : 0.0;
     m_Stats.MeanCombatSkill = n ? sumS / n : 0.0;
+    m_Stats.MeanFieldcraft = n ? sumF / n : 0.0;
+    m_Stats.LateStageDay = m_Params.LateStageDays > 0.0 ? m_Params.TotalSimDays + m_Params.CurrentTimeOfDay / 24.0 : 0.0;
+    m_Stats.LateCollapsed = m_LateCollapsed;
     if (!m_Params.UseWeaponTactics || n == 0) return;
     auto share = [&](const std::vector<int>& members) {
         float most = 0.0f;

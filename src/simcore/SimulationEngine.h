@@ -188,6 +188,14 @@ private:
     void ComputeSocialStats();
     void ElectLeaders();
     void ChooseCaches();          // Each group's cache building (UseGroupCaches)
+    // Late-stage worlds (SimulationEngine_LateStage.cpp)
+    void GenerateLateStage();     // Survivors, groups, compounds, ruins and decayed zombies, LateStageDays after the outbreak
+    void SettleLateStage();
+    bool RubbleSpot(int bi, double& x, double& y) const;   // A point in a ruin's rubble near (x, y) (UseRuins)       // A day's unreported run before the start
+    double LateSurvivorShare(double days) const;
+    bool IsRubble(const GridNode& n) const { return m_Params.UseRuins && n.BuildingRefID >= 0 && m_Buildings[n.BuildingRefID].IsDestroyed; }
+    int MaxGroupSize() const { return m_Params.LateStageDays > 0.0 ? LATE_MAX_GROUP_SIZE : MAX_GROUP_SIZE; }
+    long m_LateCollapsed = 0;     // Zombies left out of a late-stage world as collapsed (decay reached 1)
     int CacheOf(int self) const;  // The cache building of a person's strongest group (from their brief), or -1
     bool CommsUp() const;                            // Phones still working (first COMMS_FAIL_DAYS)
     void RebuildFamilies();

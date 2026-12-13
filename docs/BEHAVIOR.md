@@ -538,6 +538,49 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
 
 ---
 
+### A.14 Late-stage worlds (`SimulationEngine_LateStage.cpp`, `--late DAYS`; decisions in `LATE-STAGE-DECISIONS.md`)
+A world can start months into the outbreak instead of at its first hour. The population is generated as usual and
+then turned into the state it would be in after T days; nothing of the months between is simulated.
+- **Clock.** The date is the start date plus T, so the season, the failed taps and phones follow. Before the start,
+  the world runs unreported for `LATE_SETTLE_DAYS` (6 hours) at 5-minute steps, ending at the start time on day T;
+  the counters are then cleared.
+- **Who is left.** A share 0.03 + 0.97 e^(-T/3) survives (`--late-survivors`), picked by age: 16-60 most likely,
+  young children and the old least. Children under 13 with no adult of the family left are taken out too.
+- **Groups.** 85% of survivors (`--late-groups`) are in groups, as whole families, near where they lived: 70% of
+  groups have 4-10 members, 25% 11-20 and 5% 21-60 (groups may grow to 60 in late worlds). Allegiance 0.5-0.9,
+  founded in the first week, long tenure; leaders and caches are chosen as usual.
+- **Compounds.** Each group's cache is the roomiest standing building within 300 m of its members; more homes within
+  150 m of it are added until everyone has a place (house 10, apartment 40). Members live there (their home and
+  shelter), inside. The compound's buildings are fortified to 2-3 times their strength. The cache holds 5-20 days
+  of food and water per member (`--late-supply`), varying by group. The rest live alone in their own home if it
+  stands (else the nearest standing home) with 1-5 days there.
+- **Ruins.** 0.75 x min(1, T/90) of buildings are destroyed (`--late-destroyed`), homes more often, tall and
+  commercial buildings less, never compounds or loners' homes. Ruins keep 30% of their stores; standing buildings
+  outside compounds keep 5-10%, and half of their doors are broken.
+- **People.** 15% are injured (50-90 HP). Carried food and water 0.5-2 days. From 13: combat skill 0.3-0.8 and
+  fieldcraft 0.3-0.8 (both scaled by min(1, T/90)), noise aversion 0.7-0.9. From 16: a proper hand weapon (90%), a
+  bow with 6-24 arrows (40%), a gun with 0-15 rounds (25%).
+- **Zombies.** 70% of the dead turned; of those, 0.85 x (1 - e^(-T/15)) have since been destroyed (`--late-zombies`
+  sets the count). The killed share was calibrated from the model: a late world's survivors kill about half of
+  1,500 zombies in 12 hours. Each turned at a day drawn from the conversion curve (5% at any day since) and has
+  decayed by what the climate normals give from then to T (daily highs and lows, Q10, frozen days, mean wetness 0.3,
+  2 km a day of wandering), times `ZombieDecayScale` (1/3 in late worlds) and 1 +/- 15%. Fully decayed ones are left
+  out ("collapsed"). 60% stand round the homes of the dead, 30% on roads, 10% 100-400 m from compounds; none start
+  within 100 m of a compound or 40 m of a loner's home (survivors have cleared round them). They keep the dead's age
+  and sex.
+- **Decay weakens** (`UseDecayWeakens`, all worlds): a zombie's sight and hearing ranges, its bite (a bite fails with
+  probability = decay) and its share of siege damage are scaled by 1 - decay.
+- **Fieldcraft** (`UseFieldcraft`, all worlds): zombies spot a person at up to 50% less distance, in proportion to
+  their fieldcraft, which grows 0.002 an hour (towards 1) while they are outdoors and not sheltering.
+- **Ruins** (`UseRuins`, all worlds): rubble is crossed at a third of the speed and three times the effort. Anyone
+  standing in a ruin can search it at a third of the pace; ruins count as places to scavenge (they walk onto the
+  rubble, and the search lasts 3 times as long).
+- **Late scavenging** (`UseLateScavenging`, late worlds only): able members join a member of their group setting out
+  from within 100 m, up to teams of 4; people short of food or water (under 2 days) go farther (2x the search range)
+  and also after dark; buildings with 3 or more zombies within 60 m of the door are skipped.
+- **Drawing.** Ruins are drawn as low, uneven heaps 1-2.5 m high (the building's ground level goes to `mesh.vert` in
+  the status texture).
+
 ## Part B. Requested changes (2026-12-08)
 
 Each item has the request, what the code does now, a proposed design and open questions. Every change goes behind
@@ -1126,3 +1169,45 @@ in both. "Per member" is the mean over caches of the stock divided by its users.
 - The quiet rule keeps the outbreak where it was: infections overlap between the variants.
 - Some caches are empty (lowest 0), so rationing applies to them.
 - Food put in over 6 days: 65,000 person-days. It jumps on day 5, when the taps fail and water starts going in.
+
+### B.18 Results: late-stage worlds (2026-12-12, Windows)
+3 km Fairfax, 20,000 people before the outbreak, `--late 90` (start 10:00, mid-March), 5-minute steps.
+
+**Zombie count.** With the decisions doc's killed share (10-20%), about 10,000 zombies faced 560 survivors and the
+compounds fell within the day. Runs of 12 hours with the count set by `--late-zombies` (no settling):
+
+| Zombies | People bitten | Zombies destroyed | Buildings destroyed since |
+|---|---|---|---|
+| 11,575 (10-20% killed) | 123 of 566 | 1,208 | 63 |
+| 6,000 | 94 of 545 | 1,000 | 85 |
+| 3,000 | 37 of 535 | 780 | 37 |
+| 1,500 | 28 of 556 | 760 | 24 |
+
+Turning moans off didn't help (193 bitten), so it is density, not moan waves: crowds of 20 at one house do about
+300 HP an hour, about what 10 people repair. The killed share is now 0.85 x (1 - e^(-T/15)), about 2,000 zombies
+at day 90 here.
+
+**Two days, as built** (6 hours of settling first; two runs):
+
+| | Start | Day 1 | Day 2 |
+|---|---|---|---|
+| People | 556 / 522 | 499 / 491 | 455 / 478 |
+| Zombies | 1,624 / 1,488 | 927 / 1,036 | 741 / 783 |
+| Groups with a cache | 43 / 47 | 40 / 45 | 37 / 43 |
+| Cache stock per member | 11.4 / 10.5 days | 11.2 / 9.9 | 10.5 / 9.9 |
+
+- Losses slow on day 2 as survivors thin out the zombies. In the 10,000-zombie test, most of those bitten were
+  defending or fleeing a compound whose building had been breached; about a fifth were out scavenging.
+- Mean zombie decay at day 90 is about 19-21% (a winter start), and mean fieldcraft about 55%.
+- **Speed:** a late world always has fighting somewhere, so many entities are on the fine level: about 0.4 s per
+  5-minute step with 1,500-3,000 zombies, 1.2-1.9 s with 10,000. Building the world and settling takes about 25 s.
+**Normal worlds** are about unchanged by the new all-world rules (decay weakening, fieldcraft, ruins). 3 km, 10,000
+people, 300 zombies, 2 days, 5-minute steps, against `--no-decay-weakens --no-fieldcraft --no-ruins
+--no-late-scavenging`:
+
+| | Infected | Zombies destroyed | Trips |
+|---|---|---|---|
+| New rules | 277 / 265 | 522 / 527 | 11,393 / 11,427 |
+| Without | 248 / 297 | 498 / 555 | 11,901 / 12,481 |
+
+Early zombies have decayed only about 2% and fieldcraft has grown to about 2%, so the rules hardly act yet.

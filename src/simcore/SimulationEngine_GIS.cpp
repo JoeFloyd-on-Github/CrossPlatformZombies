@@ -130,6 +130,7 @@ double SimulationEngine::GetTerrainSpeed(int idx, bool isZombie) {
     const GridNode& n = WorldGrid[idx];
     double speed = isZombie ? m_Params.Config.ZombieSpeedMPS : m_Params.Config.HumanSpeedMPS;
     if (n.IsRoad) return speed;
+    if (IsRubble(n)) return speed * RUBBLE_SPEED_FACTOR;   // Climbing over a ruin (UseRuins)
     if (n.IsWater || n.Terrain == WATER) return speed * HUMAN_SWIM_SPEED_FRACTION;  // Swimming / wading
     if (n.Terrain == FOREST) return speed * (isZombie ? m_Params.Config.SpeedMult_Tree_Zombie : m_Params.Config.SpeedMult_Tree_Human);
     return speed * (isZombie ? m_Params.Config.SpeedMult_Field_Zombie : m_Params.Config.SpeedMult_Field_Human);
@@ -150,6 +151,7 @@ double SimulationEngine::GetTerrainEffort(int idx) const {
     if (n.IsWater || n.Terrain == WATER) return TERRAIN_EFFORT_WATER;
 
     double effort = TERRAIN_EFFORT_OPEN + TERRAIN_EFFORT_PER_VEGETATION * n.VegetationDensity;
+    if (IsRubble(n)) effort *= RUBBLE_EFFORT_FACTOR;
     if (n.Terrain == WETLAND) effort += TERRAIN_EFFORT_WETLAND_EXTRA;
     else if (n.Terrain == SAND) effort += TERRAIN_EFFORT_SAND_EXTRA;
     else if (n.Terrain == ROCK) effort += TERRAIN_EFFORT_ROCK_EXTRA;

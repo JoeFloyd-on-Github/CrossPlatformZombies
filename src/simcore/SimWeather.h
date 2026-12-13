@@ -34,6 +34,9 @@ public:
     void Advance(double totalSimDays, double timeOfDayHours, double dtSeconds);
 
     const WeatherState& Current() const { return m_State; }
+    // The normal high and low for sim day dayIndex (seasonal normals, no anomaly), for histories before the run.
+    void NormalsFor(long long dayIndex, double& highC, double& lowC) const;
+    static double WetDayFraction();   // Share of days with rain (the wet/dry chain's long-run mean)
 
     struct Station;   // Climate normals for one weather station (table in SimWeather.cpp)
 

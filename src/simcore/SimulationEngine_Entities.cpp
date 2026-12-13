@@ -137,18 +137,26 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
 
         // Walked out of the building they were in (or it fell): no longer indoors.
         if (h.InsideBuilding >= 0 && !IsInside(h)) h.InsideBuilding = -1;
+        // Fieldcraft grows with time outdoors (UseFieldcraft).
+        if (m_Params.UseFieldcraft && h.Age >= CHILD_AGE && h.InsideBuilding < 0 && h.State != STATE_HOME_STAY)
+            h.Fieldcraft = (float)(h.Fieldcraft + FIELDCRAFT_GAIN_PER_HOUR * (dtSeconds / SECONDS_PER_HOUR) * (1.0 - h.Fieldcraft));
 
         // --- RESOURCE SCAVENGING FROM BUILDINGS ---
         // Only from the building they are in (with building access on, that means they went in through a door).
         if (currentGridIdx != -1) {
             const GridNode& n = WorldGrid[currentGridIdx];
-            if (n.BuildingRefID != -1 && !m_Buildings[n.BuildingRefID].IsDestroyed &&
-                (!m_Params.UseBuildingAccess || n.BuildingRefID == h.InsideBuilding)) {
+            // A ruin can be searched by anyone standing in it, a third as fast (UseRuins).
+            const bool rubble = IsRubble(n);
+            if (n.BuildingRefID != -1 && (rubble || (!m_Buildings[n.BuildingRefID].IsDestroyed &&
+                (!m_Params.UseBuildingAccess || n.BuildingRefID == h.InsideBuilding)))) {
                 SimBuilding& b = m_Buildings[n.BuildingRefID];
                 // Several slices can scavenge the same building in one step; serialize access to its stores.
                 std::lock_guard<std::mutex> bLock(m_BuildingLocks[(size_t)n.BuildingRefID % BUILDING_LOCK_STRIPES]);
 
-                const bool atCache = m_Params.UseGroupCaches && n.BuildingRefID == CacheOf(i);
+                const bool atCache = !rubble && m_Params.UseGroupCaches && n.BuildingRefID == CacheOf(i);
+                // In rubble, at most this share of a full load turns up this tick; weapons with that chance.
+                const double rubblePace = rubble ? (std::min)(1.0, dtSeconds / (RUBBLE_SEARCH_FACTOR * SCAVENGE_BUILDING_SECONDS)) : 1.0;
+                const bool rubbleFind = !rubble || std::uniform_real_distribution<double>(0.0, 1.0)(t_rng) < rubblePace;
                 if (atCache) {
                     // Their group's cache (UseGroupCaches): keep a little on them, put the rest in, and draw back up to
                     // that; when it runs low, the leader rations it.
@@ -171,7 +179,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
 
                 // SCAVENGE FOOD
                 if (!atCache && h.FoodDays < MAX_CARRY_FOOD_DAYS && b.FoodStoreDays > 0) {
-                    double needed = MAX_CARRY_FOOD_DAYS - h.FoodDays;
+                    double needed = (std::min)(MAX_CARRY_FOOD_DAYS - h.FoodDays, MAX_CARRY_FOOD_DAYS * rubblePace);
                     double take = (std::min)(needed, b.FoodStoreDays);
                     h.FoodDays += take;
                     b.FoodStoreDays -= take;
@@ -187,7 +195,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                     else {
                         // Bottled Water Only
                         if (b.BottledWaterDays > 0) {
-                            double take = (std::min)(waterNeeded, b.BottledWaterDays);
+                            double take = (std::min)((std::min)(waterNeeded, MAX_CARRY_WATER_DAYS * rubblePace), b.BottledWaterDays);
                             h.WaterDays += take;
                             b.BottledWaterDays -= take;
                         }
@@ -195,7 +203,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 }
 
                 // SCAVENGE GUNS
-                if (h.NumGuns < MAX_CARRY_GUNS && b.GunStore > 0) {
+                if (rubbleFind && h.NumGuns < MAX_CARRY_GUNS && b.GunStore > 0) {
                     if (h.NumGuns == 0) h.GunType = FoundGunType(n.BuildingRefID, i);   // Handgun, shotgun or rifle
                     h.NumGuns++;
                     // Removed legacy bool assignment
@@ -203,7 +211,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 }
 
                 // SCAVENGE AMMO
-                if (h.AmmoCount < MAX_CARRY_AMMO && b.AmmoStore > 0) {
+                if (rubbleFind && h.AmmoCount < MAX_CARRY_AMMO && b.AmmoStore > 0) {
                     int needed = MAX_CARRY_AMMO - h.AmmoCount;
                     int take = (std::min)(needed, b.AmmoStore);
                     h.AmmoCount += take;
@@ -211,7 +219,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 }
 
                 // SCAVENGE SILENT WEAPONS: a bow or crossbow and arrows, a proper hand weapon
-                if (m_Params.UseWeaponTactics && h.Age >= CHILD_AGE) {
+                if (rubbleFind && m_Params.UseWeaponTactics && h.Age >= CHILD_AGE) {
                     if ((h.Bows == 0 || h.BowType == BOW_HOMEMADE) && b.BowStore > 0) {   // A real bow beats a homemade one
                         h.Bows = 1; h.BowType = FoundBowType(n.BuildingRefID, i); b.BowStore--;
                     }
@@ -486,6 +494,26 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     double baseX, baseY;
     BasePoint(h, baseX, baseY);   // Own home point, or the group shelter's door
     const double toBase = FastHypot(baseX - h.X, baseY - h.Y);
+    // Late-stage scavenging (UseLateScavenging): teams, steering clear of zombie crowds, farther and by night when short.
+    const bool lateTrips = m_Params.LateStageDays > 0.0 && m_Params.UseLateScavenging;
+    auto crowded = [&](double x, double y) {   // Zombies gathered at a door: not worth the risk
+        int n = 0;
+        m_ZombieOcc.ForEachNear(x, y, LATE_AVOID_METERS, [&](int zi) {
+            const Zombie& z = Zombies[zi];
+            if (z.IsActive && FastHypot(z.X - x, z.Y - y) <= LATE_AVOID_METERS) ++n;
+        }, SimProfile::Q_OTHER);
+        return n >= LATE_AVOID_ZOMBIES;
+    };
+    // Where to search a building: in through the door, or for a ruin, a spot in its rubble (UseRuins).
+    auto searchPoint = [&](int bi, double& x, double& y) {
+        const SimBuilding& b = m_Buildings[bi];
+        x = b.DoorX; y = b.DoorY;
+        if (b.IsDestroyed) RubbleSpot(bi, x, y);
+    };
+    auto searchable = [&](int bi) {   // Worth a look: standing, or a ruin (UseRuins); not their base, not a shed
+        if (bi < 0 || bi == baseIdx || m_Buildings[bi].type == OUTBUILDING) return false;
+        return !m_Buildings[bi].IsDestroyed || m_Params.UseRuins;
+    };
     // Their group's cache, if within reach of their base (UseGroupCaches).
     int cache = CacheOf(self);
     if (cache >= 0 && FastHypot(m_Buildings[cache].DoorX - baseX, m_Buildings[cache].DoorY - baseY) > CACHE_MAX_METERS) cache = -1;
@@ -608,7 +636,11 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         // Scavenging rounds (UseScavengeRounds): each trip tries to come back with full loads of food and water, going on
         // from building to building until it does, or until time, daylight or energy runs short.
         const bool rounds = m_Params.UseScavengeRounds;
-        const int here = target >= 0 ? target : IntactBuildingAt(h.GoalX, h.GoalY);
+        int here = target >= 0 ? target : IntactBuildingAt(h.GoalX, h.GoalY);
+        if (here < 0 && m_Params.UseRuins) { const int gi = GetGridIdx(h.GoalX, h.GoalY); if (gi >= 0) here = WorldGrid[gi].BuildingRefID; }
+        const double searchSeconds = SCAVENGE_BUILDING_SECONDS * (here >= 0 && m_Buildings[here].IsDestroyed ? RUBBLE_SEARCH_FACTOR : 1.0);
+        const double range = SCAVENGE_SEARCH_METERS * (h.ScavengeFar ? LATE_CRITICAL_SEARCH_FACTOR : 1.0);
+        const double arrive = (here >= 0 && m_Buildings[here].IsDestroyed) ? RUBBLE_ARRIVE_METERS : GOAL_ARRIVE_METERS;   // Onto the rubble
         auto full = [&]() { return h.FoodDays >= MAX_CARRY_FOOD_DAYS - 0.25 && h.WaterDays >= MAX_CARRY_WATER_DAYS - 0.25; };
         auto remember = [&]() {
             if (here >= 0 && h.ScavengeVisitedCount < SCAVENGE_MAX_BUILDINGS) h.ScavengeVisited[h.ScavengeVisitedCount++] = here;
@@ -616,7 +648,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         auto endTrip = [&]() {
             m_ScavengeTrips++; m_ScavengeBuildings += h.ScavengeVisitedCount;
             m_ScavengeFoodCentidays += (long long)std::llround(h.FoodDays * 100.0);
-            h.ScavengeTripStart = -1.0; h.ScavengeVisitedCount = 0;
+            h.ScavengeTripStart = -1.0; h.ScavengeVisitedCount = 0; h.ScavengeFar = false;
             setGoal(cache >= 0 && cache != baseIdx ? GOAL_TO_CACHE : GOAL_GO_HOME, -1);   // The haul goes into the group's cache
             return 0.0;
         };
@@ -624,19 +656,23 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
         // within reach of their base; home when the trip is over or there's none.
         auto moveOn = [&]() {
             remember();
-            const bool late = IsNight() || m_Params.CurrentTimeOfDay >= DUSK_HOUR - SCAVENGE_HOME_BEFORE_DUSK_HOURS;
+            // Short of food or water in a late-stage world, they keep going after dark (ScavengeFar).
+            const bool late = !h.ScavengeFar && (IsNight() || m_Params.CurrentTimeOfDay >= DUSK_HOUR - SCAVENGE_HOME_BEFORE_DUSK_HOURS);
             const bool longOut = h.ScavengeTripStart >= 0.0 && SimSeconds() - h.ScavengeTripStart > SCAVENGE_TRIP_HOURS * SECONDS_PER_HOUR;
             if (full() || late || longOut || h.Energy < SCAVENGE_MIN_ENERGY || h.ScavengeVisitedCount >= SCAVENGE_MAX_BUILDINGS) return endTrip();
             int best = -1;
             double bestD = 1e300;
             auto consider = [&](int bi) {
-                if (bi < 0 || bi == baseIdx || bi == best || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) return;
+                if (bi == best || !searchable(bi)) return;
                 const SimBuilding& b = m_Buildings[bi];
                 const double bd = FastHypot(b.DoorX - h.X, b.DoorY - h.Y);
-                if (bd >= bestD || FastHypot(b.DoorX - baseX, b.DoorY - baseY) > SCAVENGE_SEARCH_METERS) return;
+                if (bd >= bestD || FastHypot(b.DoorX - baseX, b.DoorY - baseY) > range) return;
                 if (std::find(h.ScavengeVisited, h.ScavengeVisited + h.ScavengeVisitedCount, bi) != h.ScavengeVisited + h.ScavengeVisitedCount) return;
-                const AccessResult acc = AccessFor(h, bi);
-                if (acc == ACCESS_NO || (acc == ACCESS_BREAK_IN && !desperate)) return;
+                if (!b.IsDestroyed) {
+                    const AccessResult acc = AccessFor(h, bi);
+                    if (acc == ACCESS_NO || (acc == ACCESS_BREAK_IN && !desperate)) return;
+                }
+                if (lateTrips && crowded(b.DoorX, b.DoorY)) return;
                 bestD = bd; best = bi;
             };
             // Nearby first (any building they may enter: open homes too), by random probes round here.
@@ -651,7 +687,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 for (int bi : m_WorkBuildings) consider(bi);
             }
             if (best < 0) return endTrip();
-            h.GoalX = m_Buildings[best].DoorX; h.GoalY = m_Buildings[best].DoorY;
+            searchPoint(best, h.GoalX, h.GoalY);
             h.GoalBestDist = 1e18; h.GoalStuckSeconds = 0.0; h.CrossCountrySeconds = 0.0;
             return 0.0;
         };
@@ -663,16 +699,16 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 remember(); return endTrip();                                                  // Barricaded: try elsewhere later
             }
         }
-        if (rounds && (target >= 0 || d <= GOAL_ARRIVE_METERS)) {
+        if (rounds && (target >= 0 || d <= arrive)) {
             // Searching: what's here is taken as they stand in it (start of the step). Full: home; else search a
             // while, then on to the next building.
             h.GoalStuckSeconds += dtSeconds;
             h.State = STATE_SCAVENGING;
             if (full()) { remember(); return endTrip(); }
-            if (h.GoalStuckSeconds >= SCAVENGE_BUILDING_SECONDS) return moveOn();
+            if (h.GoalStuckSeconds >= searchSeconds) return moveOn();
             return 0.0;
         }
-        if (target >= 0 || d <= GOAL_ARRIVE_METERS) {
+        if (target >= 0 || d <= arrive) {
             // Scavenging happens while standing in a building; give it a little time, then head back.
             h.GoalStuckSeconds += dtSeconds;
             if (h.GoalStuckSeconds > 1800.0 || (h.FoodDays >= SHARE_SPARE_FOOD_DAYS && h.WaterDays >= SHARE_SPARE_WATER_DAYS)) { remember(); endTrip(); }   // (counted for the stats only)
@@ -691,6 +727,20 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 return o.Goal == GOAL_SCAVENGE && (armed || (self + who) % 3 == 0);
             });
             if (L >= 0) { setGoal(GOAL_FOLLOW, L); return 0.0; }
+            // Late-stage worlds: nobody scavenges alone. Able members join any member of their group setting out from
+            // close by, up to a team of LATE_TEAM_MAX (UseLateScavenging).
+            const int top = self < (int)m_Brief.size() ? m_Brief[self].TopGroup : -1;
+            if (lateTrips && top >= 0 && top < (int)m_Groups.size() && h.Energy >= SCAVENGE_MIN_ENERGY) {
+                const std::vector<int>& members = m_Groups[top].Members;
+                for (int j : members) {
+                    if (j == self || j < 0 || j >= (int)m_Brief.size()) continue;
+                    const HumanBrief& o = m_Brief[j];
+                    if (!(o.Flags & HB_ACTIVE) || o.Goal != GOAL_SCAVENGE || FastHypot(o.X - h.X, o.Y - h.Y) > ESCORT_JOIN_METERS) continue;
+                    int team = 1;
+                    for (int k : members) if (k >= 0 && k < (int)m_Brief.size() && m_Brief[k].Goal == GOAL_FOLLOW && m_Brief[k].GoalHumanID == j) ++team;
+                    if (team < LATE_TEAM_MAX) { setGoal(GOAL_FOLLOW, j); return 0.0; }
+                }
+            }
         }
         // Adults go back out for family members who are missing and not already on their way
         // (only while they can still find out where they are).
@@ -718,8 +768,8 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             const bool water = !tapsOn && h.WaterDays < CACHE_FETCH_DAYS && c.BottledWaterDays > 0.0 && (!b || b->BottledWaterDays <= 0.0);
             if (food || water) { setGoal(GOAL_TO_CACHE, -1); return 0.0; }
         }
-        // Go scavenging (by day, teenagers and adults).
-        bool goOut;
+        // Go scavenging (by day, teenagers and adults; in late-stage worlds also by night when short).
+        bool goOut, critical = false;
         if (m_Params.UseScavengeTrigger) {
             // Rested, or short of something critical (UseScavengeTrigger). Supply counts what they carry, their share of
             // the base's store and their share of the group's cache; while the taps run, water is no concern.
@@ -737,7 +787,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 if (!tapsOn) water += c.BottledWaterDays / users;
             }
             const double supply = (std::min)(food, water);
-            const bool critical = supply < SCAVENGE_CRITICAL_DAYS && h.Energy >= REST_START_ENERGY;   // Not when exhausted
+            critical = supply < SCAVENGE_CRITICAL_DAYS && h.Energy >= REST_START_ENERGY;   // Not when exhausted
             // Rested: top up their own load, or with a cache, stock it up for the group.
             const double target = cache >= 0 ? CACHE_TARGET_DAYS : SCAVENGE_TOPUP_DAYS;
             bool topUp = !critical && supply < target && h.Energy >= SCAVENGE_RESTED_ENERGY && !IsNight();
@@ -762,19 +812,25 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
                 goOut = (h.FoodDays < SCAVENGE_FOOD_DAYS && b.FoodStoreDays <= 0.0) || (h.WaterDays < SCAVENGE_FOOD_DAYS && b.BottledWaterDays <= 0.0);
             }
         }
-        if (!IsNight() && h.Age >= CHILD_AGE && goOut) {
-            std::uniform_real_distribution<double> off(-SCAVENGE_SEARCH_METERS, SCAVENGE_SEARCH_METERS);
+        const bool far = lateTrips && critical;   // Short in a late-stage world: farther, and after dark too
+        if ((!IsNight() || far) && h.Age >= CHILD_AGE && goOut) {
+            const double reach = SCAVENGE_SEARCH_METERS * (far ? LATE_CRITICAL_SEARCH_FACTOR : 1.0);
+            std::uniform_real_distribution<double> off(-reach, reach);
             for (int attempt = 0; attempt < 25; ++attempt) {
                 int gi = GetGridIdx(h.X + off(rng), h.Y + off(rng));
                 if (gi < 0) continue;
                 int bi = WorldGrid[gi].BuildingRefID;
-                if (bi < 0 || bi == baseIdx || m_Buildings[bi].IsDestroyed || m_Buildings[bi].type == OUTBUILDING) continue;
-                const AccessResult acc = AccessFor(h, bi);
-                if (acc == ACCESS_NO) continue;   // Barricaded by others
-                if (acc == ACCESS_BREAK_IN && h.TimeWithoutFood < SCAVENGE_FORCE_AFTER_DAYS &&
-                    h.TimeWithoutWater < SCAVENGE_FORCE_AFTER_DAYS) continue;   // Locked: only worth forcing when desperate
-                h.GoalX = m_Buildings[bi].DoorX; h.GoalY = m_Buildings[bi].DoorY;   // In through the front door
+                if (!searchable(bi)) continue;
+                if (!m_Buildings[bi].IsDestroyed) {
+                    const AccessResult acc = AccessFor(h, bi);
+                    if (acc == ACCESS_NO) continue;   // Barricaded by others
+                    if (acc == ACCESS_BREAK_IN && h.TimeWithoutFood < SCAVENGE_FORCE_AFTER_DAYS &&
+                        h.TimeWithoutWater < SCAVENGE_FORCE_AFTER_DAYS) continue;   // Locked: only worth forcing when desperate
+                }
+                if (lateTrips && crowded(m_Buildings[bi].DoorX, m_Buildings[bi].DoorY)) continue;   // Zombies at the door
+                searchPoint(bi, h.GoalX, h.GoalY);                                   // In through the front door (or into the rubble)
                 h.ScavengeTripStart = SimSeconds(); h.ScavengeVisitedCount = 0;      // A new trip (UseScavengeRounds)
+                h.ScavengeFar = far;
                 setGoal(GOAL_SCAVENGE, -1);
                 return 0.0;
             }
@@ -1088,7 +1144,12 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         // Zombies never tire, but decay and wear slow them down (to ZOMBIE_MIN_SPEED_FRACTION when fully degraded).
         const double decaySpeed = 1.0 - (1.0 - ZOMBIE_MIN_SPEED_FRACTION) * (std::min)(1.0, z.Degradation);
         double currentSpeed = GetTerrainSpeed(currentGridIdx, true) * dt * decaySpeed;
-        const double detectRange = GetDetectionRange(true, currentGridIdx);
+        // Decay dulls its senses (UseDecayWeakens); people's fieldcraft shortens the distance it spots them at.
+        const double senses = m_Params.UseDecayWeakens ? (std::max)(0.0, 1.0 - z.Degradation) : 1.0;
+        const double detectRange = GetDetectionRange(true, currentGridIdx) * senses;
+        auto unseenFactor = [&](const Human& h) {
+            return m_Params.UseFieldcraft ? 1.0 - FIELDCRAFT_DETECT_CUT * (std::min)(1.0f, (std::max)(0.0f, h.Fieldcraft)) : 1.0;
+        };
         const double startX = z.X, startY = z.Y;
         SimProfile::Section_ secZSee(SimProfile::S_Z_SEE);
 
@@ -1103,13 +1164,13 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
                 if (!h.IsActive) return targetDist;
                 // People sheltering indoors are hard to spot: only at close range.
                 if (h.State == STATE_HOME_STAY && d > detectRange * SHELTER_DETECT_FACTOR) return targetDist;
-                if (d <= targetDist) { targetDist = d; target = hi; }
+                if (d <= targetDist && d <= detectRange * unseenFactor(h)) { targetDist = d; target = hi; }
                 return targetDist;
             }, SimProfile::Q_ZOMBIE_SEE_H);
         } else {
             // Nearest people in range who are actually visible: buildings, terrain and forest block or
             // shorten the sight line; people keeping still in cover are only seen up close.
-            const double range = m_Params.Config.ZombieDetect_Open;
+            const double range = m_Params.Config.ZombieDetect_Open * senses;
             // Only the nearest SIGHT_CHECKS_PER_ZOMBIE are ever tested, so a k-nearest search finds them without
             // looking at everyone within range (hundreds in a busy area, and more as the population grows).
             constexpr int K = SIGHT_CHECKS_PER_ZOMBIE < 16 ? SIGHT_CHECKS_PER_ZOMBIE : 16;
@@ -1130,7 +1191,8 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
                 if (h.State == STATE_HOME_STAY && inside >= 0)   // Indoors: walls (as before), less so behind a broken door
                     limit *= m_Buildings[inside].DoorBroken ? BROKEN_DOOR_DETECT_FACTOR : SHELTER_DETECT_FACTOR;
                 else if (h.State == STATE_HIDING) limit *= HIDE_DETECT_FACTOR;
-                limit = (std::min)(limit, LightRange(h.X, h.Y));
+                limit *= unseenFactor(h);
+                limit = (std::min)(limit, LightRange(h.X, h.Y) * senses);
                 // Sight distance is never shorter than the straight line: too far is too far, no ray needed.
                 if (cand[q].first > limit) { blocked = blocked || h.State == STATE_HIDING; continue; }
                 const double sd = SightDistance(z.X, z.Y, h.X, h.Y, -1, inside);
@@ -1250,7 +1312,7 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
         const double moved = FastHypot(z.X - startX, z.Y - startY);
         const double wear = moved * ZOMBIE_WEAR_PER_METER *
             0.5 * (GetTerrainEffort(currentGridIdx) + GetTerrainEffort(GetGridIdx(z.X, z.Y)));
-        z.Degradation += environmental + wear;
+        z.Degradation += (environmental + wear) * m_Params.ZombieDecayScale;   // Slower in late-stage worlds
         if (z.Degradation >= 1.0) {
             z.Degradation = 1.0;
             z.IsActive = false;          // Collapsed: too decayed to move

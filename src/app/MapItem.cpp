@@ -791,7 +791,8 @@ void MapRenderer::UploadWorld(QRhiResourceUpdateBatch* rub) {
     m_UploadedWorld = m_World;
 }
 
-// One texel per building (red channel = BUILDING_* code), read by mesh.vert with texelFetch.
+// One texel per building, read by mesh.vert with texelFetch: red = BUILDING_* code, green and blue = the building's
+// ground level as 16 bits of decimetres above -100 m (a ruin is drawn as a low heap above it).
 void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
     const RenderSnapshot* snap = m_Timeline.Current();
     if (!snap || !snap->BuildingStatus || snap->BuildingStatus == m_UploadedStatus) return;
@@ -804,7 +805,14 @@ void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
         RebuildBindings();
     }
     std::vector<quint8> px(size_t(kStatusTexWidth) * rows * 4, 0);
-    for (size_t i = 0; i < st.size(); ++i) px[i * 4] = st[i];
+    const std::vector<float>* base = m_World && m_World->buildingBase.size() == st.size() ? &m_World->buildingBase : nullptr;
+    for (size_t i = 0; i < st.size(); ++i) {
+        px[i * 4] = st[i];
+        if (base) {
+            const int dm = std::clamp((int)std::lround(((*base)[i] + 100.0f) * 10.0f), 0, 65535);
+            px[i * 4 + 1] = quint8(dm >> 8); px[i * 4 + 2] = quint8(dm & 255);
+        }
+    }
     QRhiTextureSubresourceUploadDescription sub(px.data(), quint32(px.size()));
     rub->uploadTexture(m_StatusTex.get(), QRhiTextureUploadDescription({ 0, 0, sub }));
     m_UploadedStatus = snap->BuildingStatus;

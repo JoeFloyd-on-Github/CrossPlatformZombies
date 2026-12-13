@@ -149,11 +149,11 @@ void SimController::StartLoad(std::function<std::unique_ptr<SimulationEngine>(st
     emit progressChanged();
 }
 
-void SimController::loadPack(const QString& packDirIn, int humans, int zombies, const QString& date, double hour, double gunRate, bool useRegionData) {
+void SimController::loadPack(const QString& packDirIn, int humans, int zombies, const QString& date, double hour, double gunRate, bool useRegionData, double lateDays) {
     const QString dir = QDir(packDirIn).absolutePath();
     m_Progress = "Opening " + dir;
     const QDate d = QDate::fromString(date, Qt::ISODate);
-    StartLoad([this, dir, humans, zombies, d, hour, gunRate, useRegionData](std::string& err, QString& packDir) -> std::unique_ptr<SimulationEngine> {
+    StartLoad([this, dir, humans, zombies, d, hour, gunRate, useRegionData, lateDays](std::string& err, QString& packDir) -> std::unique_ptr<SimulationEngine> {
         auto pack = gisdata::RegionPackSource::Open(dir.toStdString(), &err);
         if (!pack) return nullptr;
         packDir = dir;
@@ -163,11 +163,12 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = p.UseDecayWeakens = p.UseFieldcraft = p.UseRuins = p.UseLateScavenging = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
         if (gunRate >= 0) p.Config.GunSpawnRate = gunRate;
+        if (lateDays > 0) p.LateStageDays = lateDays;
         p.Source = pack;
         auto engine = std::make_unique<SimulationEngine>();
         engine->InitializeWorld(p, [this](int pct, const std::string& msg) {
@@ -480,7 +481,10 @@ void SimController::UpdateStatus() {
             Row("Break-ins / Barricaded", QString("%1 / %2").arg(Count(s.BreakIns)).arg(Count(s.BarricadedBuildings)), "Doors forced (they weaken the building) / businesses barricaded by a family or group"),
             Row("Detections Avoided", Count(s.DetectionsAvoided), "Times a zombie in range couldn't see anyone because buildings, terrain, forest or stillness hid them"),
             Row("Zombies Decayed", Count(s.ZombiesDecayed), "Zombies that collapsed from decay and wear"),
-            Row("Avg Zombie Decay", Num(s.AvgZombieDecay * 100) + "%", "Mean degradation of active zombies (slows them down)") } } },
+            Row("Avg Zombie Decay", Num(s.AvgZombieDecay * 100) + "%", "Mean degradation of active zombies (slows them down, and with decay weakening dulls their senses, bite and siege)"),
+            Row("Late Stage", s.LateStageDay > 0 ? QString("day %1  (%2 collapsed)").arg(Num(s.LateStageDay, 1), Count(s.LateCollapsed)) : QString("-"),
+                "A late-stage world: days since the outbreak began, and zombies left out at the start as fully decayed"),
+            Row("Fieldcraft", Num(s.MeanFieldcraft * 100) + "%", "Mean skill at moving unseen (cuts the distance zombies spot people at); grows outdoors") } } },
         QVariantMap{ { "title", "Infrastructure" }, { "rows", QVariantList{
             Row("Total Buildings", Count(s.TotalBuildings)),
             Row("Destroyed", QString("%1 (%2%)").arg(Count(s.BuildingsDestroyed)).arg(Num(100.0 * s.BuildingsDestroyed / total, 1)), "Collapsed structures"),

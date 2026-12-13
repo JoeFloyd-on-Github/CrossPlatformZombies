@@ -145,6 +145,8 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
                 m_Stats.MeleeLosses++;
             }
             if (sweptD < 1.0 && !IsInside(h)) { // 1 meter bite range; walls protect people who went indoors until breached
+                // A decayed zombie's bite often fails to break the skin (UseDecayWeakens).
+                if (m_Params.UseDecayWeakens && std::uniform_real_distribution<double>(0.0, 1.0)(rng) < Zombies[i].Degradation) continue;
                 AddCombatEvent(CEV_BITE, h.X, h.Y, Zombies[i].X, Zombies[i].Y);
 
                 AttackEvent ae;
@@ -320,16 +322,18 @@ double PolygonPerimeter(const SimPolygon& p) {
 
 void SimulationEngine::UpdateBuildings(double dt) {
     std::map<int, int> siegeCounts;
+    std::map<int, double> siegeStrength;   // Sum of the besiegers' strength (1 - decay with UseDecayWeakens)
     long besieging = 0;
     for (const auto& z : Zombies) {
         if (!z.IsActive || z.State != Z_WAITING) continue;
+        const double strength = m_Params.UseDecayWeakens ? (std::max)(0.0, 1.0 - z.Degradation) : 1.0;
         if (m_Params.UseSiegeDrive) {
             // The building it is besieging (it stays at the walls whether or not it still sees anyone inside).
-            if (z.SiegeBuilding >= 0) { siegeCounts[z.SiegeBuilding]++; ++besieging; }
+            if (z.SiegeBuilding >= 0) { siegeCounts[z.SiegeBuilding]++; siegeStrength[z.SiegeBuilding] += strength; ++besieging; }
         } else if (z.TargetHumanID >= 0 && z.TargetHumanID < (int)Humans.size()) {
             // A besieging zombie batters the building its target is sheltering in.
             const int b = ShelterBuildingOf(Humans[z.TargetHumanID]);
-            if (b >= 0) { siegeCounts[b]++; ++besieging; }
+            if (b >= 0) { siegeCounts[b]++; siegeStrength[b] += strength; ++besieging; }
         }
     }
     m_Stats.Besieging = besieging;
@@ -349,6 +353,7 @@ void SimulationEngine::UpdateBuildings(double dt) {
             const double fit = (std::max)(2.0, outline / SIEGE_WALL_METERS_PER_ZOMBIE);
             attackers = std::pow((std::min)(attackers, fit), SIEGE_CROWD_EXPONENT);
         }
+        attackers *= siegeStrength[p.first] / (std::max)(1, p.second);   // Their mean strength
         b.Health -= (attackers * m_Params.Config.SiegeDamagePerZombiePerHour * (dt / SECONDS_PER_HOUR) * defense * broken);
         if (b.Health <= 0) { b.IsDestroyed = true; m_Stats.BuildingsDestroyed++; }
     }

@@ -54,6 +54,10 @@ void SimulationEngine::DeliverSounds() {
             if (!z.IsActive) return;
             const double dx = z.X - e.X, dy = z.Y - e.Y, d2 = dx * dx + dy * dy;
             if (d2 > r2) return;
+            if (m_Params.UseDecayWeakens) {   // Decay dulls its hearing too
+                const double keep = (std::max)(0.0, 1.0 - z.Degradation);
+                if (d2 > r2 * keep * keep) return;
+            }
             if (z.State == Z_WAITING) {
                 if (m_Params.UseSiegeDrive && e.Kind != SOUND_MOAN) z.SiegeDrive = 1.0;
                 return;

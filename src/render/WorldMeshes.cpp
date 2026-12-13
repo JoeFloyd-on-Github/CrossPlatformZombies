@@ -234,6 +234,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
         using EPoint = std::array<double, 2>;
         std::vector<std::vector<EPoint>> rings(1);
         const auto& allBuildings = engine.GetBuildings();
+        w.buildingBase.assign(allBuildings.size(), 0.0f);
         for (size_t bi = 0; bi < allBuildings.size(); ++bi) {
             const SimBuilding& b = allBuildings[bi];
             const float id = (float)bi;
@@ -250,6 +251,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
             float base = 1e30f;
             for (const auto& p : pts) base = std::min(base, hf.At((float)p.x, (float)p.y));
             base -= 0.5f;   // Sink slightly so sloped ground never shows under a wall
+            w.buildingBase[bi] = base;
             const float height = BuildingHeight(b);
             const float top = base + 0.5f + height;
             const Rgb wall = BuildingColor(b.type), roof = Scale(wall, 1.12f);

@@ -217,6 +217,59 @@ const double SCAVENGE_MIN_ENERGY = 0.4;            // Head back when energy fall
 const double SCAVENGE_CRITICAL_DAYS = 2.0;         // Below this much food or water: go, rested or not (unless exhausted)
 const double SCAVENGE_RESTED_ENERGY = REST_END_ENERGY;   // Rested: go out to top up below SCAVENGE_TOPUP_DAYS
 const double SCAVENGE_TOPUP_DAYS = 4.0;            // A full load (MAX_CARRY_*) less a day's margin
+// Late-stage outbreak generator (SimParams::LateStageDays; SimulationEngine_LateStage.cpp; LATE-STAGE-DECISIONS.md B-F).
+// Survivors after t days: LATE_SURVIVOR_FLOOR + (1 - floor) * exp(-t / LATE_CONVERSION_DAYS).
+const double LATE_SURVIVOR_FLOOR = 0.03;           // Share of the population still alive long after the outbreak
+const double LATE_CONVERSION_DAYS = 3.0;           // Time constant of the first wave: most turn in the first week
+const double LATE_TURN_SHARE = 0.70;               // Of the dead, the share who became zombies (the rest eaten, shot, burned)
+const double LATE_TRICKLE_SHARE = 0.05;            // Of the zombies, the share who turned at any time since (survivors dying)
+// Zombies destroyed by survivors since: LATE_KILLED_MAX x (1 - e^(-T / LATE_KILLED_DAYS)). Calibrated from the model:
+// a late world's survivors (3%) kill about half of 1,500 zombies in 12 hours, so the decisions doc's 10-20% left
+// ~10,000 zombies on the 3 km pack, and compounds fell within the day.
+const double LATE_KILLED_MAX = 0.85;
+const double LATE_KILLED_DAYS = 15.0;
+const double LATE_DECAY_SCALE = 1.0 / 3.0;         // Decay a third as fast: about 6 months at 20 C (1/180 a day)
+const double LATE_MEAN_WETNESS = 0.3;              // Mean ground wetness assumed for the decay before the run
+const double LATE_WANDER_METERS_PER_DAY = 2000.0;  // How far a zombie shambles in a day, for wear before the run
+const double LATE_DECAY_SPREAD = 0.15;             // Each zombie's decay varies by up to this share either way
+const double LATE_ZOMBIES_AT_HOMES = 0.6;          // Where zombies are: round the homes of the people they were...
+const double LATE_ZOMBIES_ON_ROADS = 0.3;          // ...along roads; the rest drawn to survivors' compounds:
+const double LATE_COMPOUND_ZOMBIE_MIN_M = 100.0, LATE_COMPOUND_ZOMBIE_MAX_M = 400.0;
+const double LATE_GROUP_SHARE = 0.85;              // Survivors in groups (whole families); the rest alone or as a family
+const int LATE_MAX_GROUP_SIZE = 60;                // Groups may grow this large in late-stage worlds (MAX_GROUP_SIZE otherwise)
+const double LATE_ALLEGIANCE_MIN = 0.5, LATE_ALLEGIANCE_MAX = 0.9;
+const double LATE_COMPOUND_SEARCH_M = 300.0;       // A group's cache: the roomiest intact building this near its members
+const double LATE_COMPOUND_RADIUS_M = 150.0;       // More room: intact homes this near the cache
+const double LATE_SUPPLY_MIN_DAYS = 5.0, LATE_SUPPLY_MAX_DAYS = 20.0;   // In each cache, days per member
+const double LATE_LONER_SUPPLY_MIN_DAYS = 1.0, LATE_LONER_SUPPLY_MAX_DAYS = 5.0;   // At the home of those on their own
+const double LATE_OUTSIDE_STORE_MIN = 0.05, LATE_OUTSIDE_STORE_MAX = 0.10;   // What intact buildings outside compounds kept
+const double LATE_RUBBLE_STORE = 0.3;              // What ruins kept, under the rubble
+const double LATE_DESTROYED_SHARE = 0.75;          // Buildings in ruins: rising to this...
+const double LATE_DESTROYED_FULL_DAYS = 90.0;      // ...by this many days
+const double LATE_RUIN_WEIGHT_HOME = 1.2, LATE_RUIN_WEIGHT_STURDY = 0.6;   // Homes fall most; tall or commercial ones least
+const double LATE_FORTIFY_MIN = 2.0, LATE_FORTIFY_MAX = 3.0;   // Compound buildings' strength, x normal
+const double LATE_INJURED_SHARE = 0.15;            // Survivors carrying an injury (health 50-90)
+const double LATE_SKILL_FULL_DAYS = 90.0;          // Skills reach their late-stage level after this long
+const double LATE_CARRY_MIN_DAYS = 0.5, LATE_CARRY_MAX_DAYS = 2.0;   // Food and water on them
+const double LATE_MELEE_CHANCE = 0.9, LATE_BOW_CHANCE = 0.4, LATE_GUN_CHANCE = 0.25;   // Adults' kit
+const int LATE_ARROWS_MIN = 6, LATE_ARROWS_MAX = 24, LATE_AMMO_MAX = 15;
+const double LATE_CLEAR_COMPOUND_M = 100.0;        // No zombie starts this close to a compound building...
+const double LATE_CLEAR_LONER_M = 40.0;            // ...or to a loner's home
+const double LATE_SETTLE_DAYS = 0.25;              // Run before the start (not reported), so routes, sieges and shelters settle (zombies gather within ~3 h)
+const double LATE_SETTLE_STEP_SECONDS = 300.0;
+// Late-stage scavenging (UseLateScavenging; late-stage worlds only)
+const int LATE_TEAM_MAX = 4;                       // A trip: the one who sets out and up to 3 who go with them
+const double LATE_CRITICAL_SEARCH_FACTOR = 2.0;    // Short of food or water: trips range this much farther
+const int LATE_AVOID_ZOMBIES = 3;                  // Skip buildings with this many zombies...
+const double LATE_AVOID_METERS = 60.0;             // ...this near the door
+// Fieldcraft (UseFieldcraft)
+const double FIELDCRAFT_DETECT_CUT = 0.5;          // At 1, zombies spot them at half the distance
+const double FIELDCRAFT_GAIN_PER_HOUR = 0.002;     // Growth outdoors, toward 1
+// Ruins (UseRuins)
+const double RUBBLE_SPEED_FACTOR = 1.0 / 3.0;      // Crossing rubble (route planning: ROUTE_COST_RUBBLE)
+const double RUBBLE_EFFORT_FACTOR = 3.0;
+const double RUBBLE_SEARCH_FACTOR = 3.0;           // Searching a ruin takes this many times as long
+const double RUBBLE_ARRIVE_METERS = 3.0;           // Searchers walk right onto the rubble
 // Group caches (UseGroupCaches)
 const double CACHE_KEEP_DAYS = 2.0;                // In the cache, members keep this much food and water on them; the rest goes in
 const double CACHE_RATION_DAYS = 3.0;              // Below this per user the cache is rationed...

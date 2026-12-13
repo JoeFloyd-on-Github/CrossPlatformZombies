@@ -151,7 +151,7 @@ void SimulationEngine::FormGroups() {
                 if (gid >= 0 && gid < (int)m_Groups.size() && m_Groups[gid].Active) counts[gid]++;
             }
         int target = -1, bestCount = 0;
-        for (auto& c : counts) if (c.second > bestCount && (int)m_Groups[c.first].Members.size() < MAX_GROUP_SIZE) { bestCount = c.second; target = c.first; }
+        for (auto& c : counts) if (c.second > bestCount && (int)m_Groups[c.first].Members.size() < MaxGroupSize()) { bestCount = c.second; target = c.first; }
 
         auto newGroup = [&]() {
             SimGroup g;
@@ -161,7 +161,7 @@ void SimulationEngine::FormGroups() {
             return g.ID;
         };
         for (int i : present) {
-            if (target < 0 || (int)m_Groups[target].Members.size() >= MAX_GROUP_SIZE) target = newGroup();
+            if (target < 0 || (int)m_Groups[target].Members.size() >= MaxGroupSize()) target = newGroup();
             if (JoinGroup(Humans[i], target, GROUP_JOIN_ALLEGIANCE)) m_Groups[target].Members.push_back(i);
         }
     }

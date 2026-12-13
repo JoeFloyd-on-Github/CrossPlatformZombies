@@ -61,6 +61,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption tuningOpt("tuning", "Testing: open the Tuning dialog for zombies or people.", "zombies|people");
     QCommandLineOption hourOpt("hour", "Testing: clock time to start a new world at (0-24; e.g. 21 to see night).", "h");
     QCommandLineOption selectOpt("select", "Testing: before the screenshot, select what is at the view centre.");
+    QCommandLineOption lateOpt("late", "Start a late-stage world DAYS after the outbreak began (survivors in groups, decayed zombies, ruins).", "days");
     QCommandLineOption openOpt("open", "Open a saved simulation (.zsim).", "file");
     QCommandLineOption panelOpt("panel", "Testing: side panel tab to show (0 stats, 1 selection, 2 combat).", "n");
     QCommandLineOption saveToOpt("save-to", "Testing: save the simulation to FILE just before the screenshot.", "file");
@@ -69,7 +70,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption avatarCountOpt("avatar-count", "Most people drawn as 3D bodies at once, nearest first (default 48; 0 = sprites only). Given above 0, turns them on (the View menu has them off by default).", "n", "48");
     QCommandLineOption spawnOpt("spawn", "Testing: once loaded, place N people or zombies round a point (repeatable): human|zombie,X,Y[,N].", "spec");
     QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
-    cli.addOptions({ tuningOpt, selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
+    cli.addOptions({ tuningOpt, selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, lateOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
     SimController controller;
@@ -183,6 +184,7 @@ int main(int argc, char* argv[]) {
     if (cli.isSet(openOpt)) controller.loadSave(cli.value(openOpt));
     else if (cli.isSet(packOpt))
         controller.loadPack(cli.value(packOpt), cli.value(humansOpt) == "census" ? -1 : cli.value(humansOpt).toInt(),
-                            cli.value(zombiesOpt).toInt(), QString(), cli.isSet(hourOpt) ? cli.value(hourOpt).toDouble() : -1, -1, !cli.isSet(legacyOpt));
+                            cli.value(zombiesOpt).toInt(), QString(), cli.isSet(hourOpt) ? cli.value(hourOpt).toDouble() : -1, -1, !cli.isSet(legacyOpt),
+                            cli.isSet(lateOpt) ? cli.value(lateOpt).toDouble() : 0.0);
     return app.exec();
 }

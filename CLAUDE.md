@@ -120,7 +120,10 @@ tactics work). Check designs against it and note departures in BEHAVIOR.md; para
   `--no-weapon-tactics`, `--no-melee`, `--no-skill`.
 - People features (BEHAVIOR.md A.4, A.7, A.8, A.10, A.11), same rule: `--no-solid-walls`, `--no-hide-passerby`,
   `--no-kin-align`, `--no-crafting`, `--no-hearing`, `--no-wall-follow`, `--no-child-care`, `--no-calm-down` (A.4),
-  `--no-scavenge-rounds` and `--no-scavenge-trigger` (A.3), `--no-group-caches` (A.8).
+  `--no-scavenge-rounds` and `--no-scavenge-trigger` (A.3), `--no-group-caches` (A.8), `--no-decay-weakens`,
+  `--no-fieldcraft`, `--no-ruins`, `--no-late-scavenging` (A.14).
+- Late-stage worlds (BEHAVIOR.md A.14): `--late DAYS` (zsim and the app; also the New World dialog), with zsim overrides
+  `--late-survivors`, `--late-zombies`, `--late-destroyed`, `--late-supply`, `--late-groups` and `--late-settle DAYS`.
 - Tuning menu (app): global `SimConfig` values (zombie speed, sight, siege damage; people's sight and escape run speed
   `HumanRunSpeedMPS`, walking paces stay fractions of `HumanSpeedMPS`). `kTuning` in SimController.cpp lists them; they are
   applied to each loaded world with `SimulationEngine::SetConfig` (under the engine lock), kept in QSettings `tuning/*`, not saved
@@ -146,7 +149,7 @@ sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump
 SimWorldLoader's output changes**, or stale worlds will load.
 
 ## Versions
-- Save format: `ZOMBIESIM_V10` (SimulationEngine_IO.cpp); archive fixed-width types (`std::int64_t`, not `long`: 4 bytes on
+- Save format: `ZOMBIESIM_V11` (SimulationEngine_IO.cpp); archive fixed-width types (`std::int64_t`, not `long`: 4 bytes on
   Windows), so saves and caches move between platforms; bump the magic and append a section for new saved state, keeping
   older versions loadable.
 - World cache: `WORLD_CACHE_VERSION` (now 7) whenever SimWorldLoader output changes.

@@ -324,6 +324,16 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     BuildWallIndex();         // Building outlines that bodies can't walk through
 
     ReportProgress(80, "Spawning Humans...");
+    if (m_Params.LateStageDays > 0.0) {
+        // A late-stage world: the clock starts that many days on (less the settling day), so the date, the season, the
+        // failed taps and phones all follow; zombies decay more slowly (LATE_DECAY_SCALE).
+        // Settling runs up to the start time on day T, so the clock starts that long before it.
+        const double settle = m_Params.LateSettleDays >= 0.0 ? m_Params.LateSettleDays : LATE_SETTLE_DAYS;
+        const double begin = (std::max)(0.0, std::floor(m_Params.LateStageDays) + m_Params.CurrentTimeOfDay / 24.0 - settle);
+        m_Params.TotalSimDays = std::floor(begin);
+        m_Params.CurrentTimeOfDay = (begin - std::floor(begin)) * 24.0;
+        if (m_Params.ZombieDecayScale == 1.0) m_Params.ZombieDecayScale = LATE_DECAY_SCALE;
+    }
     InitializeWeather();      // Spawn locations depend on the calendar (weekday) and time of day
     m_StartHour = m_Params.CurrentTimeOfDay;
     GeneratePopulation();     // Households, homes, ages, gender, and where everyone is right now
@@ -332,7 +342,11 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     m_LastShelterDay = -1;
 
     ReportProgress(90, "Spawning Zombies...");
-    for (int i = 0; i < m_Params.ZombieCount; i++) {
+    if (m_Params.LateStageDays > 0.0) {
+        ReportProgress(90, "Late stage: survivors, groups, ruins and zombies...");
+        GenerateLateStage();
+    }
+    else for (int i = 0; i < m_Params.ZombieCount; i++) {
         Zombie z;
         z.ID = 10000 + i;
         z.IsActive = true;
@@ -351,6 +365,12 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
         double rx, ry, dx, dy;
         SpawnEntityOnRoad(m_Params.RadiusMeters, rx, ry, dx, dy);
         PlaceResourceAt(rx, ry, std::uniform_int_distribution<int>(0, 2)(rng));
+    }
+
+    if (m_Params.LateStageDays > 0.0) {
+        ReportProgress(97, "Late stage: settling for a day...");
+        m_bIsReady = true;
+        SettleLateStage();
     }
 
     ReportProgress(100, "Simulation Ready");

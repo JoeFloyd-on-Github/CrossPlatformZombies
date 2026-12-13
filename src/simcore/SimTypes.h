@@ -122,6 +122,9 @@ struct SimStats {
     double MeanNoiseAversion = 0.0;  // Mean over active people 13+
     double MeanNoiseAversionArmed = 0.0;   // ...over those carrying a gun
     double MeanCombatSkill = 0.0;
+    double MeanFieldcraft = 0.0;       // Mean fieldcraft of those old enough (UseFieldcraft)
+    double LateStageDay = 0.0;         // Days since the outbreak began in a late-stage world (0: a normal world)
+    long LateCollapsed = 0;            // Zombies left out of a late-stage world as fully decayed
     long TotalBuildings = 0; long BuildingsDestroyed = 0; double SimTime = 0.0; double StepSize = 0.0;
     // Performance (smoothed). Phase times are wall-clock ms per step on the simulation thread.
     double StepMs = 0.0;                     // Whole step including the snapshot
@@ -421,6 +424,7 @@ struct Human {
     double ShelterRecheck = 0;       // Seconds until a fleeing person looks for a way in again
     double Loyalty = 0.7;           // Personality: 0 = treacherous, 1 = never betrays
     double HealthHP = 100.0;        // Injuries (betrayal violence) slow and can kill
+    float Fieldcraft = 0.0f;        // 0..1: skill at not being noticed by zombies (UseFieldcraft)
 
     // Goals
     int Goal = GOAL_NONE;           // HumanGoal
@@ -433,6 +437,7 @@ struct Human {
     double ScavengeTripStart = -1;  // Sim seconds the trip began
     int ScavengeVisited[SCAVENGE_MAX_BUILDINGS] = {};   // Buildings searched (or found barred) on this trip
     int ScavengeVisitedCount = 0;
+    bool ScavengeFar = false;       // A late-stage trip by someone short: ranges farther and goes on after dark
     int ShelterBuildingID = -1;     // Where to spend the night (group shelter, else home)
     // Planned road route (from SimRoadGraph) toward the current goal
     std::vector<SimPoint> Route;
@@ -562,6 +567,24 @@ struct SimParams {
     bool UseCalmDown = true;          // Once alarmed, only a zombie near enough to notice them (or hunting them) keeps
                                       // the alarm going; calm again, distant zombies are ignored for a while (BEHAVIOR.md A.1;
                                       // off = any zombie in sight renews the alarm)
+    // Late-stage outbreak (docs/LATE-STAGE-DECISIONS.md B, C, D, F; BEHAVIOR.md A.14). Above 0: the world starts this many
+    // days after the outbreak began; it is generated in that state, then settled for a day before the run. 0 = normal.
+    double LateStageDays = 0.0;
+    double LateSurvivorShare = -1.0;  // Overrides; -1 = from the days. Survivors, as a share of the starting population
+    int LateZombies = -1;             // ...active zombies
+    double LateDestroyedShare = -1.0; // ...buildings in ruins
+    double LateSupplyDays = -1.0;     // ...food and water in each group cache, days per member (-1 = 5-20, varying by group)
+    double LateGroupShare = -1.0;     // ...survivors in groups
+    double LateSettleDays = -1;       // < 0: LATE_SETTLE_DAYS; the unreported run before a late-stage world starts
+    double ZombieDecayScale = 1.0;    // Multiplies zombies' decay rate (late-stage worlds: LATE_DECAY_SCALE, about 6 months)
+    bool UseDecayWeakens = true;      // Decay also dulls zombies' sight and hearing and weakens bites and siege damage, by
+                                      // (1 - decay) (BEHAVIOR.md A.6; off = decay only slows them)
+    bool UseFieldcraft = true;        // People's fieldcraft skill (0-1) cuts the distance at which zombies spot them, by up to
+                                      // half; it grows with time outdoors (BEHAVIOR.md A.4)
+    bool UseRuins = true;             // Destroyed buildings are rubble: slow to cross, searchable at a third of the pace
+                                      // (BEHAVIOR.md A.5; off = a ruin is open ground with nothing in it)
+    bool UseLateScavenging = true;    // Late-stage worlds only: teams of 2-4, avoiding zombie crowds, going farther and at
+                                      // night when short (BEHAVIOR.md A.14)
     bool UseGroupCaches = true;       // Each group keeps its supplies in one building (a member's home): members bring loot
                                       // there, keep 2 days on them and draw from it; rested members stock it up to 10 days per
                                       // member (BEHAVIOR.md A.8; off = everyone keeps what they find)

@@ -59,6 +59,7 @@ struct WorldMeshes {
 
     Mesh terrain;               // Heightfield surface (colour comes from the land-cover texture)
     Mesh buildings;             // Extruded footprints, coloured by use
+    std::vector<float> buildingBase;   // Each building's ground level (z of its walls' foot), by building index; ruins are drawn as a low heap above it
     Mesh roads;                 // Ribbons draped on the terrain
 
     // Land-cover colour texture covering the whole world square, RGBA8, row 0 = south edge. Roads are painted

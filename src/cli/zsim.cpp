@@ -30,9 +30,11 @@ static void Usage() {
         "            [--lat 38.8418] [--lon -77.3005] [--radius 20000] [--humans N] [--zombies N]\n"
         "            [--date YYYY-MM-DD] [--hour H] [--step SECONDS] [--days D] [--report-minutes M]\n"
         "            [--save FILE] [--load FILE] [--flat]\n"
-        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--no-armed-contact] [--no-heading] [--no-moans] [--no-siege-drive] [--no-siege-crowd] [--siege-half-life MIN] [--no-weapon-tactics] [--no-melee] [--no-skill] [--no-solid-walls] [--no-hide-passerby] [--no-kin-align] [--no-crafting] [--no-hearing] [--no-wall-follow] [--no-ground-items] [--no-child-care] [--no-calm-down] [--no-scavenge-rounds] [--no-scavenge-trigger] [--no-group-caches] [--no-threshold-steps] [--drop TYPE[:KIND],X,Y[,AMOUNT]] [--profile]\n"
+        "            [--legacy] [--no-census] [--no-jobs] [--no-poi] [--no-levels] [--no-climate] [--no-los] [--no-access] [--no-crowd] [--sight-mask] [--light] [--no-armed-contact] [--no-heading] [--no-moans] [--no-siege-drive] [--no-siege-crowd] [--siege-half-life MIN] [--no-weapon-tactics] [--no-melee] [--no-skill] [--no-solid-walls] [--no-hide-passerby] [--no-kin-align] [--no-crafting] [--no-hearing] [--no-wall-follow] [--no-ground-items] [--no-child-care] [--no-calm-down] [--no-scavenge-rounds] [--no-scavenge-trigger] [--no-group-caches] [--late DAYS] [--late-survivors SHARE] [--late-zombies N] [--late-destroyed SHARE] [--late-supply DAYS] [--late-groups SHARE] [--late-settle DAYS] [--no-decay-weakens] [--no-fieldcraft] [--no-ruins] [--no-late-scavenging] [--no-threshold-steps] [--drop TYPE[:KIND],X,Y[,AMOUNT]] [--profile]\n"
         "  --humans census  simulate the census population of the region (needs census data).\n"
         "  --legacy  the MFC app's model: none of the region-pack data below, flat terrain.\n"
+        "  --late DAYS  start DAYS after the outbreak began: few survivors in groups round fortified caches, decayed\n"
+        "            zombies, ruins (docs/LATE-STAGE-DECISIONS.md). The overrides replace the generated shares.\n"
         "  --pack DIR runs on a region pack (centre and radius come from its manifest).\n"
         "  --data DIR uses DIR/roads.csv, DIR/env.csv and DIR/buildings.csv.\n");
 }
@@ -182,7 +184,7 @@ int main(int argc, char** argv) {
         else if (a == "--lon") { p.CenterLon = std::atof(next("--lon")); centerGiven = true; }
         else if (a == "--radius") { p.RadiusMeters = std::atof(next("--radius")); radiusGiven = true; }
         else if (a == "--humans") { std::string v = next("--humans"); p.HumanCount = v == "census" ? 0 : std::atoi(v.c_str()); }
-        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = p.UseArmedContactRange = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = false; }
+        else if (a == "--legacy") { p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseSightMask = p.UseLight = p.UseArmedContactRange = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = p.UseDecayWeakens = p.UseFieldcraft = p.UseRuins = p.UseLateScavenging = false; }
         else if (a == "--no-los") p.UseLineOfSight = false;
         else if (a == "--no-access") p.UseBuildingAccess = false;
         else if (a == "--no-crowd") p.UseCrowdDynamics = false;
@@ -209,6 +211,17 @@ int main(int argc, char** argv) {
         else if (a == "--no-scavenge-rounds") p.UseScavengeRounds = false;
         else if (a == "--no-scavenge-trigger") p.UseScavengeTrigger = false;
         else if (a == "--no-group-caches") p.UseGroupCaches = false;
+        else if (a == "--late") p.LateStageDays = std::atof(next("--late"));
+        else if (a == "--late-survivors") p.LateSurvivorShare = std::atof(next("--late-survivors"));
+        else if (a == "--late-zombies") p.LateZombies = std::atoi(next("--late-zombies"));
+        else if (a == "--late-destroyed") p.LateDestroyedShare = std::atof(next("--late-destroyed"));
+        else if (a == "--late-supply") p.LateSupplyDays = std::atof(next("--late-supply"));
+        else if (a == "--late-groups") p.LateGroupShare = std::atof(next("--late-groups"));
+        else if (a == "--late-settle") p.LateSettleDays = std::atof(next("--late-settle"));
+        else if (a == "--no-decay-weakens") p.UseDecayWeakens = false;
+        else if (a == "--no-fieldcraft") p.UseFieldcraft = false;
+        else if (a == "--no-ruins") p.UseRuins = false;
+        else if (a == "--no-late-scavenging") p.UseLateScavenging = false;
         else if (a == "--no-threshold-steps") p.UseThresholdSteps = false;
         else if (a == "--sight-mask") p.UseSightMask = true;
         else if (a == "--light") p.UseLight = true;
@@ -315,14 +328,14 @@ int main(int argc, char** argv) {
     const double startDays = elapsedDays();
 
     std::printf("sim_day,time_of_day,humans,zombies,infected,zombies_disabled,armed,fleeing,resting,at_home,"
-                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware,sun_deg,ambient_sight_m,sight_mask_mb,indoors,running_to_shelter,break_ins,barricaded,overlaps,together,zombie_spacing,moans,following_sounds,besieging,sieges_abandoned,buildings_destroyed,gunshots,bow_shots,zombies_drawn,melee_wins,melee_losses,kills_gun,kills_bow,kills_melee,noise_aversion,noise_aversion_armed,combat_skill,in_walls_h,in_walls_z,hide_breaks,spears_made,bows_made,arrows_made,heard,sound_replans,wall_stuck_h,wall_stuck_z,wall_following_h,wall_following_z,items_on_ground,items_picked,child_care_shares,threshold_h,scavenge_trips,scavenge_buildings_per_trip,scavenge_food_home,group_caches,cache_food_days,cache_days_per_member,cache_lowest_days_per_member,cache_deposited\n");
+                "groups,thefts,temp_c,step_ms,steps,wall_s,road_share,detour,plans,replans,at_work,at_school,commuting,hiding,taking_cover,detections_avoided,grids_ms,humans_ms,zombies_ms,combat_ms,social_ms,fine,aware,sun_deg,ambient_sight_m,sight_mask_mb,indoors,running_to_shelter,break_ins,barricaded,overlaps,together,zombie_spacing,moans,following_sounds,besieging,sieges_abandoned,buildings_destroyed,gunshots,bow_shots,zombies_drawn,melee_wins,melee_losses,kills_gun,kills_bow,kills_melee,noise_aversion,noise_aversion_armed,combat_skill,in_walls_h,in_walls_z,hide_breaks,spears_made,bows_made,arrows_made,heard,sound_replans,wall_stuck_h,wall_stuck_z,wall_following_h,wall_following_z,items_on_ground,items_picked,child_care_shares,threshold_h,scavenge_trips,scavenge_buildings_per_trip,scavenge_food_home,group_caches,cache_food_days,cache_days_per_member,cache_lowest_days_per_member,cache_deposited,late_day,zombie_decay,fieldcraft,late_collapsed\n");
     auto report = [&] {
         auto s = engine.GetSnapshot();
         if (!s) return;
         const SimStats& st = s->Stats;
         const SimParams& cur = engine.GetParams();
         double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() - loadSec;
-        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld,%.1f,%.0f,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.3f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.2f,%.2f,%ld,%.1f,%.2f,%.2f,%.1f\n",
+        std::printf("%.4f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.2f,%llu,%.1f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%.1f,%.1f,%.1f,%.1f,%ld,%ld,%.1f,%.0f,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%.1f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.3f,%.3f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.2f,%.2f,%ld,%.1f,%.2f,%.2f,%.1f,%.2f,%.3f,%.3f,%ld\n",
                     elapsedDays() - startDays, cur.CurrentTimeOfDay, st.TotalHumans, st.TotalZombies, st.HumansInfected,
                     st.ZombiesDisabled, st.HumansArmed, st.HumansFleeing, st.HumansResting, st.HumansAtHome,
                     st.GroupsActive, st.Thefts, s->Weather.TempC, st.StepMs, s->StepNumber, wall,
@@ -335,7 +348,8 @@ int main(int argc, char** argv) {
                     st.KillsGun, st.KillsBow, st.KillsMelee, st.MeanNoiseAversion, st.MeanNoiseAversionArmed, st.MeanCombatSkill, st.HumansInWalls, st.ZombiesInWalls, st.HideBreaksLastStep, st.SpearsMade, st.BowsMade, st.ArrowsMade, st.HeardLastStep, st.SoundReplansLastStep,
                     st.WallStuckHumans, st.WallStuckZombies, st.WallFollowingHumans, st.WallFollowingZombies, st.ItemsOnGround, st.ItemsPickedLastStep, st.ChildCareShares, st.ThresholdHumans,
                     st.ScavengeTrips, st.ScavengeBuildingsPerTrip, st.ScavengeFoodHome,
-                    st.GroupCaches, st.CacheFoodDays, st.CacheDaysPerMember, st.CacheLowestDaysPerMember, st.CacheDeposited);
+                    st.GroupCaches, st.CacheFoodDays, st.CacheDaysPerMember, st.CacheLowestDaysPerMember, st.CacheDeposited,
+                    st.LateStageDay, st.AvgZombieDecay, st.MeanFieldcraft, st.LateCollapsed);
         std::fflush(stdout);
     };
 
