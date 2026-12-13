@@ -289,6 +289,11 @@ bool SimulationEngine::DescribeDestination(const Human& h, std::string& what, do
         else what = "Home";
         return true;
     }
+    case GOAL_TO_CACHE: {
+        x = h.GoalX; y = h.GoalY;
+        what = "Group cache";
+        return true;
+    }
     case GOAL_SCAVENGE: {
         x = h.GoalX; y = h.GoalY;
         const int b = IntactBuildingAt(x, y);

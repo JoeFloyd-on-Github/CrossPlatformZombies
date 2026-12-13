@@ -31,6 +31,8 @@ SimulationEngine::AccessResult SimulationEngine::AccessFor(const Human& h, int b
     if (b.IsDestroyed) return ACCESS_NO;
     if (!m_Params.UseBuildingAccess) return ACCESS_YES;
     const bool resident = bi == h.HomeBuildingID || bi == h.ShelterBuildingID;
+    // Their group's cache: members come and go (UseGroupCaches).
+    if (b.CacheGroup >= 0) for (int g = 0; g < h.NumGroups; ++g) if (h.Groups[g].GroupID == b.CacheGroup) return ACCESS_YES;
     if (b.BarricadeFamily >= 0 || b.BarricadeGroup >= 0) {
         // Barricaded: only the family or group that holds it (and anyone who lives there).
         if (resident || (h.FamilyID >= 0 && h.FamilyID == b.BarricadeFamily)) return ACCESS_YES;

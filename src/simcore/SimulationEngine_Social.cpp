@@ -1,5 +1,6 @@
 #include "SimulationEngine.h"
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <cmath>
 #include <unordered_map>
@@ -84,6 +85,7 @@ void SimulationEngine::RunSocialUpdate(double dtSeconds) {
     ResolveBetrayals(days);
     RebuildGroupMembers();
     ElectLeaders();
+    ChooseCaches();
     ShareNoiseLessons(elapsed);   // What families and groups have learned about gunfire
     ComputeSocialStats();
 }
@@ -261,6 +263,9 @@ void SimulationEngine::AssignNightShelters() {
         std::sort(candidates.begin(), candidates.end(), [&](int a, int b) {
             return FastHypot(m_Buildings[a].CenterX - cx, m_Buildings[a].CenterY - cy) < FastHypot(m_Buildings[b].CenterX - cx, m_Buildings[b].CenterY - cy);
         });
+        // The group's cache first: whoever shelters there keeps it supplied (UseGroupCaches).
+        auto cacheIt = std::find(candidates.begin(), candidates.end(), g.CacheBuildingID);
+        if (cacheIt != candidates.end()) std::rotate(candidates.begin(), cacheIt, cacheIt + 1);
         std::vector<int> remaining(candidates.size());
         for (size_t k = 0; k < candidates.size(); ++k)
             remaining[k] = (m_Buildings[candidates[k]].type == APARTMENT) ? SHELTER_CAPACITY_APARTMENT : SHELTER_CAPACITY_HOUSE;
@@ -281,6 +286,66 @@ void SimulationEngine::AssignNightShelters() {
             if (std::find(g.Shelters.begin(), g.Shelters.end(), candidates[pick]) == g.Shelters.end()) g.Shelters.push_back(candidates[pick]);
         }
     }
+}
+
+// Each group keeps its supplies in one building (UseGroupCaches): the one most of its members live or shelter in.
+// A cache stays put while someone in the group still lives or shelters there and it stands; two groups never share one.
+void SimulationEngine::ChooseCaches() {
+    for (SimBuilding& b : m_Buildings) b.CacheGroup = -1;
+    for (SimGroup& g : m_Groups) g.CacheUsers = 0;
+    if (!m_Params.UseGroupCaches) { for (SimGroup& g : m_Groups) g.CacheBuildingID = -1; return; }
+    // (group, building) for each user's home and shelter: users are members for whom it is their strongest group.
+    std::vector<std::pair<int, int>> places;
+    std::vector<int> leaderHome(m_Groups.size(), -1);
+    for (const Human& h : Humans) {
+        if (!h.IsActive || h.NumGroups <= 0) continue;
+        int top = -1; double best = -1.0;
+        for (int s = 0; s < h.NumGroups; ++s) if (h.Groups[s].Allegiance > best) { best = h.Groups[s].Allegiance; top = h.Groups[s].GroupID; }
+        if (top < 0 || top >= (int)m_Groups.size() || !m_Groups[top].Active) continue;
+        m_Groups[top].CacheUsers++;
+        if (h.HomeBuildingID >= 0) places.push_back({ top, h.HomeBuildingID });
+        if (h.ShelterBuildingID >= 0 && h.ShelterBuildingID != h.HomeBuildingID) places.push_back({ top, h.ShelterBuildingID });
+        if (m_Groups[top].LeaderID == h.ID) leaderHome[top] = h.HomeBuildingID;
+    }
+    std::sort(places.begin(), places.end());
+    auto usable = [&](int bi) { return bi >= 0 && bi < (int)m_Buildings.size() && !m_Buildings[bi].IsDestroyed && m_Buildings[bi].type != OUTBUILDING; };
+    auto placesOf = [&](int gid) {
+        auto lo = std::lower_bound(places.begin(), places.end(), std::make_pair(gid, INT_MIN));
+        auto hi = std::lower_bound(places.begin(), places.end(), std::make_pair(gid + 1, INT_MIN));
+        return std::make_pair(lo, hi);
+    };
+    // First the caches that stay, so a new one never takes a building already in use.
+    std::vector<char> settled(m_Groups.size(), 0);
+    for (SimGroup& g : m_Groups) {
+        const int c = g.CacheBuildingID;
+        if (!g.Active || g.CacheUsers < 2) { g.CacheBuildingID = -1; continue; }   // Its stock stays in the building
+        if (!usable(c) || m_Buildings[c].CacheGroup >= 0) continue;
+        auto [lo, hi] = placesOf(g.ID);
+        if (std::find_if(lo, hi, [c](const std::pair<int, int>& p) { return p.second == c; }) == hi) continue;
+        m_Buildings[c].CacheGroup = g.ID; settled[g.ID] = 1;
+    }
+    for (SimGroup& g : m_Groups) {
+        if (!g.Active || g.CacheUsers < 2 || settled[g.ID]) continue;
+        auto [lo, hi] = placesOf(g.ID);
+        int best = -1, bestCount = 0;
+        for (auto it = lo; it != hi;) {
+            auto run = it; int n = 0;
+            while (run != hi && run->second == it->second) { ++run; ++n; }
+            const int bi = it->second;
+            if (usable(bi) && m_Buildings[bi].CacheGroup < 0 && (n > bestCount || (n == bestCount && bi == leaderHome[g.ID]))) { best = bi; bestCount = n; }
+            it = run;
+        }
+        g.CacheBuildingID = best;
+        if (best >= 0) m_Buildings[best].CacheGroup = g.ID;
+    }
+}
+
+int SimulationEngine::CacheOf(int self) const {
+    if (!m_Params.UseGroupCaches || self < 0 || self >= (int)m_Brief.size()) return -1;
+    const int gid = m_Brief[self].TopGroup;
+    if (gid < 0 || gid >= (int)m_Groups.size() || !m_Groups[gid].Active) return -1;
+    const int c = m_Groups[gid].CacheBuildingID;
+    return (c >= 0 && c < (int)m_Buildings.size() && !m_Buildings[c].IsDestroyed) ? c : -1;
 }
 
 // Family members always share with each other; group members share with a probability set by their allegiance.
@@ -472,6 +537,21 @@ void SimulationEngine::ComputeSocialStats() {
     m_Stats.HumansInGroups = inGroups;
     m_Stats.GroupsActive = groups;
     m_Stats.AvgGroupSize = groups > 0 ? (double)memberSum / groups : 0.0;
+
+    // Group caches: how many, and how well stocked per user (food, and water once the taps fail).
+    const bool tapsOn = m_Params.TotalSimDays < WATER_PRESSURE_FAIL_DAY;
+    long caches = 0; double cacheFood = 0.0, perSum = 0.0, lowest = 0.0;
+    for (const SimGroup& g : m_Groups) {
+        if (!g.Active || g.CacheBuildingID < 0 || g.CacheUsers <= 0) continue;
+        const SimBuilding& b = m_Buildings[g.CacheBuildingID];
+        const double per = (tapsOn ? b.FoodStoreDays : (std::min)(b.FoodStoreDays, b.BottledWaterDays)) / g.CacheUsers;
+        lowest = caches == 0 ? per : (std::min)(lowest, per);
+        ++caches; cacheFood += b.FoodStoreDays; perSum += per;
+    }
+    m_Stats.GroupCaches = caches;
+    m_Stats.CacheFoodDays = cacheFood;
+    m_Stats.CacheDaysPerMember = caches > 0 ? perSum / caches : 0.0;
+    m_Stats.CacheLowestDaysPerMember = lowest;
 }
 
 // Families are derived from humans' FamilyID (used after loading a saved world).

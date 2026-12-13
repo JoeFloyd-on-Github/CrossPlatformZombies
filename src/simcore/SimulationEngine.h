@@ -187,6 +187,8 @@ private:
     void ResolveBetrayals(double elapsedDays);
     void ComputeSocialStats();
     void ElectLeaders();
+    void ChooseCaches();          // Each group's cache building (UseGroupCaches)
+    int CacheOf(int self) const;  // The cache building of a person's strongest group (from their brief), or -1
     bool CommsUp() const;                            // Phones still working (first COMMS_FAIL_DAYS)
     void RebuildFamilies();
     bool JoinGroup(Human& h, int groupID, double allegiance);
@@ -518,6 +520,7 @@ private:
     // food (hundredths of a day) carried when they turned for home
     std::atomic<long> m_ScavengeTrips{ 0 }, m_ScavengeBuildings{ 0 };
     std::atomic<long long> m_ScavengeFoodCentidays{ 0 };
+    std::atomic<long long> m_CacheDepositCentidays{ 0 };   // Food + water put into caches (UseGroupCaches), person-days x 100
     double MeleeStrength(const Human& h) const;       // Weapon x age x health x energy x skill
     int MeleeCapacity(const Human& h) const;          // Zombies at once they expect to beat
     int ChooseWeapon(const Human& h, int self, int nClose, bool sheltered) const;

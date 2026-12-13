@@ -420,6 +420,7 @@ void SimulationEngine::Step(double dtSeconds) {
     m_Stats.SpearsMade = m_SpearsMade.load(); m_Stats.BowsMade = m_BowsMade.load(); m_Stats.ArrowsMade = m_ArrowsMade.load();
     m_Stats.ScavengeTrips = m_ScavengeTrips.load();
     m_Stats.ScavengeBuildingsPerTrip = m_Stats.ScavengeTrips > 0 ? double(m_ScavengeBuildings.load()) / m_Stats.ScavengeTrips : 0.0;
+    m_Stats.CacheDeposited = m_CacheDepositCentidays.load() / 100.0;
     m_Stats.ScavengeFoodHome = m_Stats.ScavengeTrips > 0 ? m_ScavengeFoodCentidays.load() / 100.0 / m_Stats.ScavengeTrips : 0.0;
     m_Stats.SiegesAbandoned = m_SiegesAbandoned.load();
     m_Stats.ReplansLastStep = m_ReplansThisStep.load();

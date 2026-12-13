@@ -1,6 +1,7 @@
 #include "SimulationEngine.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 
 // Family members and fellow members of h's groups (those whose strongest group is that group). These are the only people the
@@ -147,8 +148,29 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
                 // Several slices can scavenge the same building in one step; serialize access to its stores.
                 std::lock_guard<std::mutex> bLock(m_BuildingLocks[(size_t)n.BuildingRefID % BUILDING_LOCK_STRIPES]);
 
+                const bool atCache = m_Params.UseGroupCaches && n.BuildingRefID == CacheOf(i);
+                if (atCache) {
+                    // Their group's cache (UseGroupCaches): keep a little on them, put the rest in, and draw back up to
+                    // that; when it runs low, the leader rations it.
+                    const bool tapsOn = m_Params.TotalSimDays < WATER_PRESSURE_FAIL_DAY;
+                    const double users = (std::max)(1, m_Groups[m_Brief[i].TopGroup].CacheUsers);
+                    const double share = (tapsOn ? b.FoodStoreDays : (std::min)(b.FoodStoreDays, b.BottledWaterDays)) / users;
+                    // Anything over CACHE_KEEP_DAYS goes in; rationing only lowers what they draw (so a cache at the ration
+                    // line doesn't see the same day put in and taken out again every tick).
+                    const double draw = share < CACHE_RATION_DAYS ? CACHE_RATION_KEEP_DAYS : CACHE_KEEP_DAYS;
+                    double put = 0.0;
+                    auto settle = [&](double& carried, double& store) {
+                        if (carried > CACHE_KEEP_DAYS) { put += carried - CACHE_KEEP_DAYS; store += carried - CACHE_KEEP_DAYS; carried = CACHE_KEEP_DAYS; }
+                        else if (carried < draw && store > 0.0) { const double take = (std::min)(draw - carried, store); carried += take; store -= take; }
+                    };
+                    settle(h.FoodDays, b.FoodStoreDays);
+                    if (tapsOn) h.WaterDays = MAX_CARRY_WATER_DAYS;   // Taps still run
+                    else settle(h.WaterDays, b.BottledWaterDays);
+                    if (put > 0.0) m_CacheDepositCentidays += (long long)std::llround(put * 100.0);
+                }
+
                 // SCAVENGE FOOD
-                if (h.FoodDays < MAX_CARRY_FOOD_DAYS && b.FoodStoreDays > 0) {
+                if (!atCache && h.FoodDays < MAX_CARRY_FOOD_DAYS && b.FoodStoreDays > 0) {
                     double needed = MAX_CARRY_FOOD_DAYS - h.FoodDays;
                     double take = (std::min)(needed, b.FoodStoreDays);
                     h.FoodDays += take;
@@ -157,7 +179,7 @@ void SimulationEngine::UpdateHumanSlice(int startIdx, int endIdx, double dtSecon
 
                 // SCAVENGE WATER
                 double waterNeeded = MAX_CARRY_WATER_DAYS - h.WaterDays;
-                if (waterNeeded > 0) {
+                if (!atCache && waterNeeded > 0) {
                     if (m_Params.TotalSimDays < WATER_PRESSURE_FAIL_DAY) {
                         // Unlimited Water in buildings
                         h.WaterDays = MAX_CARRY_WATER_DAYS;
@@ -464,6 +486,9 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
     double baseX, baseY;
     BasePoint(h, baseX, baseY);   // Own home point, or the group shelter's door
     const double toBase = FastHypot(baseX - h.X, baseY - h.Y);
+    // Their group's cache, if within reach of their base (UseGroupCaches).
+    int cache = CacheOf(self);
+    if (cache >= 0 && FastHypot(m_Buildings[cache].DoorX - baseX, m_Buildings[cache].DoorY - baseY) > CACHE_MAX_METERS) cache = -1;
     auto stayInside = [&]() {
         h.State = STATE_HOME_STAY;
         h.Energy = (std::min)(1.0, h.Energy + REST_RECOVERY_PER_HOUR * dtSeconds / SECONDS_PER_HOUR);
@@ -592,7 +617,7 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             m_ScavengeTrips++; m_ScavengeBuildings += h.ScavengeVisitedCount;
             m_ScavengeFoodCentidays += (long long)std::llround(h.FoodDays * 100.0);
             h.ScavengeTripStart = -1.0; h.ScavengeVisitedCount = 0;
-            setGoal(GOAL_GO_HOME, -1);
+            setGoal(cache >= 0 && cache != baseIdx ? GOAL_TO_CACHE : GOAL_GO_HOME, -1);   // The haul goes into the group's cache
             return 0.0;
         };
         // Done with this building (searched, or barred): on to the nearest one round here not tried yet on this trip,
@@ -684,22 +709,38 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             }
             if (missing >= 0) { setGoal(GOAL_FIND_FAMILY, missing); return 0.0; }
         }
-        // Go scavenging (by day, teenagers and adults).
         const bool tapsOn = m_Params.TotalSimDays < WATER_PRESSURE_FAIL_DAY;
+        // Sheltering away from the group's cache and down to their last half day with nothing here: fetch from it.
+        if (cache >= 0 && cache != baseIdx && !IsNight() && h.Age >= CHILD_AGE) {
+            const SimBuilding& c = m_Buildings[cache];
+            const SimBuilding* b = baseIdx >= 0 ? &m_Buildings[baseIdx] : nullptr;
+            const bool food = h.FoodDays < CACHE_FETCH_DAYS && c.FoodStoreDays > 0.0 && (!b || b->FoodStoreDays <= 0.0);
+            const bool water = !tapsOn && h.WaterDays < CACHE_FETCH_DAYS && c.BottledWaterDays > 0.0 && (!b || b->BottledWaterDays <= 0.0);
+            if (food || water) { setGoal(GOAL_TO_CACHE, -1); return 0.0; }
+        }
+        // Go scavenging (by day, teenagers and adults).
         bool goOut;
         if (m_Params.UseScavengeTrigger) {
-            // Rested, or short of something critical (UseScavengeTrigger). Supply counts what they carry and their share of
-            // the base's store; while the taps run, water is no concern.
+            // Rested, or short of something critical (UseScavengeTrigger). Supply counts what they carry, their share of
+            // the base's store and their share of the group's cache; while the taps run, water is no concern.
             double food = h.FoodDays, water = tapsOn ? 1e9 : h.WaterDays;
-            if (baseIdx >= 0) {
+            if (baseIdx >= 0 && baseIdx != cache) {
                 const SimBuilding& b = m_Buildings[baseIdx];
                 const double sharers = (std::max)(1, b.ResidentOccupants);
                 food += b.FoodStoreDays / sharers;
                 if (!tapsOn) water += b.BottledWaterDays / sharers;
             }
+            if (cache >= 0) {
+                const SimBuilding& c = m_Buildings[cache];
+                const double users = (std::max)(1, m_Groups[m_Brief[self].TopGroup].CacheUsers);
+                food += c.FoodStoreDays / users;
+                if (!tapsOn) water += c.BottledWaterDays / users;
+            }
             const double supply = (std::min)(food, water);
             const bool critical = supply < SCAVENGE_CRITICAL_DAYS && h.Energy >= REST_START_ENERGY;   // Not when exhausted
-            bool topUp = !critical && supply < SCAVENGE_TOPUP_DAYS && h.Energy >= SCAVENGE_RESTED_ENERGY && !IsNight();
+            // Rested: top up their own load, or with a cache, stock it up for the group.
+            const double target = cache >= 0 ? CACHE_TARGET_DAYS : SCAVENGE_TOPUP_DAYS;
+            bool topUp = !critical && supply < target && h.Energy >= SCAVENGE_RESTED_ENERGY && !IsNight();
             // ...and only when it's quiet: no zombie seen lately, and none in sight from here that could spot them.
             if (topUp && SimSeconds() - h.LastZombieSeenSeconds <= SCAVENGE_QUIET_SECONDS) topUp = false;
             if (topUp) {
@@ -739,6 +780,26 @@ double SimulationEngine::PursueGoal(Human& h, int self, double fullSpeed, double
             }
         }
         return stayInside();
+    }
+    case GOAL_TO_CACHE: {
+        // To the group's cache, to put in what they found or draw what they need (as they stand in it), then back to base.
+        if (cache < 0 || cache == baseIdx) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
+        const SimBuilding& c = m_Buildings[cache];
+        const bool in = m_Params.UseBuildingAccess ? (h.InsideBuilding == cache && IsInside(h)) : IntactBuildingAt(h.X, h.Y) == cache;
+        if (in) {
+            h.GoalStuckSeconds += dtSeconds;
+            if (h.GoalStuckSeconds >= CACHE_VISIT_SECONDS) { setGoal(GOAL_GO_HOME, -1); return 0.0; }
+            return stayInside();
+        }
+        const double d = FastHypot(c.DoorX - h.X, c.DoorY - h.Y);
+        if (m_Params.UseBuildingAccess && (d <= DOOR_ENTER_METERS || h.WallBuilding == cache)) {
+            if (!TryEnter(h, cache, dtSeconds, false)) { setGoal(GOAL_GO_HOME, -1); return 0.0; }   // Can't get in
+            h.GoalStuckSeconds = 0.0;
+            return stayInside();
+        }
+        // In through the door; without building access, just into the building.
+        h.GoalX = m_Params.UseBuildingAccess ? c.DoorX : c.CenterX; h.GoalY = m_Params.UseBuildingAccess ? c.DoorY : c.CenterY;
+        return walkTo(h.GoalX, h.GoalY, walk);
     }
     case GOAL_GO_HOME:
     case GOAL_GO_SHELTER:

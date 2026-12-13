@@ -28,7 +28,7 @@ const char* ZombieStateName(int s) {
     default: return "Active";
     }
 }
-const char* kGoals[] = { "", "Going home", "At home", "Find family", "Following", "Waiting", "Scavenging", "To shelter" };
+const char* kGoals[] = { "", "Going home", "At home", "Find family", "Following", "Waiting", "Scavenging", "To shelter", "To cache" };
 } // namespace
 
 OverlayItem::OverlayItem(QQuickItem* parent) : QQuickPaintedItem(parent) {

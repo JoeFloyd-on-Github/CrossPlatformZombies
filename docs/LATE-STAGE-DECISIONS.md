@@ -170,6 +170,10 @@ and almost not at all below 0 °C.
 
 ## E. Caches and resources
 
+**E1 built 2026-12-12** for food and water: one cache per group (a member's home), deposits, draws, rationing,
+trips that end at the cache, and a 10-day stocking target. It is `UseGroupCaches` (`--no-group-caches`),
+described in `BEHAVIOR.md` A.8. Not yet: weapons and ammunition in the cache, issued by role (with decision I).
+
 **E1. Group stockpiles (caches).** These need the store proposed in `BEHAVIOR.md` B.4. Recommendation:
 - Each group's base building holds a stockpile of food, water, ammunition, guns, bows, arrows and hand weapons.
 - Scavengers bring loot home into it. Members draw from it as they need.

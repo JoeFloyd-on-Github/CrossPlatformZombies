@@ -30,7 +30,7 @@ enum BuildingType { NONE, SINGLE_FAMILY, APARTMENT, COMMERCIAL, INDUSTRIAL, GOVE
 enum SchoolLevel { SCHOOL_NONE = 0, SCHOOL_PRESCHOOL, SCHOOL_ELEMENTARY, SCHOOL_MIDDLE, SCHOOL_HIGH, SCHOOL_COLLEGE, SCHOOL_ANY };
 enum Gender { GENDER_MALE = 0, GENDER_FEMALE = 1 };
 // What a calm human is trying to do (fleeing / fighting override this temporarily).
-enum HumanGoal { GOAL_NONE = 0, GOAL_GO_HOME, GOAL_AT_HOME, GOAL_FIND_FAMILY, GOAL_FOLLOW, GOAL_WAIT, GOAL_SCAVENGE, GOAL_GO_SHELTER };
+enum HumanGoal { GOAL_NONE = 0, GOAL_GO_HOME, GOAL_AT_HOME, GOAL_FIND_FAMILY, GOAL_FOLLOW, GOAL_WAIT, GOAL_SCAVENGE, GOAL_GO_SHELTER, GOAL_TO_CACHE };
 enum RoadType { LOCAL = 0, SERVICE, TERTIARY, SECONDARY, PRIMARY, TRUNK, INTERSTATE, PATH };   // PATH: footway, path, track, cycleway, steps
 enum HumanState { STATE_UNAWARE, STATE_HOME_STAY, STATE_SCAVENGING, STATE_FLEEING, STATE_COMMUTING, STATE_RETURNING, STATE_COMBAT, STATE_DEAD, STATE_ROAMING, STATE_RESTING, STATE_HIDING };
 enum ZombieState { Z_WANDERING, Z_HUNTING, Z_FOLLOWING, Z_DORMANT, Z_WAITING };
@@ -77,6 +77,11 @@ struct SimStats {
     double AvgGroupSize = 0.0;
     long ChildCareShares = 0;
     long ScavengeTrips = 0;            // Scavenging trips ended since the world was loaded
+    long GroupCaches = 0;              // Groups with a cache (UseGroupCaches)
+    double CacheFoodDays = 0.0;        // Food in all caches (person-days)
+    double CacheDaysPerMember = 0.0;   // Supply per cache user (food, or water after the taps fail): mean over caches...
+    double CacheLowestDaysPerMember = 0.0;   // ...and the lowest
+    double CacheDeposited = 0.0;       // Food and water put into caches since the world was loaded (person-days)
     double ScavengeBuildingsPerTrip = 0.0, ScavengeFoodHome = 0.0;   // Their mean buildings tried / food (days) carried home
     long ThresholdHumans = 0;   // People on a shorter tick for a threshold other than zombies (peak per step; UseThresholdSteps)   // Times an adult gave a child food or water from what they carried (UseChildCare)
     long ResourceShares = 0, Thefts = 0, Desertions = 0, Abandonments = 0, ViolentBetrayals = 0, KilledByHumans = 0;
@@ -263,6 +268,7 @@ struct SimBuilding {
     bool OpenToOutsiders = false;    // Houses/apartments: unlocked to people who don't live there
     bool DoorBroken = false;         // Forced open: anyone can enter, and zombies get in faster
     int BarricadeFamily = -1, BarricadeGroup = -1;   // Barricaded business: only this family / group may enter
+    int CacheGroup = -1;           // The group whose cache this is (UseGroupCaches; from SimGroup::CacheBuildingID, not saved)
     double BarricadeMinutes = 0;     // Person-minutes of sheltering towards a barricade
 };
 
@@ -460,6 +466,8 @@ struct SimGroup {
     std::vector<int> Members;       // Rebuilt from memberships at each social update
     std::vector<int> Shelters;      // Buildings the group spreads across at night
     int LeaderID = -1;              // Elected at each social update (see ElectLeaders)
+    int CacheBuildingID = -1;       // Where the group keeps its supplies (UseGroupCaches; ChooseCaches)
+    int CacheUsers = 0;             // Members for whom this is their strongest group: those who use the cache (not saved)
 };
 
 // Start-of-step copy of what other humans need to know about each human (read by parallel AI slices,
@@ -554,6 +562,9 @@ struct SimParams {
     bool UseCalmDown = true;          // Once alarmed, only a zombie near enough to notice them (or hunting them) keeps
                                       // the alarm going; calm again, distant zombies are ignored for a while (BEHAVIOR.md A.1;
                                       // off = any zombie in sight renews the alarm)
+    bool UseGroupCaches = true;       // Each group keeps its supplies in one building (a member's home): members bring loot
+                                      // there, keep 2 days on them and draw from it; rested members stock it up to 10 days per
+                                      // member (BEHAVIOR.md A.8; off = everyone keeps what they find)
     bool UseScavengeTrigger = true;   // People set out to scavenge when short (under 2 days' supply, unless exhausted) or rested
                                       // (90%+) and under 4 days; supply includes their share of the base's store (BEHAVIOR.md A.3;
                                       // off = only when out of food or water with the base's store empty)

@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V9";   // V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
+        std::string magic = "ZOMBIESIM_V10";   // V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -101,13 +101,17 @@ void SimulationEngine::Serialize(SimArchive& ar)
         for (auto& z : Zombies) ar << SimNames::FirstText(z.Name) << SimNames::FamilyBase(z.Name) << SimNames::NickSaved(z.Name) << z.FormerAge << z.FormerSex;
         // V9 (cont.): what each pile on the ground is (gun, bow or hand weapon type).
         for (auto& r : m_Resources) ar << r.Kind;
+        // V10: each group's cache building and what has gone into caches.
+        for (auto& g : m_Groups) ar << (std::int32_t)g.CacheBuildingID;
+        ar << (std::int64_t)m_CacheDepositCentidays.load();
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV9 = (magic == "ZOMBIESIM_V9");
+        const bool isV10 = (magic == "ZOMBIESIM_V10");
+        const bool isV9 = (magic == "ZOMBIESIM_V9") || isV10;
         const bool isV8 = (magic == "ZOMBIESIM_V8") || isV9;
         const bool isV7 = (magic == "ZOMBIESIM_V7") || isV8;
         const bool isV6 = (magic == "ZOMBIESIM_V6") || isV7;
@@ -286,6 +290,13 @@ void SimulationEngine::Serialize(SimArchive& ar)
                 }
             }
         }
+        if (isV10) {
+            for (auto& g : m_Groups) { std::int32_t cb = -1; ar >> cb; g.CacheBuildingID = (cb >= 0 && cb < (int)m_Buildings.size()) ? cb : -1; }
+            std::int64_t dep = 0; ar >> dep; m_CacheDepositCentidays = (long long)dep;
+        } else {
+            for (auto& g : m_Groups) g.CacheBuildingID = -1;   // Older saves: caches are chosen at the next social update
+            m_CacheDepositCentidays = 0;
+        }
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)
         ComputeBuildingDoors();
@@ -297,10 +308,11 @@ void SimulationEngine::Serialize(SimArchive& ar)
         RebuildFamilies();
         AssignNames();             // Anyone without a name (older saves)
         RebuildGroupMembers();
+        ElectLeaders();
+        ChooseCaches();
         ComputeSocialStats();
         m_SocialTimer = 0.0;
         m_StartHour = 0.0;   // Not saved: elapsed time is approximated from midnight of day 0
-        ElectLeaders();
         InitializeWeather();
 
         // Land-cover outlines aren't saved; rebuild them from the environment file (the grid itself was loaded).

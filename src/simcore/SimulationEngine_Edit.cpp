@@ -29,7 +29,7 @@ const char* GoalName(int g) {
     case GOAL_NONE: return "None (wander)"; case GOAL_GO_HOME: return "Go home"; case GOAL_AT_HOME: return "Stay at home";
     case GOAL_FIND_FAMILY: return "Find family (current)"; case GOAL_FOLLOW: return "Follow someone (current)";
     case GOAL_WAIT: return "Wait to be collected (current)"; case GOAL_SCAVENGE: return "Scavenge (current)";
-    case GOAL_GO_SHELTER: return "Go to group shelter (current)"; default: return "Other (current)";
+    case GOAL_GO_SHELTER: return "Go to group shelter (current)"; case GOAL_TO_CACHE: return "Go to group cache (current)"; default: return "Other (current)";
     }
 }
 }

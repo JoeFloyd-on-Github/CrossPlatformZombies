@@ -97,6 +97,7 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
       - no zombie seen in the last 30 minutes (`SCAVENGE_QUIET_SECONDS`, their own sightings while out);
       - and none in sight from where they are within the zombie sight range (300 m by default; Tuning), since
         such a zombie could spot them.
+    - With a group cache (A.8), the supply also counts their share of it, and the target is 10 days instead of 4.
     - *Supply* is the days of food (and of water, once the taps fail on day 5) that they carry, plus their share
       of the base's store: the store divided by the residents inside.
     - Without the trigger (MFC rule): only with less than 1 day of food (or of water after day 5), and only if the
@@ -347,6 +348,26 @@ Line references are to `src/simcore/` as of commit `ad0781b`.
   - Running for shelter: someone picks the building a family member within 30 m is already running to, if they
     may get in there too.
   - Fleeing: companions steer toward each other's heading (A.4).
+- **Group caches** (`UseGroupCaches`, off with `--no-group-caches` or `--legacy`; `ChooseCaches`). Each group of 2
+  or more keeps its supplies in one building, its *cache*:
+  - **Which building:** the one most of its users live or shelter in (ties go to the leader's home). *Users* are
+    the members for whom it is their strongest group; each person uses only that group's cache. A cache stays put
+    while it stands and some user still lives or shelters there. Two groups never share one. When a cache moves,
+    what was in it stays behind in the old building. At dusk, night shelters fill the cache building first.
+  - **Access:** members of the group may always go in, even when it is another member's locked home.
+  - **In the cache,** members keep 2 days of food and water on them (`CACHE_KEEP_DAYS`), put the rest in and draw
+    back up to that. Below 3 days per user (`CACHE_RATION_DAYS`) it is rationed: they draw only up to 1 day
+    (`CACHE_RATION_KEEP_DAYS`), but still put in only what is over 2 days. (A first version also put in down to
+    1 day when rationed. At the ration line the same day then went in and out every tick.) While the taps run, water isn't stored. Guns, ammunition and other weapons are
+    still taken as from any building (issuing them is decision I in `LATE-STAGE-DECISIONS.md`).
+  - **Scavenging** trips by users end at the cache, to put the haul in, then go to their base (`GOAL_TO_CACHE`).
+  - **Fetching:** users sheltering elsewhere walk to the cache by day when down to half a day
+    (`CACHE_FETCH_DAYS`) with nothing left at their base.
+  - **What starts a trip** (A.3): their supply also counts their share of the cache (stock divided by users), and
+    rested users go out until it reaches 10 days per user (`CACHE_TARGET_DAYS`), instead of 4.
+  - A cache more than 2 km from someone's base (`CACHE_MAX_METERS`) isn't theirs to use.
+  - Saved since `ZOMBIESIM_V10`. zsim CSV: `group_caches`, `cache_food_days`, `cache_days_per_member`,
+    `cache_lowest_days_per_member`, `cache_deposited`; the Statistics panel shows "Group Caches" and "Cache Stock".
 
 ### A.9 Bodies
 - **Separation.** With crowd dynamics, overlapping bodies are pushed apart outdoors (8 m grid; humans and zombies
@@ -1089,3 +1110,19 @@ Rested people now go out to top up before they run short, so there are 4–5 tim
 about, infections rise by about 70%: more people are outside. The quiet rule (topping up only when no zombie
 has been seen for 30 minutes and none is in sight) brings infections back to the old level (263 / 317, against 224 / 289),
 with as many trips as before.
+**Group caches** (`UseGroupCaches`), against `--no-group-caches`. Two runs each; all the other changes above are on
+in both. "Per member" is the mean over caches of the stock divided by its users.
+
+| | Trips | Food carried home | Caches | Per member | Infected |
+|---|---|---|---|---|---|
+| 8 km, 10,000 people, 10 zombies, 6 days: caches | 21,044 / 21,271 | 4.52 / 4.53 | 692 / 713 | 8.8 / 8.9 days | 30 / 28 |
+| 8 km: no caches | 16,493 / 16,000 | 4.85 / 4.82 | | | 36 / 53 |
+| 3 km, 10,000 people, 300 zombies, 3 days: caches | 22,331 / 17,696 | 3.17 / 3.32 | 761 / 670 | 6.1 / 6.5 days | 400 / 393 |
+| 3 km: no caches | 8,717 / 9,560 | 4.16 / 3.99 | | | 453 / 280 |
+
+- 70-80% of groups keep a cache. The others have fewer than 2 members for whom it is their strongest group.
+- Stocking caches to 10 days per member adds trips: 30% more on the 8 km pack, about twice as many on the denser
+  3 km pack.
+- The quiet rule keeps the outbreak where it was: infections overlap between the variants.
+- Some caches are empty (lowest 0), so rationing applies to them.
+- Food put in over 6 days: 65,000 person-days. It jumps on day 5, when the taps fail and water starts going in.

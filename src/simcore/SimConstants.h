@@ -217,6 +217,14 @@ const double SCAVENGE_MIN_ENERGY = 0.4;            // Head back when energy fall
 const double SCAVENGE_CRITICAL_DAYS = 2.0;         // Below this much food or water: go, rested or not (unless exhausted)
 const double SCAVENGE_RESTED_ENERGY = REST_END_ENERGY;   // Rested: go out to top up below SCAVENGE_TOPUP_DAYS
 const double SCAVENGE_TOPUP_DAYS = 4.0;            // A full load (MAX_CARRY_*) less a day's margin
+// Group caches (UseGroupCaches)
+const double CACHE_KEEP_DAYS = 2.0;                // In the cache, members keep this much food and water on them; the rest goes in
+const double CACHE_RATION_DAYS = 3.0;              // Below this per user the cache is rationed...
+const double CACHE_RATION_KEEP_DAYS = 1.0;         // ...and members draw only this much
+const double CACHE_FETCH_DAYS = 0.5;               // Members sheltering elsewhere fetch from the cache when down to this
+const double CACHE_TARGET_DAYS = 10.0;             // Rested members scavenge until the cache holds this per user
+const double CACHE_VISIT_SECONDS = 120.0;          // Time spent in the cache putting things in or taking them out
+const double CACHE_MAX_METERS = 2000.0;            // Too far from someone's base to walk to: they don't use it
 const double SCAVENGE_QUIET_SECONDS = 1800.0;      // Topping up waits until no zombie has been seen for this long, and none is
                                                    // in sight from home within the zombie sight range (SimConfig::ZombieDetect_Open)
 const int SCAVENGE_MAX_BUILDINGS = 12;             // Most buildings searched on one trip
