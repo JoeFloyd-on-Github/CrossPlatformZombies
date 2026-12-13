@@ -609,6 +609,38 @@ intact brain becomes a zombie.
 - **Saved** (V12): corpses and each zombie's `InsideBuilding`.
 - Off: the thirsty and the starving turn at once outdoors; people killed by people stay dead.
 
+### A.16 Zombie pressure, knowledge of other groups and standing (`SimulationEngine_Standing.cpp`, `UseGroupStanding`, off with `--no-group-standing` or `--legacy`)
+Step 2 of `GROUP-POLITICS-DECISIONS.md` (P1, P2, R3, T1). All three are updated at the 10-minute social update and
+shown in the stats; **nothing acts on them yet**. Later steps (consolidation, territory, conflict) will.
+- **Zombie pressure** (P1). Each update, for each group: the share of its members who saw a zombie since the last
+  update, plus the share inside a besieged building (`PRESSURE_SIEGE_WEIGHT` 1), plus bites per member per day x 5
+  (`PRESSURE_BITE_WEIGHT`: one bite a day in a group of 10 adds 0.5). That is smoothed exponentially over 3 days
+  (`PRESSURE_SMOOTH_DAYS`). 1 means every member sees zombies all the time.
+- **World pressure** (P2): 0.1 x zombie strength / (zombie strength + survivors), where strength is the sum of
+  (1 - decay) over active zombies (`WORLD_PRESSURE_MAX`). It is added to every group's pressure when used, so groups
+  stay a little wary in a world full of zombies. A group below 0.1 in total is *calm* (`PRESSURE_CALM`).
+- **Knowledge of other groups** (R3). A person's group is their strongest one. A group learns of another only when
+  one of its members, 13 or older, sees that group's people outdoors, one of its night shelters or its cache, within
+  300 m by day and 50 m at night (`SIGHT_RANGE_*`), with a clear line of sight (`UseLineOfSight`; at most 8 sight
+  tests per person per update, `GROUP_SIGHT_CHECKS`). It remembers when it first and last saw them, where, the most
+  of their people seen at once, and what it has seen (people, shelters, cache). Contacts with groups that have
+  dissolved are dropped.
+- **Standing** (T1): -1 (hostile) to +1 (allied) toward each group it knows; it starts at 0 and decays toward 0 with
+  an e-folding time of 21 days (`STANDING_DRIFT_DAYS`). It changes when:
+  - a member in sight of the other group's people also sees zombies: +0.3 per day of it (shared danger);
+  - one of theirs puts down a zombie that was after one of ours: +0.15 (`STANDING_HELP`);
+  - one of theirs robs one of ours: -0.2; wounds: -0.35; kills: -0.6. Today these come only from violent betrayal
+    and theft by someone whose strongest group isn't the victim's;
+  - one of theirs is seen heading to scavenge our cache or one of our shelters: -0.05 per update
+    (`STANDING_TRESPASS`). Claimed zones come with territory (step 4); a first version that counted any scavenging
+    within 200 m of a group's buildings made neighbours in a suburb hostile within days (B.20).
+  Being helped or robbed by a group also makes it known. -0.3 or less counts as hostile, 0.3 or more as allied.
+- **Stats:** Zombie Pressure (member-weighted mean, highest, world term), Calm Groups, Groups Known (groups that
+  know another, contacts each way, hostile, allied); zsim `world_pressure`, `group_pressure`, `group_pressure_max`,
+  `calm_groups`, `groups_knowing`, `group_contacts`, `hostile_contacts`, `allied_contacts`. A selected person shows
+  their group's pressure and how many groups it knows.
+- **Saved** (V13): each group's pressure and contacts with their standing. Older saves start with none.
+
 ## Part B. Requested changes (2026-12-08)
 
 Each item has the request, what the code does now, a proposed design and open questions. Every change goes behind
@@ -1269,3 +1301,45 @@ with barriers (`GROUP-POLITICS-DECISIONS.md` U).
 **Rising** is covered by `tests/dead_test.cpp`: a body outdoors rises with the person's name where they fell; one
 beside a resting person is dealt with; one alone indoors rises inside and leaves by the door; without
 `UseDeadRise` nothing rises. A V12 save and load round trip works; it had no corpses lying at the time of saving.
+
+### B.20 Results: zombie pressure, knowledge of other groups and standing (2026-12-13, Windows)
+Two runs per variant; 5-minute steps. Nothing acts on these values yet (A.16), so survival is unchanged within run-to-run
+variation.
+
+**Normal worlds** (3 km pack, 10,000 people, 300 zombies, 3 days):
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Groups at day 3 | 999 | 1,080 |
+| Groups that know another | 895 | 947 |
+| Contacts (each way) | 63,287 | 74,729 |
+| Hostile / allied | 74 / 11 | 33 / 3 |
+| Mean zombie pressure (calm groups) | 0.031 (942 calm) | 0.024 (1,033 calm) |
+
+In a suburb almost every group sees its neighbours within a day. The zombies are few and mostly put down by day 3
+(about 50 left), so pressure is low and nearly every group is calm. A first version counted any scavenging within
+200 m of a group's buildings as trespass, at -0.02 per update; with it, 757 and 446 contacts were hostile by day 3,
+neighbours turning hostile just for living on the same street. Trespass now needs a scavenger heading for one of the
+group's own buildings.
+
+**Late worlds** (8 km pack, 20,000 people, 7 days; about 45 groups and 530 survivors at the start):
+
+| | Day 90, run 1 | Day 90, run 2 | Day 365, run 1 | Day 365, run 2 |
+|---|---|---|---|---|
+| Groups that know another: start, day 7 | 4, 16 | 0, 2 | 4, 14 | 1, 13 |
+| Contacts at day 7 (hostile) | 21 (0) | 2 (0) | 20 (0) | 17 (3) |
+| Mean pressure: start, day 7 | 0.15, 0.49 | 0.14, 0.70 | 0.14, 0.49 | 0.12, 0.41 |
+| Calm groups at day 7 | 11 of 41 | 9 of 38 | 10 of 44 | 19 of 43 |
+| World pressure | 0.075 → 0.064 | 0.075 → 0.064 | 0.073 → 0.058 | 0.072 → 0.058 |
+
+These groups are about 2 km apart, so most still know no one after a week; they learn of each other slowly through
+scavengers. Pressure rises over the week as the roughly 1,600 zombies find the compounds. (These runs used the first
+trespass rule; there are too few contacts for that to matter.)
+
+**Cost:** the social update averaged 2.8 and 2.7 ms in day-90 worlds against 2.5 ms with `--no-group-standing`, and
+about 5 ms in the normal worlds. That is noise next to 150-250 ms steps.
+
+**Tests:** `tests/standing_test.cpp` runs an 8 km normal world overnight (197 groups, 1,362 contacts). It checks that
+every contact is another live group with a standing in -1..1, that pressure is finite and not negative, that the
+stats match the groups, that a V13 save keeps pressure, contacts and standing, and that without `UseGroupStanding`
+nothing is tracked.

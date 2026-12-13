@@ -1,7 +1,8 @@
 # Consolidation, conflict and governance between groups: decisions needed
 
-Status (2026-12-13): step 1 (W1) built: slow decay (Y2-Y4) and every death rising (P4), described in `BEHAVIOR.md`
-A.6 and A.15. The rest is a proposal. This continues `LATE-STAGE-DECISIONS.md` and replaces its
+Status (2026-12-13): steps 1 and 2 (W1) built: slow decay (Y2-Y4) and every death rising (P4), described in
+`BEHAVIOR.md` A.6 and A.15; zombie pressure, knowledge of other groups and standing (P1, P2, R3, T1), described in
+A.16, measured but not yet acted on. The rest is a proposal. This continues `LATE-STAGE-DECISIONS.md` and replaces its
 section H (conflict between groups). Its section G (barriers) is still needed and is referred to below.
 
 Answers given on 2026-12-13 (recorded in P4, P5, U, Y and Z):

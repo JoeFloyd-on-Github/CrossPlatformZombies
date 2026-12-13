@@ -246,6 +246,7 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     m_ZombieSepDirty = true;
     m_Corpses.clear();
     m_IndoorZombieAt.clear();
+    m_HelpEvents.clear();
     WorldGrid.clear();
     m_Roads.clear();
     m_Buildings.clear();

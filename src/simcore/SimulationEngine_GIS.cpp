@@ -420,6 +420,16 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
                 if (going) sel.Attributes[distKey] = DistanceText(RemainingDistance(h, gx, gy), FastHypot(gx - h.X, gy - h.Y));
             }
             if (h.GroupID != -1) sel.Attributes["Group ID"] = std::to_string(h.GroupID);
+            if (m_Params.UseGroupStanding) {
+                const int tg = TopGroupOf(h);
+                if (tg >= 0) {
+                    const SimGroup& g = m_Groups[tg];
+                    int hostile = 0, allied = 0;
+                    for (const SimGroup::Contact& c : g.Contacts) { if (c.Standing <= STANDING_HOSTILE) ++hostile; else if (c.Standing >= STANDING_ALLIED) ++allied; }
+                    sel.Attributes["Group Pressure"] = to_s(GroupPressure(g)) + " (group " + std::to_string(tg) + ")";
+                    sel.Attributes["Group Knows"] = std::to_string(g.Contacts.size()) + " groups (" + std::to_string(hostile) + " hostile, " + std::to_string(allied) + " allied)";
+                }
+            }
 
             result.push_back(sel);
         }

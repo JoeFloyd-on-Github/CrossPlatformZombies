@@ -163,7 +163,7 @@ void SimController::loadPack(const QString& packDirIn, int humans, int zombies, 
         if (humans > 0) p.HumanCount = humans;
         else if (humans < 0) p.HumanCount = 0;   // Census population
         if (!useRegionData)
-            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = p.UseDecayWeakens = p.UseFieldcraft = p.UseRuins = p.UseLateScavenging = p.UseSlowDecay = p.UseDeadRise = false;
+            p.UseElevation = p.UseCensusPopulation = p.UseJobs = p.UsePoiSupplies = p.UseBuildingLevels = p.UsePackClimate = p.UseLineOfSight = p.UseBuildingAccess = p.UseCrowdDynamics = p.UseArmedContactRange = p.UseZombieHeading = p.UseMoans = p.UseSiegeDrive = p.UseSiegeCrowdDamage = p.UseWeaponTactics = p.UseMeleeDefense = p.UseCombatSkill = p.UseSolidWalls = p.UseHidingPasserby = p.UseKinAlignment = p.UseWeaponCrafting = p.UseHearingAvoidance = p.UseWallFollowing = p.UseGroundItems = p.UseChildCare = p.UseThresholdSteps = p.UseCalmDown = p.UseScavengeRounds = p.UseScavengeTrigger = p.UseGroupCaches = p.UseDecayWeakens = p.UseFieldcraft = p.UseRuins = p.UseLateScavenging = p.UseSlowDecay = p.UseDeadRise = p.UseGroupStanding = false;
         if (zombies > 0) p.ZombieCount = zombies;
         if (d.isValid()) { p.StartYear = d.year(); p.StartMonth = d.month(); p.StartDay = d.day(); }
         if (hour >= 0) p.CurrentTimeOfDay = hour;
@@ -522,6 +522,11 @@ void SimController::UpdateStatus() {
             Row("Bodies Dealt With", QString("%1  (+%2 head kills)").arg(Count(s.BodiesDealtWith), Count(s.HeadKills)),
                 "Corpses someone made safe before they rose, and killings that destroyed the brain"),
             Row("Zombies Indoors", Count(s.ZombiesIndoors), "Zombies that rose inside a building: they hunt the people there, then leave by the door"),
+            Row("Zombie Pressure", QString("%1 avg, %2 max  (world %3)").arg(Num(s.AvgGroupPressure, 2), Num(s.MaxGroupPressure, 2), Num(s.WorldPressure, 3)),
+                "How much groups deal with zombies: members seeing them, besieged or bitten, smoothed over 3 days (1 = all members see zombies all the time), plus a world-wide term"),
+            Row("Calm Groups", Count(s.CalmGroups), "Groups whose zombie pressure is below 0.1: where politics can take over (later steps)"),
+            Row("Groups Known", QString("%1 groups know %2  (%3 hostile, %4 allied)").arg(Count(s.GroupsKnowingOthers), Count(s.GroupContacts), Count(s.HostileContacts), Count(s.AlliedContacts)),
+                "Groups that have seen another group's people, shelter or cache; contacts counted each way; standing -0.3 or less is hostile, 0.3 or more allied"),
             Row("Abandoning Now", Count(s.Abandonments), "People leaving a group member unprotected this step"),
             Row("Still at Work / School", QString("%1 / %2").arg(Count(s.StillAtWork)).arg(Count(s.StillAtSchool)), "People who haven't left their workplace or school yet"),
             Row("Commuting Home", Count(s.CommutingHome), "Left work, school or a shop and on the way home"),

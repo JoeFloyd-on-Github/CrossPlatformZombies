@@ -90,6 +90,13 @@ struct SimStats {
     long DeathsBitten = 0, DeathsThirst = 0, DeathsHunger = 0, DeathsByHumans = 0, DeathsOther = 0;
     long DeadRisen = 0, BodiesDealtWith = 0, HeadKills = 0;
     long CorpsesPending = 0;    // Lying dead now, not yet risen
+    // Zombie pressure and standing between groups (UseGroupStanding)
+    double WorldPressure = 0.0;      // World term of zombie pressure (zombie strength per survivor)
+    double AvgGroupPressure = 0.0, MaxGroupPressure = 0.0;   // Member-weighted mean and highest (local + world)
+    long CalmGroups = 0;             // Groups below PRESSURE_CALM
+    long GroupContacts = 0;          // Groups known to another group (each direction counted)
+    long HostileContacts = 0, AlliedContacts = 0;   // ...of which hostile / allied
+    long GroupsKnowingOthers = 0;    // Groups that know of at least one other
     long ZombiesIndoors = 0;    // Zombies inside a standing building now (risen there)
     long HotEntities = 0;       // Entities on the "aware" (5 s) step level in the last step (peak over its sync intervals)
     long FineEntities = 0;      // Entities on the "fine" (0.5 s) step level in the last step (peak)
@@ -479,6 +486,20 @@ struct SimGroup {
     int LeaderID = -1;              // Elected at each social update (see ElectLeaders)
     int CacheBuildingID = -1;       // Where the group keeps its supplies (UseGroupCaches; ChooseCaches)
     int CacheUsers = 0;             // Members for whom this is their strongest group: those who use the cache (not saved)
+    // Zombie pressure and what it knows of other groups (UseGroupStanding; SimulationEngine_Standing.cpp)
+    double Pressure = 0.0;          // Local zombie pressure, smoothed over about 3 days (P1); the world term is added on use
+    int BitesSinceUpdate = 0;       // Members bitten since the last social update (not saved)
+    enum { SAW_PEOPLE = 1, SAW_COMPOUND = 2, SAW_CACHE = 4 };
+    struct Contact {
+        int Group = -1;             // The other group
+        double FirstDay = 0, LastDay = 0;   // When first and last seen (sim days)
+        float LastX = 0, LastY = 0; // Where last seen
+        int MostSeen = 0;           // Most of its members seen at once
+        unsigned char Saw = 0;      // SAW_* bits: what has been seen of it
+        double Standing = 0.0;      // -1 hostile .. +1 allied (T1)
+        long long Stamp = -1;       // Social update in which it was last handled (not saved)
+    };
+    std::vector<Contact> Contacts;  // Groups this one knows of (R3)
 };
 
 // Start-of-step copy of what other humans need to know about each human (read by parallel AI slices,
@@ -589,6 +610,9 @@ struct SimParams {
     double ZombieDecayScale = 1.0;    // Multiplies zombies' decay rate (late-stage worlds: LATE_DECAY_SCALE, about 6 months)
     bool UseSlowDecay = true;         // Zombies decay over years (8 at 20 C), frozen months barely count, and wear builds over
                                       // 20,000 km (BEHAVIOR.md A.6; off = about 60 days at 20 C, 6 months in late worlds)
+    bool UseGroupStanding = true;     // Each group measures zombie pressure, learns of other groups by seeing their people,
+                                      // compound or cache, and keeps a standing (-1..1) toward each; nothing acts on them yet
+                                      // (BEHAVIOR.md A.16; off = none of this is tracked)
     bool UseDeadRise = true;          // Everyone carries the infection: anyone who dies with their brain intact rises 15-60
                                       // minutes later, unless someone deals with the body; bites still turn at once. A zombie
                                       // that rises indoors is inside that building (BEHAVIOR.md A.15; off = only the bitten,

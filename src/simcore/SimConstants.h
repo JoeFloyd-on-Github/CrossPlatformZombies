@@ -408,6 +408,27 @@ const double COMMS_FAIL_DAYS = 1.5;               // Phones work this long after
 const double SIGHT_RANGE_DAY_METERS = 300.0;
 const double SIGHT_RANGE_NIGHT_METERS = 50.0;
 
+// --- ZOMBIE PRESSURE, KNOWLEDGE OF OTHER GROUPS AND STANDING (UseGroupStanding; docs/GROUP-POLITICS-DECISIONS.md P1, P2,
+// R3, T1; SimulationEngine_Standing.cpp). Measured at each social update; nothing acts on them yet.
+// Pressure: per member and interval, the share who saw a zombie + the share inside a besieged building + bites per member
+// per day x PRESSURE_BITE_WEIGHT, smoothed over PRESSURE_SMOOTH_DAYS. 1 = everyone sees zombies all the time.
+const double PRESSURE_SMOOTH_DAYS = 3.0;
+const double PRESSURE_SIEGE_WEIGHT = 1.0;
+const double PRESSURE_BITE_WEIGHT = 5.0;        // One bite a day in a group of 10 adds 0.5
+const double WORLD_PRESSURE_MAX = 0.1;          // World term: this x zombie strength / (zombie strength + survivors)
+const double PRESSURE_CALM = 0.1;               // A group below this (local + world) counts as calm
+// Standing of one group toward another: -1 hostile .. +1 allied; drifts back toward 0.
+const double STANDING_DRIFT_DAYS = 21.0;        // e-folding time of the drift
+const double STANDING_SHARED_DANGER_PER_DAY = 0.3;   // While a member in sight of the other group also sees zombies
+const double STANDING_HELP = 0.15;              // One of theirs put down a zombie that was after one of ours
+const double STANDING_THEFT = -0.2;             // One of theirs robbed one of ours
+const double STANDING_WOUNDING = -0.35;
+const double STANDING_KILLING = -0.6;
+const double STANDING_TRESPASS = -0.05;         // Seen heading to scavenge our cache or a shelter (per social update; claimed
+                                                // zones come with territory, step 4)
+const double STANDING_HOSTILE = -0.3, STANDING_ALLIED = 0.3;   // Thresholds for the stats
+const int GROUP_SIGHT_CHECKS = 8;               // Line-of-sight tests per member per social update
+
 
 // --- REGION-PACK DATA (SimulationEngine_Data.cpp) ---
 // Stocks at real points of interest (days of food/water for one person; guns and rounds).

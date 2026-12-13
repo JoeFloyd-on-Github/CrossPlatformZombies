@@ -135,6 +135,7 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
                     if (r01(rng) < (std::min)(0.95, MELEE_KILL_BASE * MeleeWeaponFactor(h) * (1.0 + skill))) {
                         zm.IsActive = false;
                         m_Stats.ZombiesDisabled++; m_Stats.KillsMelee++;
+                        if (m_Params.UseGroupStanding && zm.TargetHumanID >= 0 && zm.TargetHumanID != hIdx) m_HelpEvents.push_back({ zm.TargetHumanID, hIdx });
                         LearnFromFight(h, SKILL_PER_KILL);
                         AddCombatEvent(CEV_ZOMBIE_DOWN, h.X, h.Y, zm.X, zm.Y);
                     } else {
@@ -272,6 +273,7 @@ void SimulationEngine::ResolveCombat(double dt, const std::vector<int>* humanSub
                     pEnc->ZombiesDisabled++;
                     m_Stats.ZombiesDisabled++;
                     if (bow) m_Stats.KillsBow++; else m_Stats.KillsGun++;
+                    if (m_Params.UseGroupStanding && z.TargetHumanID >= 0 && z.TargetHumanID != hIdx) m_HelpEvents.push_back({ z.TargetHumanID, hIdx });
                     LearnFromFight(h, SKILL_PER_KILL);
                     AddCombatEvent(CEV_ZOMBIE_DOWN, h.X, h.Y, z.X, z.Y);
                 }

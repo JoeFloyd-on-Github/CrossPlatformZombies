@@ -123,6 +123,7 @@ public:
     const std::vector<SimPoi>& GetPois() const { return m_Pois; }
     // Households' homes (fixed once the population exists; safe to read from the UI after loading).
     const std::vector<SimHome>& GetHomes() const { return m_Homes; }
+    const std::vector<SimGroup>& GetGroups() const { return m_Groups; }
     int StandingBuildingAt(double x, double y) const { return IntactBuildingAt(x, y); }   // -1 if none / destroyed
     // One line per data source in use, e.g. "Census: 30,512 of 31,020 housing units placed" (for the UI / zsim).
     const std::vector<std::string>& GetDataNotes() const { return m_DataNotes; }
@@ -219,6 +220,16 @@ private:
     // (headChance) or someone deals with it. Drops what they carried.
     void KillHuman(Human& h, int cause, double headChance);
     void UpdateCorpses(double dtSeconds);
+    // Zombie pressure, knowledge of other groups and standing (UseGroupStanding; SimulationEngine_Standing.cpp)
+    struct HelpEvent { int Helped = -1, Helper = -1; };   // Helper put down a zombie that was after Helped
+    std::vector<HelpEvent> m_HelpEvents;                 // Since the last social update (serial combat; not saved)
+    long long m_StandingStamp = 0;                       // Social updates run (stamps contacts handled in one)
+    int TopGroupOf(const Human& h) const;                // The group with their highest allegiance, or -1
+    SimGroup::Contact& ContactOf(SimGroup& g, int other); // Found or added
+    void NoteStanding(int fromGroup, int towardGroup, double delta, float x, float y);
+    void UpdateGroupStanding(double elapsedSeconds);
+    void ForgetGroupStanding();                          // Clear pressure and contacts (new world, older saves)
+    double GroupPressure(const SimGroup& g) const { return g.Pressure + m_Stats.WorldPressure; }
     void ZombieFromHuman(const Human& h, double x, double y, int building);   // Spawns it, keeping their name
     std::vector<unsigned char> m_IndoorZombieAt;   // Per building: a zombie inside it now (people there aren't sheltered)
     void MarkIndoorZombies();

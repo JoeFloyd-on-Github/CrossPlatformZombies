@@ -86,6 +86,7 @@ void SimulationEngine::RunSocialUpdate(double dtSeconds) {
     RebuildGroupMembers();
     ElectLeaders();
     ChooseCaches();
+    UpdateGroupStanding(elapsed);   // Zombie pressure, knowledge of other groups, standing (UseGroupStanding)
     ShareNoiseLessons(elapsed);   // What families and groups have learned about gunfire
     ComputeSocialStats();
 }
@@ -489,6 +490,11 @@ void SimulationEngine::ResolveBetrayals(double elapsedDays) {
                 std::snprintf(text, sizeof(text), "Betrayal: #%d stole supplies from group member #%d", betrayer.ID, victim.ID);
             }
             LogSocialEvent(betrayer, victim, text);
+            {   // A victim whose main group isn't the betrayer's: their group thinks less of the betrayer's (UseGroupStanding)
+                const int tv = TopGroupOf(victim), tb = TopGroupOf(betrayer);
+                if (tv >= 0 && tb >= 0 && tv != tb)
+                    NoteStanding(tv, tb, violent ? (victim.HealthHP <= 0.0 ? STANDING_KILLING : STANDING_WOUNDING) : STANDING_THEFT, (float)betrayer.X, (float)betrayer.Y);
+            }
 
             // Trust takes a hit: the victim most, anyone else in the group nearby a little.
             for (int vs = 0; vs < victim.NumGroups; ++vs)

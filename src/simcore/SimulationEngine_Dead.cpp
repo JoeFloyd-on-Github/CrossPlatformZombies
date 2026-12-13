@@ -23,7 +23,13 @@ void SimulationEngine::KillHuman(Human& h, int cause, double headChance) {
     h.IsActive = false;
     h.IsInfected = true;
     switch (cause) {
-    case DEATH_BITE: m_Stats.DeathsBitten++; break;
+    case DEATH_BITE:
+        m_Stats.DeathsBitten++;
+        for (int s = 0; s < h.NumGroups; ++s) {   // Zombie pressure on their groups (UseGroupStanding)
+            const int gid = h.Groups[s].GroupID;
+            if (gid >= 0 && gid < (int)m_Groups.size()) m_Groups[gid].BitesSinceUpdate++;
+        }
+        break;
     case DEATH_THIRST: m_Stats.DeathsThirst++; break;
     case DEATH_HUNGER: m_Stats.DeathsHunger++; break;
     case DEATH_HUMAN: m_Stats.DeathsByHumans++; break;
