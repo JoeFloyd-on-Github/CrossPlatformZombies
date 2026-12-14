@@ -20,6 +20,7 @@
 #include "WorldMeshes.h"
 #include "ItemModels.h"
 #include "Avatars.h"
+#include "PhotoRenderer.h"
 
 class MapItem : public QQuickRhiItem {
     Q_OBJECT
@@ -166,6 +167,11 @@ private:
     std::unique_ptr<QRhiShaderResourceBindings> m_TerrainSrb, m_MeshSrb, m_AgentSrb;
     std::unique_ptr<QRhiGraphicsPipeline> m_TerrainPipe, m_MeshPipe, m_RoadPipe, m_AgentPipe, m_IndoorPipe;
     GpuMesh m_Terrain, m_Buildings, m_Roads;
+    // Photo-realistic view (View menu): drawn instead of the classic terrain, and of the classic roads and buildings
+    // wherever its detailed chunks are loaded.
+    PhotoRenderer m_Photo;
+    std::shared_ptr<const render::PhotoSource> m_PhotoSource;
+    bool m_PhotoOn = false, m_PhotoActive = false;   // Switched on; drawing this frame (off while the textures are made)
 
     SimController* m_Controller = nullptr;
     std::shared_ptr<const render::WorldMeshes> m_World, m_UploadedWorld;

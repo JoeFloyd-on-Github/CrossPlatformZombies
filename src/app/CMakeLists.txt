@@ -10,6 +10,7 @@ qt_add_executable(CrossPlatformZombies
   MapItem.cpp MapItem.h
   SimController.cpp SimController.h
   OverlayItem.cpp OverlayItem.h
+  PhotoRenderer.cpp PhotoRenderer.h
   ViewMath.h SnapshotTimeline.h
 )
 
@@ -34,6 +35,20 @@ qt_add_shaders(CrossPlatformZombies "shaders"
     ${PROJECT_SOURCE_DIR}/shaders/item.frag
     ${PROJECT_SOURCE_DIR}/shaders/avatar.vert
     ${PROJECT_SOURCE_DIR}/shaders/avatar.frag
+    ${PROJECT_SOURCE_DIR}/shaders/sky.vert
+    ${PROJECT_SOURCE_DIR}/shaders/sky.frag
+    ${PROJECT_SOURCE_DIR}/shaders/photo_terrain.vert
+    ${PROJECT_SOURCE_DIR}/shaders/photo_terrain.frag
+    ${PROJECT_SOURCE_DIR}/shaders/photo_mesh.vert
+    ${PROJECT_SOURCE_DIR}/shaders/photo_mesh.frag
+    ${PROJECT_SOURCE_DIR}/shaders/photo_water.frag
+    ${PROJECT_SOURCE_DIR}/shaders/tree.vert
+    ${PROJECT_SOURCE_DIR}/shaders/tree.frag
+    ${PROJECT_SOURCE_DIR}/shaders/photo_shadow.vert
+    ${PROJECT_SOURCE_DIR}/shaders/photo_shadow.frag
+    ${PROJECT_SOURCE_DIR}/shaders/tree_shadow.vert
+    ${PROJECT_SOURCE_DIR}/shaders/photo_far.vert
+    ${PROJECT_SOURCE_DIR}/shaders/photo_far.frag
 )
 
 target_link_libraries(CrossPlatformZombies PRIVATE Qt6::Gui Qt6::GuiPrivate Qt6::Quick simcore gisdata render)

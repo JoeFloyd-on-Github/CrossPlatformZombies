@@ -76,6 +76,8 @@ ApplicationWindow {
             MenuItem { text: "Turn Left 15° (Q)"; onTriggered: map.rotateBy(-15) }
             MenuItem { text: "Turn Right 15° (E)"; onTriggered: map.rotateBy(15) }
             MenuSeparator {}
+            MenuItem { text: "Photo-realistic World"; checkable: true; checked: win.sim.photoreal
+                       onTriggered: { win.sim.photoreal = checked; settings.photoreal = checked; map.update() } }
             MenuItem { text: "Photo-realistic People (3D)"; checkable: true; enabled: win.sim.avatarsAvailable; checked: win.sim.showAvatars
                        onTriggered: { win.sim.showAvatars = checked; settings.showAvatars = checked; map.update() } }
             MenuItem { text: "Side Panel"; checkable: true; checked: sidePanel.visible; onTriggered: sidePanel.visible = checked }
@@ -110,6 +112,9 @@ ApplicationWindow {
             ToolButton { text: "Top-down"; onClicked: map.setCamera(-1, 89.5, -1) }
             ToolButton { text: "3D"; onClicked: map.setCamera(-1, 50, -1) }
             ToolButton { text: "Reset view"; onClicked: map.resetCamera() }
+            ToolButton { text: "Photo"; checkable: true; checked: win.sim.photoreal
+                         ToolTip.visible: hovered; ToolTip.text: "Photo-realistic world (procedural buildings, streets, trees and water over the GIS shapes)"
+                         onClicked: { win.sim.photoreal = checked; settings.photoreal = checked; map.update() } }
             Item { Layout.fillWidth: true }
             Label { text: map.backendName + "  |  " + map.renderStats; rightPadding: 12; opacity: 0.75 }
         }
@@ -267,7 +272,8 @@ ApplicationWindow {
     }
 
     Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: ""; property bool showAvatars: false
-        Component.onCompleted: win.sim.showAvatars = showAvatars || win.sim.avatarsRequested() }
+        property bool photoreal: false
+        Component.onCompleted: { win.sim.showAvatars = showAvatars || win.sim.avatarsRequested(); win.sim.photoreal = photoreal || win.sim.photorealRequested() } }
 
     FileDialog {
         id: saveDialog

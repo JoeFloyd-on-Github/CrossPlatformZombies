@@ -30,6 +30,18 @@ OSM GIS data). Plan and milestones: `docs/ARCHITECTURE.md`. The MFC original liv
   Selection panel: `GetSelectionInRect` attributes (a person's destination and distance; a building's `People` inside) and
   `GetEditFields` (`EditField::CHOICE` shows as a drop-down). `mesh.frag` draws homes' windows from `render::Vertex` wu/wv and the alpha byte; doors are geometry.
 - `shaders/` — GLSL 440, compiled to `.qsb` by `qt_add_shaders`.
+- Photo-realistic view (View > Photo-realistic World, toolbar "Photo", `--photo`; ARCHITECTURE §15): `render/PhotoTextures`
+  generates 28 tileable materials (albedo + surface map: normal xy, roughness, AO) in C++; `--write-textures DIR` saves them
+  as PNGs, and `<name>_albedo.png`/`_surface.png` in `<exe>/textures`, `data/textures` or `$CPZ_TEXTURES` replace them.
+  `render/PhotoWorld` builds 1 km chunks from the GIS shapes (`PhotoSource`, made in the load thread): procedural houses
+  consistent per neighbourhood (`StyleAt`), roofs, roads with kerbs, sidewalks and markings, trees (instanced, 2 LODs),
+  water from the land-cover outlines, and barricades/fences/walls from the building status byte (`BuildFortifications`;
+  `BUILDING_BARRICADED`, level in the top 4 bits). `app/PhotoRenderer` streams chunks round the camera on worker threads,
+  renders a sun shadow map and draws sky, ground, world and water; classic roads and plain blocks fill in beyond it.
+  Photo shaders share `photo_common.glsl` / `photo_light.glsl`: edit those, then run `python tools/sync_shader_common.py`
+  (qsb has no #include). Bindings: 0 Globals, 1/2 material arrays, 3 PhotoGlobals, 4 shadow map, 5 building status, 6 land use.
+  Give every photo pipeline its own binding set (D3D11 pitfall, ARCHITECTURE §15.3). `--focus-fortified [N]` centres a
+  screenshot on the Nth most fortified building.
 - `src/gisdata/` — region packs (GDAL, no Qt): `RegionPack` reads a pack as a `SimFeatureSource` (vector.gpkg + dem.tif);
   `RegionFetch` downloads OSM (Overpass or a local .osm/.pbf), USGS 3DEP DEM, NLCD land cover, Census blocks. Only fetch code uses the network.
 - `data/` — downloaded test data (gitignored): 3 km / 8 km Fairfax packs and 20 km packs for Fairfax, Las Vegas, Hollywood,

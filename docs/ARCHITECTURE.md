@@ -808,3 +808,57 @@ llvmpipe draws close-ups full of bodies at 1–3 fps; frame rates have to be mea
 switches them on and off while running; they are off by default (remembered between runs; `--avatar-count N` above 0
 turns them on). Sprites take their place.
 
+
+## 15. Photo-realistic view (2026-12-14)
+
+View > Photo-realistic World (also the toolbar's Photo button and `--photo`; remembered in the settings) draws the
+GIS shapes as a procedurally dressed world. The shapes are kept: building footprints, road centrelines and widths,
+land-cover and water outlines. The look is generated. The classic view is unchanged and remains the default.
+
+### 15.1 Textures (`render/PhotoTextures`)
+- 28 tileable materials at 512², each an albedo map and a surface map (normal xy, roughness, ambient occlusion):
+  asphalt, concrete, grass, forest floor, dirt, sand, rock, brick, siding, stucco, shingles, flat roof, panel,
+  metal, plywood, planks, sandbags, bark, leaves, conifer, mud, clay tile, chain-link, water, stone, gravel, paint,
+  and far canopy.
+- They are generated in C++ from periodic value noise, fbm and Worley cells, on worker threads the first time the
+  view is turned on (about a second). Full mip chains down to 1×1 are built on the CPU; the cut-out layers (leaves,
+  conifer, chain-link) keep their coverage.
+- `--write-textures DIR` saves them as PNGs. An edited or replacement `<name>_albedo.png` / `<name>_surface.png` in
+  `<exe>/textures`, `data/textures` or `$CPZ_TEXTURES` is used instead of the generated one.
+
+### 15.2 World (`render/PhotoWorld`)
+- `MakePhotoSource` (load thread, after `BuildWorldMeshes`) indexes buildings, roads and water per 1 km chunk.
+- `BuildPhotoChunk` builds a chunk on demand:
+  - **Buildings:** style comes from warped 320 m cells (`StyleAt`), so a neighbourhood shares wall material,
+    palette, roof form, pitch, storeys and shutters. Each footprint gets hip or gable roofs (planes fitted to its
+    minimum-area rectangle), eaves, fascia, chimneys, a door with a step, and rooftop plant on flat roofs. Windows,
+    frames, sills, blinds and lit rooms at night are drawn in the shader from per-wall bay counts.
+  - **Roads:** ribbons with kerbs, verges and sidewalks where there are buildings nearby (none on interstates),
+    lane markings by road type, stop lines and zebra crossings at junction mouths.
+  - **Trees:** placed by land use and as street trees, then instanced (four species, two levels of detail).
+  - **Water:** from the smoothed land-cover outlines, holes included.
+- `BuildFortifications` rebuilds the defences from the building status byte (`BUILDING_BARRICADED`,
+  `BUILDING_DOOR_BROKEN`, fortification level 1–15 in the top bits):
+  - Barricaded houses get boards over windows and doors.
+  - Fortified ones also get a perimeter: sandbags, crates and pallets (low levels); a log palisade (middle); or
+    corrugated sheets on posts with razor wire (high).
+  - Ruins sink into rubble heaps in the vertex shader.
+
+### 15.3 Rendering (`app/PhotoRenderer`)
+- **Chunk streaming:** chunks within 1.1–2.6 km of the view centre (1.3 km ahead of the eye in street view) are
+  built on 1–3 worker threads, uploaded two per frame, and kept in an LRU of 64. Classic roads and plain blocks
+  (`photo_far`) fill in where no photo chunk is loaded.
+- **Lighting:**
+  - A 4096² sun shadow map (texel-snapped orthographic box sized to the view), filtered with 5×5 PCF.
+  - GGX specular, sky and ground ambient, and sky reflections. ACES tone mapping with night exposure.
+  - Aerial haze, and a sky pass with sun, clouds (thicker in rain) and stars.
+  - Wet ground darkens and gets puddles; rain rings appear on water.
+- **Ground:** the classic terrain mesh with `photo_terrain`, which blends land-use materials between texels and
+  samples each at two scales to hide repeats.
+- **Shaders:** they share `photo_common.glsl` (Globals plus the `PhotoGlobals` block at binding 3) and
+  `photo_light.glsl`, pasted in by `tools/sync_shader_common.py`.
+- **D3D11 pitfall:** every pipeline has its own shader-resource-binding set. D3D11's QRhi resolves a set's registers
+  against the pipeline it is first bound with and doesn't redo that when the same set is bound again, so one set
+  shared with the texture-less sky pipeline left every texture unbound (black materials; Vulkan was fine).
+- **Speed** (GTX 1660 SUPER, D3D11, 8 km Fairfax pack, 100k people): 27 fps at 600 m, 41 fps at 160 m, 62 fps
+  in street view.

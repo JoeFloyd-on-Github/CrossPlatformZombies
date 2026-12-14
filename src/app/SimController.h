@@ -18,6 +18,7 @@
 #include "SimulationEngine.h"
 #include "WorldMeshes.h"
 #include "Avatars.h"
+#include "PhotoWorld.h"
 
 class SimController : public QObject {
     Q_OBJECT
@@ -34,6 +35,7 @@ class SimController : public QObject {
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY settingsChanged)
     Q_PROPERTY(bool slowMo READ slowMo WRITE setSlowMo NOTIFY settingsChanged)
     Q_PROPERTY(bool showAvatars READ showAvatars WRITE setShowAvatars NOTIFY settingsChanged)   // 3D people (off: sprites only)
+    Q_PROPERTY(bool photoreal READ photoreal WRITE setPhotoreal NOTIFY settingsChanged)   // Photo-realistic world (View menu)
     Q_PROPERTY(bool avatarsAvailable READ avatarsAvailable NOTIFY settingsChanged)              // A limit above 0 and the pack loaded
     Q_PROPERTY(bool slowMoActive READ slowMoActive NOTIFY statusChanged)
     Q_PROPERTY(bool combatInFocus READ combatInFocus NOTIFY statusChanged)
@@ -118,6 +120,10 @@ public:
     // Safe from the GUI thread (and the render thread during synchronize) while loaded().
     SimulationEngine* engine() const { return m_Loaded ? m_Engine.get() : nullptr; }
     std::shared_ptr<const render::WorldMeshes> meshes() const;
+    // What the photo-realistic view builds its chunks from (render/PhotoWorld.h); null until a world has loaded.
+    std::shared_ptr<const render::PhotoSource> photoSource() const;
+    bool photoreal() const { return m_Photoreal; }
+    void setPhotoreal(bool on) { if (m_Photoreal.exchange(on) != on) emit settingsChanged(); }
     // People's 3D bodies (render/Avatars.h): loaded in the background, null until then (or without a pack).
     // limit: most people drawn as 3D bodies at once (the nearest); 0 = sprites only.
     void loadAvatars(const QString& path, int limit);
@@ -129,6 +135,9 @@ public:
     // --avatar-count given on the command line: show them whatever the remembered menu setting says.
     Q_INVOKABLE bool avatarsRequested() const { return m_AvatarsRequested; }
     void setAvatarsRequested(bool on) { m_AvatarsRequested = on; }
+    // --photo given on the command line: photo-realistic view whatever the remembered menu setting says.
+    Q_INVOKABLE bool photorealRequested() const { return m_PhotoRequested; }
+    void setPhotorealRequested(bool on) { m_PhotoRequested = on; }
 
 signals:
     void loadedChanged();
@@ -151,11 +160,13 @@ private:
 
     std::unique_ptr<SimulationEngine> m_Engine;
     std::shared_ptr<const render::WorldMeshes> m_Meshes;
+    std::shared_ptr<const render::PhotoSource> m_PhotoSource;
+    std::atomic<bool> m_Photoreal{ false };
     mutable std::mutex m_MeshMutex;
     std::thread m_LoadThread, m_SimThread, m_AvatarThread;
     std::shared_ptr<const render::AvatarLibrary> m_Avatars;
     std::atomic<int> m_AvatarLimit{ 0 };
-    bool m_AvatarsRequested = false;
+    bool m_AvatarsRequested = false, m_PhotoRequested = false;
     std::atomic<bool> m_ShowAvatars{ false };   // Off by default (View menu; --avatar-count turns it on)
     std::atomic<bool> m_StopSim{ false };
     bool m_Loaded = false, m_CombatInFocus = false;

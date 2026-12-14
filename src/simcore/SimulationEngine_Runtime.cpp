@@ -299,9 +299,18 @@ void SimulationEngine::PublishSnapshot() {
             std::vector<unsigned char> status(m_Buildings.size());
             for (size_t i = 0; i < m_Buildings.size(); ++i) {
                 const SimBuilding& b = m_Buildings[i];
-                status[i] = b.IsDestroyed ? BUILDING_DESTROYED
+                unsigned char st = b.IsDestroyed ? BUILDING_DESTROYED
                           : b.Health > b.MaxHealth * 1.05 ? BUILDING_FORTIFIED
                           : b.Health < b.MaxHealth * 0.95 ? BUILDING_DAMAGED : BUILDING_INTACT;
+                if (!b.IsDestroyed) {
+                    if (b.BarricadeFamily >= 0 || b.BarricadeGroup >= 0) st |= BUILDING_BARRICADED;
+                    if (b.DoorBroken) st |= BUILDING_DOOR_BROKEN;
+                    if (st == BUILDING_FORTIFIED || (st & BUILDING_CODE_MASK) == BUILDING_FORTIFIED) {
+                        const double f = (b.Health / std::max(1e-9, b.MaxHealth) - 1.0) / (FORTIFY_MAX_FACTOR - 1.0);
+                        st |= (unsigned char)(std::clamp((int)std::lround(f * 15.0), 1, 15) << BUILDING_LEVEL_SHIFT);
+                    }
+                }
+                status[i] = st;
             }
             if (!m_pBuildingStatus || *m_pBuildingStatus != status)
                 m_pBuildingStatus = std::make_shared<const std::vector<unsigned char>>(std::move(status));

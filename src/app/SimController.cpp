@@ -64,6 +64,11 @@ std::shared_ptr<const render::WorldMeshes> SimController::meshes() const {
     return m_Loaded ? m_Meshes : nullptr;
 }
 
+std::shared_ptr<const render::PhotoSource> SimController::photoSource() const {
+    std::lock_guard<std::mutex> lk(m_MeshMutex);
+    return m_Loaded ? m_PhotoSource : nullptr;
+}
+
 void SimController::loadAvatars(const QString& path, int limit) {
     if (m_AvatarThread.joinable()) m_AvatarThread.join();
     m_AvatarLimit = limit;
@@ -101,7 +106,7 @@ void SimController::Unload() {
     if (m_SimThread.joinable()) m_SimThread.join();
     m_StopSim = false;
     m_Loaded = false;
-    { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes.reset(); }
+    { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes.reset(); m_PhotoSource.reset(); }
     m_Engine.reset();   // The renderer only reaches the engine through engine(), now null
     m_Encounters.clear(); m_AttackLog.clear(); m_StatGroups.clear(); m_CombatVersion = 0;
     m_Selection.clear(); m_SelHuman = m_SelZombie = m_SelType = m_SelId = -1;
@@ -128,11 +133,12 @@ void SimController::StartLoad(std::function<std::unique_ptr<SimulationEngine>(st
         }
         post([this] { m_Progress = "Building 3D world..."; emit progressChanged(); });
         auto meshes = std::make_shared<render::WorldMeshes>(render::BuildWorldMeshes(*engine));
+        auto photo = render::MakePhotoSource(*engine, meshes);
         engine->SetPaused(true);
-        post([this, e = engine.release(), meshes, packDir]() mutable {
+        post([this, e = engine.release(), meshes, photo, packDir]() mutable {
             m_LoadThread.join();
             m_Engine.reset(e);
-            { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes = meshes; }
+            { std::lock_guard<std::mutex> lk(m_MeshMutex); m_Meshes = meshes; m_PhotoSource = photo; }
             m_PackDir = packDir;
             auto pack = std::dynamic_pointer_cast<gisdata::RegionPackSource>(m_Engine->GetParams().Source);
             m_WorldInfo = QString("%1  |  %2 buildings, %3 roads  |  %4k triangles")

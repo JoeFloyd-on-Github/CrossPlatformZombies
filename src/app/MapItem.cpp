@@ -412,6 +412,7 @@ void MapRenderer::initialize(QRhiCommandBuffer* cb) {
         m_AvatarPipe.reset(); m_AvatarSrb.reset(); m_AvatarVbuf.reset(); m_AvatarIbuf.reset(); m_AvatarInstBuf.reset();
         m_AvatarColor.reset(); m_AvatarNormal.reset(); m_Palette.reset(); m_AvatarSampler.reset();
         m_UploadedAvatarLib.reset(); m_AvatarsFailed = false; m_HiddenOnGpu.clear();
+        m_Photo.ReleaseResources();
         m_Rhi = rhi();
     }
     if (!m_TerrainPipe || m_RpDesc != renderTarget()->renderPassDescriptor() || m_SampleCount != renderTarget()->sampleCount())
@@ -740,6 +741,8 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     m_AvatarLib = m_Controller ? m_Controller->avatars() : nullptr;
     m_AvatarLimit = m_Controller ? m_Controller->avatarLimit() : 0;
     m_AvatarsOn = m_Controller && m_Controller->showAvatars();
+    m_PhotoOn = m_Controller && m_Controller->photoreal();
+    m_PhotoSource = m_PhotoOn && m_Controller ? m_Controller->photoSource() : nullptr;
     if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
         if (m_Timeline.Update(eng->GetSnapshot())) { m_InstancesDirty = true; UpdateSkyLight(); }
     } else if (m_Timeline.Current()) {
@@ -754,7 +757,7 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     }
     const QString stats = m_World ? QString("%1 fps  |  %2k of %3k tris drawn  |  %4 agents, %5 in 3D").arg(m_Fps, 0, 'f', 0)
                                         .arg(m_DrawnTriangles / 1000).arg(m_World->TriangleCount() / 1000).arg(m_InstanceCount)
-                                        .arg(m_AvatarInstances.size())
+                                        .arg(m_AvatarInstances.size()) + (m_PhotoOn ? "  |  " + m_Photo.Stats() : QString())
                                   : QString("%1 fps").arg(m_Fps, 0, 'f', 0);
     item->reportFrame(m_Rhi ? QString::fromLatin1(m_Rhi->backendName()) : QString(), stats);
 }
@@ -916,7 +919,7 @@ void MapRenderer::BuildPiles() {
     std::vector<render::ItemFootprint> fp;
     for (const RenderResource& r : cur->Resources) {
         Pile p;
-        p.x = r.X; p.y = r.Y; p.z = m_World->SurfaceAt(r.X, r.Y);
+        p.x = r.X; p.y = r.Y; p.z = m_World->SurfaceAt(r.X, r.Y, m_PhotoActive);
         p.first = quint32(m_PileObjects.size());
         render::LayoutPile(r.Type, r.Kind, r.Amount, unsigned(r.ID), m_PileObjects, p.radius, p.height);
         p.count = quint32(m_PileObjects.size()) - p.first;
@@ -1162,7 +1165,7 @@ void MapRenderer::BuildAvatars(const ViewSetup& v) {
         const quint32 row = quint32(m_AvatarInstances.size());
         lib.Pose(look.avatar, pose, &m_PaletteData[size_t(row) * m_PaletteWidth * 4]);
         const render::AvatarInfo& av = lib.Pack().avatars[look.avatar];
-        const float ground = m_World->SurfaceAt(cd.x, cd.y);
+        const float ground = m_World->SurfaceAt(cd.x, cd.y, m_PhotoActive);
         AvatarInstance a;
         a.posYaw[0] = cd.x; a.posYaw[1] = cd.y; a.posYaw[2] = ground; a.posYaw[3] = yaw;
         a.scale[0] = look.height / std::max(0.5f, av.height); a.scale[1] = look.width; a.scale[2] = float(row); a.scale[3] = av.rootHeight;
@@ -1254,6 +1257,20 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
         rub->updateDynamicBuffer(m_ItemInstBuf.get(), 0, quint32(m_ItemInstances.size() * sizeof(ItemInstance)), m_ItemInstances.data());
     }
 
+    // Photo-realistic view: prepare it (streams chunks, uniforms) and render its shadow map before the main pass.
+    bool photo = false;
+    if (m_PhotoOn && m_PhotoSource && m_World) {
+        PhotoRenderer::Frame pf;
+        pf.view = &v; pf.camera = &m_Camera; pf.source = m_PhotoSource; pf.snapshot = m_Timeline.Current();
+        pf.globals = m_Ubuf.get(); pf.buildingStatus = m_StatusTex.get();
+        pf.lightDir = m_Light.dir;
+        for (int i = 0; i < 3; ++i) { pf.sun[i] = m_Light.sun[i]; pf.amb[i] = m_Light.amb[i]; pf.sky[i] = m_Light.sky[i]; }
+        pf.animTime = g.world[3]; pf.fogDistance = g.world[1];
+        photo = m_Photo.Prepare(m_Rhi, rub, renderTarget()->renderPassDescriptor(), renderTarget()->sampleCount(), pf);
+        if (photo) rub = m_Photo.RenderShadows(cb, rub);
+    }
+    if (photo != m_PhotoActive) { m_PhotoActive = photo; m_InstancesDirty = true; }   // Re-seat piles on the new surfaces
+
     cb->beginPass(renderTarget(), QColor::fromRgbF(m_Light.sky[0], m_Light.sky[1], m_Light.sky[2]), { 1.0f, 0 }, rub);
     cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
 
@@ -1261,7 +1278,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
     // Neighbouring visible chunks are merged into one draw call.
     const Frustum frustum(v.viewProj);
     m_DrawnTriangles = 0;
-    auto drawMesh = [&](QRhiGraphicsPipeline* pipe, const GpuMesh& m, float featureSize) {
+    auto drawMesh = [&](QRhiGraphicsPipeline* pipe, const GpuMesh& m, float featureSize, bool skipPhoto = false) {
         if (!m.indexCount) return;
         const float maxDist = featureSize > 0 ? featureSize * v.focalPx / 1.5f : 1e30f;
         bool bound = false;
@@ -1280,16 +1297,25 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
             runCount = 0;
         };
         for (const render::Chunk& c : m.chunks) {
-            const bool visible = frustum.Intersects(c) && DistanceToBox(v.eye, c) <= maxDist;
+            const bool visible = frustum.Intersects(c) && DistanceToBox(v.eye, c) <= maxDist && !(skipPhoto && m_Photo.Covers(c));
             if (visible && runCount && runStart + runCount == c.firstIndex) { runCount += c.indexCount; continue; }
             flush();
             if (visible) { runStart = c.firstIndex; runCount = c.indexCount; }
         }
         flush();
     };
-    drawMesh(m_TerrainPipe.get(), m_Terrain, 0.0f);
-    drawMesh(m_RoadPipe.get(), m_Roads, 7.0f);         // Typical road width
-    drawMesh(m_MeshPipe.get(), m_Buildings, 10.0f);    // Typical house width
+    if (photo) {   // Sky, textured ground and the detailed world; classic roads and plain blocks beyond it
+        m_Photo.DrawSky(cb);
+        m_Photo.DrawTerrain(cb, m_Terrain.vbuf.get(), m_Terrain.ibuf.get(), m_Terrain.chunks);
+        m_Photo.DrawWorld(cb);
+        m_DrawnTriangles += m_Photo.DrawnTriangles();
+        drawMesh(m_RoadPipe.get(), m_Roads, 7.0f, true);
+        drawMesh(m_Photo.FarBuildingPipeline(), m_Buildings, 10.0f, true);
+    } else {
+        drawMesh(m_TerrainPipe.get(), m_Terrain, 0.0f);
+        drawMesh(m_RoadPipe.get(), m_Roads, 7.0f);         // Typical road width
+        drawMesh(m_MeshPipe.get(), m_Buildings, 10.0f);    // Typical house width
+    }
     if (!m_ItemInstances.empty()) {   // Things on the ground: shadows first, then the objects
         const render::ItemModels& im = render::GetItemModels();
         for (int pass = 0; pass < 2; ++pass) {

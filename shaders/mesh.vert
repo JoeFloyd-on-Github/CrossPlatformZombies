@@ -40,7 +40,7 @@ void main() {
     if (bid >= 0.0) {
         int i = int(bid + 0.5);
         vec4 st = texelFetch(buildingStatus, ivec2(i % 1024, i / 1024), 0);
-        int status = int(st.r * 255.0 + 0.5);
+        int status = int(st.r * 255.0 + 0.5) & 3;   // Low 2 bits: BuildingStatusCode (the rest: flags, fortification level)
         if (status == 1) v_color = mix(v_color, vec3(0.85, 0.25, 0.15), 0.45);        // Damaged by a siege
         else if (status == 2) {                                                          // Destroyed: a low, uneven heap
             float base = (floor(st.g * 255.0 + 0.5) * 256.0 + floor(st.b * 255.0 + 0.5)) * 0.1 - 100.0;

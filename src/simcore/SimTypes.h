@@ -217,6 +217,9 @@ struct RenderSnapshot {
     std::shared_ptr<const std::vector<unsigned char>> BuildingStatus;
 };
 enum BuildingStatusCode : unsigned char { BUILDING_INTACT = 0, BUILDING_DAMAGED = 1, BUILDING_DESTROYED = 2, BUILDING_FORTIFIED = 3 };
+// RenderSnapshot::BuildingStatus bytes: the code in the low 2 bits, then flags, and the fortification level in the top 4
+// bits (1..15 while BUILDING_FORTIFIED: strength above normal as a share of the most it can be fortified to).
+enum BuildingStatusFlags : unsigned char { BUILDING_CODE_MASK = 3, BUILDING_BARRICADED = 4, BUILDING_DOOR_BROKEN = 8, BUILDING_LEVEL_SHIFT = 4 };
 
 struct SimConfig {
     double GunSpawnRate = 0.05;

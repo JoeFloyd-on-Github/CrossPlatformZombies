@@ -5,11 +5,13 @@
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTimer>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 #include "MapItem.h"
 #include "Platform.h"
+#include "PhotoRenderer.h"
 #include "SimController.h"
 
 namespace {
@@ -70,11 +72,24 @@ int main(int argc, char* argv[]) {
     QCommandLineOption avatarCountOpt("avatar-count", "Most people drawn as 3D bodies at once, nearest first (default 48; 0 = sprites only). Given above 0, turns them on (the View menu has them off by default).", "n", "48");
     QCommandLineOption spawnOpt("spawn", "Testing: once loaded, place N people or zombies round a point (repeatable): human|zombie,X,Y[,N].", "spec");
     QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
+    QCommandLineOption focusFortOpt("focus-fortified", "Testing: before the screenshot, centre the view on the most fortified building (the Nth most with a number).", "n", "0");
+    QCommandLineOption photoOpt("photo", "Start in the photo-realistic view (View > Photo-realistic World).");
+    QCommandLineOption writeTexOpt("write-textures", "Write the generated photo-realistic materials as PNGs into DIR, then quit. Edited copies in <exe>/textures, data/textures or $CPZ_TEXTURES replace the generated ones.", "dir");
+    cli.addOptions({ photoOpt, writeTexOpt, focusFortOpt });
     cli.addOptions({ tuningOpt, selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, lateOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
+    if (cli.isSet(writeTexOpt)) {
+        QString err;
+        const int n = PhotoRenderer::WriteTextureFiles(cli.value(writeTexOpt), &err);
+        if (!err.isEmpty()) qWarning("%s", qPrintable(err));
+        qInfo("Wrote %d texture files to %s", n, qPrintable(cli.value(writeTexOpt)));
+        return err.isEmpty() ? 0 : 1;
+    }
+
     SimController controller;
     QQmlApplicationEngine engine;
+    controller.setPhotorealRequested(cli.isSet(photoOpt));
     controller.setAvatarsRequested(cli.isSet(avatarCountOpt) && cli.value(avatarCountOpt).toInt() > 0);   // Before Main.qml reads it
     engine.setInitialProperties({ { "sim", QVariant::fromValue(&controller) } });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
@@ -153,6 +168,22 @@ int main(int argc, char* argv[]) {
             const QString path = cli.value(shotOpt);
             const int delay = cli.value(shotDelayOpt).toInt();
             auto* map = qobject_cast<MapItem*>(window->findChild<QObject*>("map"));
+            if (map && cli.isSet(focusFortOpt)) {
+                const int rank = cli.value(focusFortOpt).toInt();
+                QTimer::singleShot(std::max(0, delay - 6000), &app, [map, &controller, rank] {
+                    auto snap = controller.engine() ? controller.engine()->GetSnapshot() : nullptr;
+                    auto src = controller.photoSource();
+                    if (!snap || !snap->BuildingStatus || !src) return;
+                    const auto& st = *snap->BuildingStatus;
+                    std::vector<std::pair<int, int>> fort;   // (-level, building)
+                    for (size_t i = 0; i < st.size() && i < src->buildings.size(); ++i)
+                        if ((st[i] & BUILDING_CODE_MASK) == BUILDING_FORTIFIED) fort.push_back({ -(st[i] >> BUILDING_LEVEL_SHIFT), int(i) });
+                    std::sort(fort.begin(), fort.end());
+                    if (fort.empty()) return;
+                    const auto& b = src->buildings[size_t(fort[size_t(std::min<int>(rank, int(fort.size()) - 1))].second)];
+                    map->flyTo(b.cx, b.cy);
+                });
+            }
             if (map && (cli.isSet(focusZombieOpt) || cli.isSet(selectOpt) || cli.isSet(selectBuildingOpt))) {
                 const bool focus = cli.isSet(focusZombieOpt), select = cli.isSet(selectOpt), building = cli.isSet(selectBuildingOpt);
                 QTimer::singleShot(std::max(0, delay - 1500), &app, [map, &controller, focus, select, building] {

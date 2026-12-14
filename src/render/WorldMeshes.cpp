@@ -133,6 +133,10 @@ private:
 
 } // namespace
 
+float RoadHalfWidth(RoadType t) { return RoadStyleFor(t).halfWidth; }
+float RoadLift(RoadType t) { return RoadStyleFor(t).lift; }
+float BuildingHeightFor(const SimBuilding& b) { return BuildingHeight(b); }
+
 float HeightField::At(float x, float y) const {
     if (size < 2) return 0.0f;
     float fx = (x + radius) / cell - 0.5f, fy = (y + radius) / cell - 0.5f;
@@ -329,11 +333,47 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
         w.buildings = chunks.Finish();
     }
 
+    // ---- Sidewalks (photo view): ordinary streets among buildings get a verge and a sidewalk each side; in dense
+    // commercial areas the sidewalk is wider and runs right to the curb.
+    {
+        const auto& roads = engine.GetRoads();
+        w.roadSides.assign(roads.size(), {});
+        auto cellOf = [&](double x, double y, int& cx, int& cy) {
+            cx = std::clamp((int)((x + w.radius) / cell), 0, gs - 1); cy = std::clamp((int)((y + w.radius) / cell), 0, gs - 1);
+        };
+        for (size_t ri = 0; ri < roads.size(); ++ri) {
+            const SimRoad& r = roads[ri];
+            if (r.type != LOCAL && r.type != TERTIARY && r.type != SECONDARY && r.type != PRIMARY) continue;
+            int buildingsNear = 0, samples = 0, dense = 0;
+            const auto& g = r.geometry;
+            for (size_t i = 0; i < g.size(); i += std::max<size_t>(1, g.size() / 6)) {
+                int cx, cy;
+                cellOf(g[i].x, g[i].y, cx, cy);
+                ++samples;
+                const int reach = std::max(1, (int)std::ceil(40.0f / cell));
+                for (int dy = -reach; dy <= reach; ++dy)
+                    for (int dx = -reach; dx <= reach; ++dx) {
+                        const int x = cx + dx, y = cy + dy;
+                        if (x < 0 || y < 0 || x >= gs || y >= gs) continue;
+                        const GridNode& n = grid[(size_t)y * gs + x];
+                        if (n.BuildingRefID >= 0 || n.Building != NONE) ++buildingsNear;
+                    }
+                const TerrainType t = grid[(size_t)cy * gs + cx].Terrain;
+                if (t == T_COMMERCIAL || t == URBAN) ++dense;
+            }
+            if (samples == 0 || buildingsNear < samples * 2) continue;   // Not among buildings: no sidewalk
+            if (dense * 2 > samples) w.roadSides[ri] = { 0.0f, 3.0f };
+            else w.roadSides[ri] = { r.type == LOCAL ? 1.2f : 1.8f, 1.5f };
+        }
+    }
+
     // ---- Roads: flat ribbons, subdivided every ~15 m so they follow the terrain.
     {
         ChunkedMeshBuilder chunks(w.radius);
-        for (const SimRoad& r : engine.GetRoads()) {
+        for (size_t ri = 0; ri < engine.GetRoads().size(); ++ri) {
+            const SimRoad& r = engine.GetRoads()[ri];
             const RoadStyle st = RoadStyleFor(r.type);
+            const float side = w.roadSides[ri].verge + w.roadSides[ri].walk;
             const auto& g = r.geometry;
             for (size_t i = 0; i + 1 < g.size(); ++i) {
                 const float ax = (float)g[i].x, ay = (float)g[i].y, bx = (float)g[i + 1].x, by = (float)g[i + 1].y;
@@ -342,7 +382,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
                 Mesh& m = chunks.TileAt((ax + bx) * 0.5f, (ay + by) * 0.5f);
                 const float px = -dy / len * st.halfWidth, py = dx / len * st.halfWidth;
                 const int pieces = std::max(1, (int)std::ceil(len / 15.0f));
-                w.roadSurfaces.push_back({ ax, ay, bx, by, st.halfWidth, st.lift, pieces });
+                w.roadSurfaces.push_back({ ax, ay, bx, by, st.halfWidth, st.lift, pieces, side });
                 const std::uint32_t v0 = (std::uint32_t)m.vertices.size();
                 for (int k = 0; k <= pieces; ++k) {
                     const float t = (float)k / pieces, x = ax + dx * t, y = ay + dy * t;
@@ -368,7 +408,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
         const int G = w.roadSurfaceGrid;
         for (int i = 0; i < (int)w.roadSurfaces.size(); ++i) {
             const auto& s = w.roadSurfaces[i];
-            const float m = s.halfWidth * 1.5f;
+            const float m = (s.halfWidth + s.side + kShoulderMeters) * 1.2f;
             const int x0 = std::clamp((int)((std::min(s.ax, s.bx) - m + w.radius) / kCell), 0, G - 1), x1 = std::clamp((int)((std::max(s.ax, s.bx) + m + w.radius) / kCell), 0, G - 1);
             const int y0 = std::clamp((int)((std::min(s.ay, s.by) - m + w.radius) / kCell), 0, G - 1), y1 = std::clamp((int)((std::max(s.ay, s.by) + m + w.radius) / kCell), 0, G - 1);
             if ((long long)(x1 - x0 + 1) * (y1 - y0 + 1) > 4000) continue;   // Absurdly long segment
@@ -440,7 +480,7 @@ WorldMeshes BuildWorldMeshes(const SimulationEngine& engine) {
     return w;
 }
 
-float WorldMeshes::SurfaceAt(float x, float y) const {
+float WorldMeshes::SurfaceAt(float x, float y, bool photo) const {
     const float ground = height.At(x, y);
     float top = ground;
     if (roadSurfaceGrid > 0) {
@@ -451,11 +491,25 @@ float WorldMeshes::SurfaceAt(float x, float y) const {
             auto it = std::lower_bound(roadSurfaceCells.begin(), roadSurfaceCells.end(), std::make_pair(cell, -1));
             for (; it != roadSurfaceCells.end() && it->first == cell; ++it) {
                 const RoadSurface& s = roadSurfaces[it->second];
-                if (ground + s.lift + 0.3f <= top) continue;
+                if (ground + s.lift + (photo ? kCurbHeight : 0.0f) + 0.3f <= top) continue;
                 const float ex = s.bx - s.ax, ey = s.by - s.ay, l2 = ex * ex + ey * ey;
                 const float t = l2 > 1e-6f ? std::clamp(((x - s.ax) * ex + (y - s.ay) * ey) / l2, 0.0f, 1.0f) : 0.0f;
                 const float dx = x - (s.ax + ex * t), dy = y - (s.ay + ey * t);
-                if (dx * dx + dy * dy > s.halfWidth * s.halfWidth) continue;   // Not on this ribbon (or its joint)
+                const float d2 = dx * dx + dy * dy;
+                if (d2 > s.halfWidth * s.halfWidth) {   // Not on this ribbon (or its joint)
+                    if (!photo || t <= 0.0f || t >= 1.0f) continue;
+                    // Photo view: beside the road, the raised verge and sidewalk, then the shoulder down to the ground.
+                    const float d = std::sqrt(d2) - s.halfWidth;
+                    float z;
+                    if (s.side > 0 && d <= s.side) z = height.At(x, y) + s.lift + kCurbHeight;
+                    else {
+                        const float f = (d - s.side) / kShoulderMeters;
+                        if (f >= 1.0f) continue;
+                        z = height.At(x, y) + (s.lift + (s.side > 0 ? kCurbHeight : 0.0f)) * (1.0f - f);
+                    }
+                    top = std::max(top, z);
+                    continue;
+                }
                 float z;
                 if (t <= 0.0f || t >= 1.0f) z = height.At(t <= 0.0f ? s.ax : s.bx, t <= 0.0f ? s.ay : s.by) + s.lift;   // Joint
                 else {

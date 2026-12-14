@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "SimTypes.h"
+
 class SimulationEngine;
 
 namespace render {
@@ -75,14 +77,27 @@ struct WorldMeshes {
 
     // Road ribbons as drawn (they sit 0.25-0.6 m above the terrain), indexed by 50 m cell, so things can be put on
     // the road surface (SurfaceAt) rather than inside it.
-    struct RoadSurface { float ax, ay, bx, by, halfWidth, lift; int pieces; };
+    // side: photo-realistic view only, the raised strip beside the road (grass verge + sidewalk) in metres, 0 = none.
+    struct RoadSurface { float ax, ay, bx, by, halfWidth, lift; int pieces; float side = 0; };
     std::vector<RoadSurface> roadSurfaces;
     std::vector<std::pair<int, int>> roadSurfaceCells;   // (cell, index into roadSurfaces), sorted
     int roadSurfaceGrid = 0;
-    float SurfaceAt(float x, float y) const;             // Terrain height there, or the road's surface on a road
+    // Terrain height there, or the road's surface on a road. photo: also the photo-realistic view's curbs, verges and
+    // sidewalks (raised beside the road) and the shoulders that slope from them down to the ground.
+    float SurfaceAt(float x, float y, bool photo = false) const;
+    // Per engine road: verge and sidewalk widths each side in the photo-realistic view (both 0: no sidewalk).
+    struct RoadSide { float verge = 0, walk = 0; };
+    std::vector<RoadSide> roadSides;
 
     size_t TriangleCount() const { return (terrain.indices.size() + buildings.indices.size() + roads.indices.size()) / 3; }
 };
+
+// Shared with the photo-realistic builder (PhotoWorld): sizes the classic meshes use.
+float RoadHalfWidth(RoadType t);
+float RoadLift(RoadType t);                       // Height of the ribbon above the terrain
+float BuildingHeightFor(const SimBuilding& b);    // OSM height, or a typical height for its use
+constexpr float kCurbHeight = 0.15f;              // Photo view: sidewalk and verge above the road surface
+constexpr float kShoulderMeters = 1.2f;           // Photo view: slope from the raised edge down to the terrain
 
 // Reads the engine's loaded world (grid, buildings, roads). Call after InitializeWorld, without the sim running
 // a step at the same time (the world geometry itself never changes during a run).
