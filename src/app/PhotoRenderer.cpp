@@ -419,7 +419,7 @@ bool PhotoRenderer::Prepare(QRhi* rhi, QRhiResourceUpdateBatch* rub, QRhiRenderP
     const QMatrix4x4 inv = f.view->viewProj.inverted();
     std::memcpy(g.invViewProj, inv.constData(), sizeof g.invViewProj);
     const RenderSnapshot* snap = f.snapshot;
-    const float alt = snap ? snap->SunAltitudeDeg : 45.0f;
+    const float alt = f.alwaysDay ? 50.0f : (snap ? snap->SunAltitudeDeg : 45.0f);
     const float day = std::clamp((alt + 6.0f) / 12.0f, 0.0f, 1.0f);
     float cloud = 0.2f, rain = 0.0f, wet = 0.0f;
     if (snap) {

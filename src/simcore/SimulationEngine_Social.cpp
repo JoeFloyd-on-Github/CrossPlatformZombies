@@ -101,8 +101,15 @@ bool SimulationEngine::CommsUp() const {
 void SimulationEngine::ElectLeaders() {
     for (Human& h : Humans) h.IsLeader = false;
     for (SimGroup& g : m_Groups) {
+        if (!g.Active) { g.LeaderID = -1; continue; }
+        // A leader the player chose keeps the role while they live and belong.
+        if (g.LeaderFixed && g.LeaderID >= 0 && g.LeaderID < (int)Humans.size() && Humans[g.LeaderID].IsActive &&
+            std::find(g.Members.begin(), g.Members.end(), g.LeaderID) != g.Members.end()) {
+            Humans[g.LeaderID].IsLeader = true;
+            continue;
+        }
+        g.LeaderFixed = false;
         g.LeaderID = -1;
-        if (!g.Active) continue;
         double best = -1e9;
         for (int i : g.Members) {
             const Human& h = Humans[i];

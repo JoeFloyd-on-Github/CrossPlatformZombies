@@ -21,9 +21,10 @@
 
 static void Usage() {
     std::fprintf(stderr,
-        "usage: zsim fetch --out PACKDIR [--lat L --lon L --radius M] [--name N] [--only osm,dem,landcover,census]\n"
+        "usage: zsim fetch --out PACKDIR [--lat L --lon L --radius M] [--name N] [--only osm,dem,landcover,census,power]\n"
         "                  [--osm-file FILE.pbf[,FILE2.pbf...]] [--overpass URL] [--refresh]\n"
         "         Download open GIS data into a region pack (the only command that uses the network).\n"
+        "         power (substations and power lines for the street grid) is fetched only when named in --only.\n"
         "       zsim import-csv --data DIR --out PACKDIR --lat L --lon L --radius M [--name N]\n"
         "         Turn the MFC app's roads.csv/env.csv/buildings.csv into a pack (then e.g. fetch --only dem,census).\n"
         "       zsim --pack PACKDIR | --data DIR | (--roads F --env F --buildings F)\n"

@@ -137,6 +137,7 @@ static const char* LayerName(SimLayer layer) {
     case SimLayer::Buildings: return "buildings";
     case SimLayer::CensusBlocks: return "census_blocks";
     case SimLayer::Pois: return "pois";
+    case SimLayer::Power: return "power";
     }
     return "";
 }

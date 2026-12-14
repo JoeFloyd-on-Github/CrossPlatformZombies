@@ -1339,6 +1339,8 @@ void SimulationEngine::UpdateZombieSlice(int startIdx, int endIdx, double dtSeco
             if (m_Params.UseCrowdDynamics || m_Params.UseZombieHeading) ZombieWander(z, i, shamble, dt, t_rng);
             else { z.X += r(t_rng) * shamble; z.Y += r(t_rng) * shamble; }
         }
+        // Player-built barriers stop it; one with somewhere to go pushes at the panel and wears it down.
+        BlockZombieAtBarriers(z, startX, startY, dt, z.State != Z_WANDERING);
         if (m_Params.UseZombieHeading) ClampToWorld(z.X, z.Y, &z.RoadDirX, &z.RoadDirY);   // Turn back at the edge
         else ClampToWorld(z.X, z.Y);
 

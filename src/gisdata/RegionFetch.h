@@ -10,6 +10,8 @@
 //   census     2020 Census blocks with population and housing units (Census TIGERweb)
 //   jobs       LEHD LODES 8 workplace jobs per census block (adds `jobs` to census_blocks; needs census)
 //   weather    NOAA 1991-2020 monthly climate normals of the nearest station with complete data
+//   power      OSM power lines, substations and plants only (one small Overpass request; not fetched unless asked:
+//              `zsim fetch --out PACK --only power`). A full osm fetch includes them too.
 #include "RegionPack.h"
 #include <functional>
 #include <set>
@@ -36,7 +38,9 @@ bool FetchRegion(const FetchOptions& opt, const FetchLog& log);
 
 // Rebuilds vector.gpkg's OSM layers (roads, buildings, landcover, waterways, pois) from .osm/.pbf files,
 // clipped to `clip`; features repeated across files (tile borders) are imported once.
-bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkgPath, const BBox& clip, long long* featureCount, const FetchLog& log);
+// onlyPower: replace just the power layer (FetchPower).
+bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkgPath, const BBox& clip, long long* featureCount, const FetchLog& log,
+               bool onlyPower = false);
 
 // Creates or updates a pack's roads, buildings and landcover layers from the MFC app's CSV exports
 // (roads.csv, env.csv, buildings.csv), recorded in the manifest as source "osm" (they are OSM-derived).

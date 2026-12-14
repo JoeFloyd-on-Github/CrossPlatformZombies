@@ -166,8 +166,9 @@ void SimulationEngine::UpdateAmbientLight() {
 double SimulationEngine::LightRange(double x, double y) const {
     if (!m_Params.UseLight) return 1e9;
     double r = m_AmbientSightMeters;
-    if (m_PowerUp && r < LIGHT_STREET_SIGHT_METERS) {
-        const int gi = GetGridIdx(x, y);
+    if (r < LIGHT_STREET_SIGHT_METERS && m_PowerLayout) {
+        const int f = m_PowerLayout->FeederAt(x, y);   // Street lights work where the feeder is live
+        const int gi = (f >= 0 && f < (int)m_FeederPowered.size() && m_FeederPowered[f]) ? GetGridIdx(x, y) : -1;
         if (gi >= 0) {
             const GridNode& c = WorldGrid[gi];
             if (c.IsRoad) r = std::max(r, LIGHT_STREET_SIGHT_METERS);

@@ -495,6 +495,37 @@ const double LIGHT_RAIN_FACTOR = 0.4;              // Overcast and rain cut natu
 const double LIGHT_STREET_SIGHT_METERS = 60.0;     // Under street lighting (road cells) while the power is on
 const double LIGHT_COMMERCIAL_SIGHT_METERS = 45.0; // Lit commercial / industrial / parking areas while the power is on
 const double POWER_FAIL_DAYS = 3.0;                // Grid power (street lights) fails this long after the outbreak
+
+// --- Power network, generators and lit homes (SimulationEngine_Power.cpp) ---
+const double POWER_UPDATE_SECONDS = 60.0;          // Power flow, lit homes and what the lights draw: once a sim minute
+const double FEEDER_SECTION_METERS = 400.0;        // A feeder section spans this much road distance from its substation
+const double FEEDER_CELL_METERS = 150.0;            // ...and split by map cells this size, so a section is a few streets
+const double SUBSTATION_ESTIMATE_CELL_METERS = 2500.0;   // No OSM substations: one per this square of town
+const int SUBSTATION_ESTIMATE_MIN_BUILDINGS = 40;  // ...that has at least this many buildings
+const double SUBSTATION_LINE_SNAP_METERS = 200.0;  // A power line ending this close to a substation joins it
+const double STREET_LIGHT_SPACING_METERS = 40.0;   // Along every street
+const double STREET_LIGHT_OFFSET_METERS = 5.5;     // From the road's centre line
+const double STREET_LIGHT_KW = 0.15;
+const double HOME_LOAD_KW = 1.2;                   // Average demand per household
+const double OTHER_LOAD_KW_PER_M2 = 0.01;          // Shops, offices, schools...
+const double OTHER_LOAD_MAX_KW = 60.0;
+const double GENERATOR_CAPACITY_KW[3] = { 8.0, 250.0, 3000.0 };    // Portable, trailer-mounted, power plant
+const double GENERATOR_FUEL_HOURS[3] = { 10.0, 48.0, 240.0 };     // Running flat out on a full tank
+const double GENERATOR_MIN_FUEL_FRACTION = 0.25;   // Fuel burn at no load, as a share of full-load burn
+const double GENERATOR_NOISE_METERS[3] = { 150.0, 250.0, 400.0 }; // Zombies hear a running generator this far off
+const double CABLE_CONNECT_METERS = 40.0;          // A cable must end this close to a powered street or substation
+const double LIT_HOME_ATTRACT_METERS = 350.0;      // Wandering zombies see lit windows at night this far off
+const double LIGHT_ATTRACT_FOLLOW_SECONDS = 600.0; // ...and head there for this long
+const double LIT_HOME_ON_SHARE = 0.75;             // Share of occupied, powered homes that put lights on at night
+const double LIGHTS_OFF_ZOMBIE_METERS = 200.0;     // Occupants who know of zombies this close turn the lights off
+const double LIGHTS_OFF_AVERSION = 0.5;            // ...as do people who have learned that noise draws zombies (NoiseAversion)
+
+// --- Player-built barriers (SimulationEngine_Barriers.cpp) ---
+const double BARRIER_PANEL_METERS = 3.0;           // Barrier outlines are split into panels this long, each worn down on its own
+const double BARRIER_PANEL_HP[6] = { 500.0, 150.0, 200.0, 400.0, 300.0, 2000.0 };   // BarrierType order
+const bool BARRIER_OPAQUE[6] = { false, false, true, true, true, false };           // Blocks sight (sandbags and jersey barriers are low)
+const double BARRIER_DAMAGE_PER_ZOMBIE_PER_HOUR = 20.0;  // A zombie pushing at a panel it can't get past
+const double BARRIER_KEEP_OFF_METERS = 0.3;        // Zombies stopped this far short of a panel
 const int SIGHT_CHECKS_PER_ZOMBIE = 4;             // Nearest candidates a zombie tests for line of sight per step
 const int SIGHT_CHECKS_PER_HUMAN = 3;              // Nearest zombies a person tests for line of sight per step
 const double HIDE_DETECT_FACTOR = 0.5;             // Someone keeping still in cover is spotted only within this share of the range

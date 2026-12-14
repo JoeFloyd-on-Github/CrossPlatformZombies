@@ -90,7 +90,7 @@ void main() {
     if (bid >= 0.0) {
         int i = int(bid + 0.5);
         vec4 st = texelFetch(buildingStatus, ivec2(i % 1024, i / 1024), 0);
-        status = int(st.r * 255.0 + 0.5);
+        status = int(st.r * 255.0 + 0.5) | ((int(st.a * 255.0 + 0.5) & 1) << 8);   // Bit 8: lights on (BuildingLights)
         if ((status & 3) == 2 && st.g + st.b > 0.0) {   // Destroyed: a low, uneven heap
             float base = (floor(st.g * 255.0 + 0.5) * 256.0 + floor(st.b * 255.0 + 0.5)) * 0.1 - 100.0;
             float rough = Hash12(floor(pos.xy * 0.5));

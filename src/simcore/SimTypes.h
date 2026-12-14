@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <cmath>
 #include <string>
 #include <deque> 
 #include <map>
@@ -59,7 +60,7 @@ struct CombatEncounter {
 
 struct AttackEvent { int HumanID; int ZombieID; double X, Y; bool HumanSurvived; std::string Description; };
 // A noise zombies can hear (moans relay through hordes; gunshots and break-ins stir up sieges).
-enum SoundKind : unsigned char { SOUND_MOAN = 0, SOUND_GUNSHOT = 1, SOUND_BREAK_IN = 2 };
+enum SoundKind : unsigned char { SOUND_MOAN = 0, SOUND_GUNSHOT = 1, SOUND_BREAK_IN = 2, SOUND_LIGHT = 3 };   // LIGHT: lit windows at night (seen, not heard)
 struct SoundEvent { float X = 0, Y = 0; float Radius = 0; unsigned char Kind = SOUND_MOAN; int Source = -1; int Wave = -1; };   // Source: zombie (moan) or person (gunshot) index
 
 struct SimStats {
@@ -180,6 +181,7 @@ inline unsigned ZombieLook(int originalHumanId, int zombieId) { return PersonLoo
 
 struct RenderHuman { int ID; float X, Y; float FoodDays, WaterDays; unsigned char State; float DirX, DirY; float Energy;
                      unsigned char Age, Sex, Goal, IsLeader; int HomeID;
+                     int Group = -1;                           // Strongest group (SimGroup::ID), -1: none
                      unsigned char Flags = 0, MeleeType = 0;    // RF_*; hand weapon (MeleeType) for the swing
                      float FaceX = 0, FaceY = 0;               // Facing while fighting (0, 0: the way they move)
                      RenderVia Via; PersonName Name; unsigned Look = 0; };
@@ -187,6 +189,73 @@ struct RenderZombie { int ID; float X, Y; float Health; unsigned char State; flo
                       unsigned char Flags = 0; RenderVia Via; PersonName Name; unsigned char FormerSex = 0, FormerAge = 0;
                       unsigned Look = 0; };   // FormerSex/Age/Look: the person it was
 struct RenderResource { float X, Y; unsigned char Type, Kind = 0; float Amount = 0; int ID = 0; };
+
+// --- Player-built defences and power (SimulationEngine_Barriers.cpp, SimulationEngine_Power.cpp) ---
+enum BarrierType : unsigned char {
+    BARRIER_SANDBAGS = 0,   // Waist-high wall of sandbags
+    BARRIER_CHAINLINK,      // Chain-link fence on posts (see-through)
+    BARRIER_WOOD_FENCE,     // Board fence
+    BARRIER_PALISADE,       // Sharpened logs
+    BARRIER_SHEET_WALL,     // Corrugated sheet on posts, razor wire on top
+    BARRIER_CONCRETE,       // Jersey barriers / concrete blocks
+    BARRIER_TYPE_COUNT
+};
+// A barrier drawn by the player: a polyline (closed: back to the first point). Zombies can't pass an intact
+// edge; pushing at it wears it down. People get through (gates, ladders).
+struct SimBarrier {
+    int ID = -1;
+    unsigned char Type = BARRIER_CHAINLINK;
+    bool Closed = false;
+    std::vector<SimPoint> Points;
+    std::vector<float> EdgeHealth;   // Per edge (Points[i] -> Points[i + 1], last -> first when closed); <= 0: breached
+    float MaxHealth = 0;             // Per edge, when new
+};
+enum GeneratorSize : unsigned char { GENERATOR_PORTABLE = 0, GENERATOR_TRAILER, GENERATOR_PLANT, GENERATOR_SIZE_COUNT };
+// A generator placed by the player, cabled to grid connection points (feeders or substations).
+struct SimGenerator {
+    int ID = -1;
+    unsigned char Size = GENERATOR_TRAILER;
+    float X = 0, Y = 0;
+    float CapacityKW = 0;
+    float LoadKW = 0;                // Demand of what it is powering now
+    float FuelHours = 0;             // Left (refuel from the selection panel)
+    bool Running = true;
+    struct Link { int Feeder = -1; int Substation = -1; int Building = -1; float X = 0, Y = 0; };   // One of Feeder / Substation / Building; X, Y: where the cable lands
+    std::vector<Link> Links;
+    std::vector<int> Powered;        // Feeders it is actually powering (in link order, up to capacity)
+};
+// The power network (SimulationEngine_Power.cpp), fixed once the world has loaded: substations (from the pack's
+// OSM power layer, or placed where the buildings are when it has none), feeder sections (stretches of street
+// fed outward from a substation along the roads), street lights along them, and the OSM power lines (drawn only).
+struct PowerSubstation { float X = 0, Y = 0; std::string Name; bool FromOsm = false; int Node = -1; std::vector<int> Linked; };   // Linked: substations joined by a power line
+struct PowerFeeder {
+    int Substation = -1;
+    int Parent = -1;               // The section it is fed through (-1: straight from the substation)
+    std::vector<int> Children;
+    float X = 0, Y = 0;            // Middle of its streets
+    float LoadKW = 0;              // Demand: buildings + street lights
+    int Buildings = 0, Lights = 0;
+};
+struct StreetLight { float X = 0, Y = 0, Yaw = 0; int Feeder = -1; };   // Yaw: the arm points that way (radians from +x)
+struct PowerLayout {
+    std::vector<PowerSubstation> Substations;
+    std::vector<PowerFeeder> Feeders;
+    std::vector<StreetLight> Lights;
+    std::vector<std::vector<SimPoint>> Lines;   // OSM power lines (lines on pylons / poles)
+    bool Estimated = false;                     // No OSM substations: placed by building density
+    // Feeder of each 25 m cell near a street (-1: none), for street lighting and picking.
+    double CellSize = 25.0, MinX = 0, MinY = 0; int Cols = 0, Rows = 0;
+    std::vector<int> CellFeeder;
+    int FeederAt(double x, double y) const {
+        if (Cols <= 0) return -1;
+        const int cx = (int)std::floor((x - MinX) / CellSize), cy = (int)std::floor((y - MinY) / CellSize);
+        if (cx < 0 || cy < 0 || cx >= Cols || cy >= Rows) return -1;
+        return CellFeeder[(size_t)cy * Cols + cx];
+    }
+};
+
+// A group as the UI sees it.
+struct RenderGroup { int ID = -1; std::string Name; int Leader = -1; int Members = 0; float X = 0, Y = 0; float Radius = 0; bool PlayerMade = false; };
 
 // Attack log tail and combat history for the panes, republished only when they change.
 struct CombatDataSnapshot {
@@ -215,7 +284,17 @@ struct RenderSnapshot {
     // One BUILDING_* status per building (index = building index). Shared between snapshots and replaced
     // only when a status changes, so the renderer can re-upload just when the pointer changes.
     std::shared_ptr<const std::vector<unsigned char>> BuildingStatus;
+    // One byte per building: BUILDING_LIGHTS_ON (lit windows) and BUILDING_POWERED. Replaced when any changes.
+    std::shared_ptr<const std::vector<unsigned char>> BuildingLights;
+    // One byte per power feeder (SimPowerGrid): 1 = powered (street lights on at night). Replaced when any changes.
+    std::shared_ptr<const std::vector<unsigned char>> FeederPowered;
+    // Player-built barriers and generators; replaced when one is added, removed, breached or repaired.
+    std::shared_ptr<const std::vector<SimBarrier>> Barriers;
+    std::shared_ptr<const std::vector<SimGenerator>> Generators;
+    std::vector<RenderGroup> Groups;      // Active groups, for the Groups list and the map's group markers
+    bool NightNow = false;                // Sun below the horizon (lights on)
 };
+enum BuildingLightFlags : unsigned char { BUILDING_LIGHTS_ON = 1, BUILDING_POWERED = 2 };
 enum BuildingStatusCode : unsigned char { BUILDING_INTACT = 0, BUILDING_DAMAGED = 1, BUILDING_DESTROYED = 2, BUILDING_FORTIFIED = 3 };
 // RenderSnapshot::BuildingStatus bytes: the code in the low 2 bits, then flags, and the fortification level in the top 4
 // bits (1..15 while BUILDING_FORTIFIED: strength above normal as a share of the most it can be fortified to).
@@ -483,6 +562,9 @@ struct SimFamily {
 struct SimGroup {
     int ID = -1;
     bool Active = true;
+    std::string Name;               // Shown in the Groups list; made up when the group forms, or set by the player
+    bool LeaderFixed = false;       // Leader chosen by the player: kept while they live and stay a member
+    bool PlayerMade = false;        // Formed with the Group command (SimulationEngine_Command.cpp)
     double FoundedDay = 0.0;
     std::vector<int> Members;       // Rebuilt from memberships at each social update
     std::vector<int> Shelters;      // Buildings the group spreads across at night
@@ -670,7 +752,7 @@ struct SimParams {
     }
 };
 
-enum SelectableType { SEL_HUMAN, SEL_ZOMBIE, SEL_BUILDING, SEL_ROAD, SEL_RESOURCE };
+enum SelectableType { SEL_HUMAN, SEL_ZOMBIE, SEL_BUILDING, SEL_ROAD, SEL_RESOURCE, SEL_GROUP, SEL_BARRIER, SEL_GENERATOR, SEL_SUBSTATION };
 // One editable attribute of the selected entity (SimulationEngine::GetEditFields).
 struct EditField {
     enum { REAL = 0, INT = 1, BOOL = 2, CHOICE = 3 };   // CHOICE: Value is an index into Options

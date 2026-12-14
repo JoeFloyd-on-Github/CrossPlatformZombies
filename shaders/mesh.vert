@@ -10,6 +10,7 @@ layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec3 v_world;
 layout(location = 3) out vec2 v_wall;
 layout(location = 4) flat out int v_windows;   // Bays + 16 x floors, 0: no windows
+layout(location = 5) flat out int v_lit;       // Lights on inside (BuildingLights, the status texture's alpha)
 // ---- shared block: keep identical in every shader (see MapRenderer::Globals)
 // Shared uniform block (must match MapRenderer::Globals).
 layout(std140, binding = 0) uniform Globals {
@@ -37,9 +38,11 @@ void main() {
     vec3 pos = position;
     vec2 wallCoord = wall;
     int windows = int(color.a * 255.0 + 0.5);
+    v_lit = 0;
     if (bid >= 0.0) {
         int i = int(bid + 0.5);
         vec4 st = texelFetch(buildingStatus, ivec2(i % 1024, i / 1024), 0);
+        v_lit = int(st.a * 255.0 + 0.5) & 1;
         int status = int(st.r * 255.0 + 0.5) & 3;   // Low 2 bits: BuildingStatusCode (the rest: flags, fortification level)
         if (status == 1) v_color = mix(v_color, vec3(0.85, 0.25, 0.15), 0.45);        // Damaged by a siege
         else if (status == 2) {                                                          // Destroyed: a low, uneven heap

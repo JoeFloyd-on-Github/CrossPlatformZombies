@@ -58,6 +58,29 @@ ApplicationWindow {
             MenuItem { text: "Show Road Names"; checkable: true; checked: overlay.showRoadNames; onTriggered: overlay.showRoadNames = checked }
         }
         Menu {
+            title: "&Build"
+            enabled: sim.loaded
+            Menu {
+                title: "Barrier"
+                Repeater {
+                    model: sim.barrierTypes()
+                    MenuItem { text: modelData + "..."; onTriggered: { sim.beginTool("barrier", index); map.forceActiveFocus() } }
+                }
+            }
+            Menu {
+                title: "Generator"
+                Repeater {
+                    model: sim.generatorSizes()
+                    MenuItem { text: modelData + "..."; onTriggered: { sim.beginTool("generator", index); map.forceActiveFocus() } }
+                }
+            }
+            MenuItem { text: "Run Cable from Selected Generator..."; enabled: sim.selectedGeneratorId >= 0; onTriggered: { sim.beginTool("cable"); map.forceActiveFocus() } }
+            MenuSeparator {}
+            MenuItem { text: "Form Group from Selection..."; enabled: sim.multiCount > 1; onTriggered: { sidePanel.currentIndex = 1 } }
+            MenuItem { text: "Assign Home to Selection..."; enabled: sim.multiCount > 0 || sim.selectedHumanId >= 0 || sim.selectedGroupId >= 0
+                       onTriggered: { sim.beginTool("home"); map.forceActiveFocus() } }
+        }
+        Menu {
             title: "&Tuning"
             MenuItem { text: "&Zombie Behaviour..."; onTriggered: { tuningDialog.group = "zombies"; tuningDialog.open() } }
             MenuItem { text: "&People Behaviour..."; onTriggered: { tuningDialog.group = "people"; tuningDialog.open() } }
@@ -71,11 +94,13 @@ ApplicationWindow {
             MenuItem { text: "Reset View (Home)"; onTriggered: map.resetCamera() }
             MenuItem { text: "Street View (V)"; checkable: true; checked: map.streetView; onTriggered: map.streetView = checked }
             MenuItem { text: "Face North (N)"; onTriggered: map.faceNorth() }
-            MenuItem { text: "Follow Selection (F)"; checkable: true; checked: map.following; enabled: win.sim.selectedHumanId >= 0 || win.sim.selectedZombieId >= 0
+            MenuItem { text: "Follow Selection (F)"; checkable: true; checked: map.following; enabled: win.sim.selectedHumanId >= 0 || win.sim.selectedZombieId >= 0 || win.sim.selectedGroupId >= 0
                        onTriggered: map.following = checked }
             MenuItem { text: "Turn Left 15° (Q)"; onTriggered: map.rotateBy(-15) }
             MenuItem { text: "Turn Right 15° (E)"; onTriggered: map.rotateBy(15) }
             MenuSeparator {}
+            MenuItem { text: "Always Daylight (rendering only)"; checkable: true; checked: win.sim.alwaysDaylight
+                       onTriggered: { win.sim.alwaysDaylight = checked; settings.alwaysDaylight = checked; map.update() } }
             MenuItem { text: "Photo-realistic World"; checkable: true; checked: win.sim.photoreal
                        onTriggered: { win.sim.photoreal = checked; settings.photoreal = checked; map.update() } }
             MenuItem { text: "Photo-realistic People (3D)"; checkable: true; enabled: win.sim.avatarsAvailable; checked: win.sim.showAvatars
@@ -154,6 +179,35 @@ ApplicationWindow {
                 map: map
                 anchors.right: parent.right; anchors.rightMargin: 12
                 y: 124
+            }
+
+            Pane {   // Map tool in use: what to do, the barrier type (changeable while drawing), finish / undo / cancel
+                visible: win.sim.tool !== ""
+                anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottomMargin: 36
+                padding: 8
+                background: Rectangle { color: "#e8202428"; radius: 6 }
+                RowLayout {
+                    spacing: 6
+                    Label {
+                        color: "white"
+                        text: win.sim.tool === "barrier" ? "Click points along the barrier (" + win.sim.toolPointCount + "). Click the first point or C to close it."
+                            : win.sim.tool === "generator" ? "Click where to put the generator."
+                            : win.sim.tool === "cable" ? "Click a street, building or substation within 40 m of the cable's reach."
+                            : "Click the building that will be their home."
+                    }
+                    ComboBox {
+                        visible: win.sim.tool === "barrier" || win.sim.tool === "generator"
+                        model: win.sim.tool === "generator" ? win.sim.generatorSizes() : win.sim.barrierTypes()
+                        currentIndex: win.sim.toolType
+                        onActivated: (i) => { win.sim.toolType = i; map.forceActiveFocus() }
+                        implicitWidth: 210
+                        focusPolicy: Qt.NoFocus
+                    }
+                    Button { visible: win.sim.tool === "barrier"; text: "Undo"; enabled: win.sim.toolPointCount > 0; focusPolicy: Qt.NoFocus; onClicked: win.sim.toolUndo() }
+                    Button { visible: win.sim.tool === "barrier"; text: "Close shape"; enabled: win.sim.toolPointCount >= 3; focusPolicy: Qt.NoFocus; onClicked: win.sim.toolFinish(true) }
+                    Button { visible: win.sim.tool === "barrier"; text: "Finish line"; enabled: win.sim.toolPointCount >= 2; focusPolicy: Qt.NoFocus; onClicked: win.sim.toolFinish(false) }
+                    Button { text: win.sim.tool === "barrier" ? "Done" : "Cancel"; focusPolicy: Qt.NoFocus; onClicked: win.sim.cancelTool() }
+                }
             }
 
             Rectangle {   // COMBAT IN VIEW banner
@@ -273,7 +327,8 @@ ApplicationWindow {
 
     Settings { id: settings; property string lastPack: ""; property string lastSaveFolder: ""; property bool showAvatars: false
         property bool photoreal: false
-        Component.onCompleted: { win.sim.showAvatars = showAvatars || win.sim.avatarsRequested(); win.sim.photoreal = photoreal || win.sim.photorealRequested() } }
+        property bool alwaysDaylight: false
+        Component.onCompleted: { win.sim.showAvatars = showAvatars || win.sim.avatarsRequested(); win.sim.photoreal = photoreal || win.sim.photorealRequested(); win.sim.alwaysDaylight = alwaysDaylight || win.sim.daylightRequested() } }
 
     FileDialog {
         id: saveDialog

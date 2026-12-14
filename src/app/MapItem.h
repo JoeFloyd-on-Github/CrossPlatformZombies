@@ -35,6 +35,8 @@ class MapItem : public QQuickRhiItem {
     Q_PROPERTY(bool streetView READ streetView WRITE setStreetView NOTIFY cameraChanged)
     // Follow the selected person or zombie: the view re-centres on them once they leave it.
     Q_PROPERTY(bool following READ following WRITE setFollowing NOTIFY followingChanged)
+    // Shift + left drag: the selection box being drawn (screen pixels; empty when none).
+    Q_PROPERTY(QRectF selectionBox READ selectionBox NOTIFY selectionBoxChanged)
 public:
     MapItem();
     QQuickRhiItemRenderer* createRenderer() override;
@@ -78,6 +80,7 @@ signals:
     void clicked(double worldX, double worldY, double radiusMeters);
     // Right click without dragging.
     void contextMenuRequested(double worldX, double worldY, double screenX, double screenY);
+    void selectionBoxChanged();
 
 protected:
     void mousePressEvent(QMouseEvent* e) override;
@@ -85,6 +88,11 @@ protected:
     void mouseReleaseEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
+    void mouseDoubleClickEvent(QMouseEvent* e) override;
+    void hoverMoveEvent(QHoverEvent* e) override;
+public:
+    QRectF selectionBox() const { return m_Box; }
+protected:
 
 private:
     void CameraMoved();
@@ -102,6 +110,9 @@ private:
     Qt::MouseButtons m_DragButtons;
     bool m_Dragged = false;
     QString m_Backend, m_RenderStats;
+    QRectF m_Box;            // Selection box (screen)
+    bool m_Boxing = false;   // Shift + left drag in progress
+    void FinishBox(bool add);
 };
 
 class MapRenderer : public QQuickRhiItemRenderer {
@@ -171,12 +182,13 @@ private:
     // wherever its detailed chunks are loaded.
     PhotoRenderer m_Photo;
     std::shared_ptr<const render::PhotoSource> m_PhotoSource;
+    bool m_AlwaysDay = false;   // View > Always Daylight: render night as day
     bool m_PhotoOn = false, m_PhotoActive = false;   // Switched on; drawing this frame (off while the textures are made)
 
     SimController* m_Controller = nullptr;
     std::shared_ptr<const render::WorldMeshes> m_World, m_UploadedWorld;
     SnapshotTimeline m_Timeline;
-    std::shared_ptr<const std::vector<unsigned char>> m_UploadedStatus;
+    std::shared_ptr<const std::vector<unsigned char>> m_UploadedStatus, m_UploadedLights;
     bool m_InstancesDirty = false;
     std::vector<AgentInstance> m_Instances;
     quint32 m_InstanceCapacity = 0, m_InstanceCount = 0, m_OutdoorCount = 0;   // Outdoor figures first, then indoor ones
@@ -218,6 +230,16 @@ private:
     std::vector<ItemInstance> m_PileShadows;          // Soft contact shadows, ready to draw (world positions)
     std::vector<ItemInstance> m_ItemInstances;
     quint32 m_ItemFirst[render::IM_COUNT] = {}, m_ItemCount[render::IM_COUNT] = {};   // Instances of each model
+
+    // Structures: street lights (lit at night on live feeders), substations, OSM power poles, generators and their
+    // cables, player-built barriers. Built in 200 m cells when any of them changes; drawn with the items.
+    struct StructItem { quint8 model; ItemInstance inst; };
+    struct StructCell { float x = 0, y = 0, z = 0, r = 0; std::vector<StructItem> items; };
+    std::vector<StructCell> m_StructCells;
+    std::shared_ptr<const PowerLayout> m_PowerLayout;
+    const void* m_StructKey[5] = {};
+    bool m_StructLampsOn = false, m_StructPhoto = false;
+    void BuildStructures();
 
     OrbitCamera m_Camera;
     QElapsedTimer m_FpsTimer;

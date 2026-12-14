@@ -272,7 +272,17 @@ Shape MakeShape(const PhotoSource& src, int bi) {
     Shape s;
     s.pts.resize(b.count);
     for (std::uint32_t i = 0; i < b.count; ++i) s.pts[i] = { src.points[(b.first + i) * 2], src.points[(b.first + i) * 2 + 1] };
-    s.base = b.base; s.ground = b.base + 0.5f;
+    // Floor level: the highest ground along the walls (sampled every 2 m), so on a slope the uphill walls aren't
+    // buried; downhill the walls stand on an exposed foundation down to the base (the shader's concrete band).
+    s.base = b.base;
+    float high = b.base + 0.5f;
+    for (std::uint32_t i = 0; i < b.count; ++i) {
+        const P2 p = s.pts[i], q = s.pts[(i + 1) % b.count], d = q - p;
+        const int n = std::max(1, (int)(Len(d) / 2.0f));
+        for (int k = 0; k < n; ++k) { const P2 r = p + d * ((float)k / n); high = std::max(high, src.meshes->height.At(r.x, r.y)); }
+    }
+    high = std::max(high, src.meshes->height.At(b.cx, b.cy));
+    s.ground = std::min(high + 0.1f, b.base + 6.0f);   // Cap: a cliff-side footprint keeps a sane foundation
     const Style st = StyleAt(b.cx, b.cy);
     const std::uint32_t h = Hash(bi, 99);
     const BuildingType type = (BuildingType)b.type;
@@ -454,7 +464,13 @@ void AddBuilding(PhotoMesh& m, const PhotoSource& src, int bi) {
             else door(halfW, h, 0.07f, DoorColor(Hash(bi, 5)), PM_PAINT);
             if (!shop && s.win != WIN_INDUSTRIAL) {   // A step in front of the door
                 Paint st; st.mat = PM_CONCRETE; st.id = id; st.tint = { 210, 208, 204 };
-                AddUprightBox(m, st, c + nrm * 0.45f, dir, halfW + 0.3f, 0.4f, s.ground - 0.3f, s.ground + 0.18f);
+                // Down to the ground in front: a landing, then 18 cm risers on 28 cm treads (one step on level ground).
+                const P2 front = c + nrm * 0.8f;
+                const float foot = std::min(s.ground, src.meshes->height.At(front.x, front.y));
+                const int risers = std::clamp((int)std::ceil((s.ground + 0.18f - foot) / 0.18f), 1, 12);
+                AddUprightBox(m, st, c + nrm * 0.45f, dir, halfW + 0.3f, 0.4f, foot - 0.3f, s.ground + 0.18f);
+                for (int k = 1; k < risers; ++k)
+                    AddUprightBox(m, st, c + nrm * (0.85f + 0.28f * (k - 0.5f)), dir, halfW + 0.2f, 0.14f, foot - 0.3f, s.ground + 0.18f - 0.18f * k);
             }
         }
     }
@@ -656,6 +672,33 @@ void AddRoadSegment(PhotoMesh& m, const PhotoSource& src, int ri, int k) {
 
 // ---------------------------------------------------------------------------------------------------- trees
 
+// Whether (x, y) is at least `margin` beyond the edge of every road's built surface (carriageway and shoulder,
+// verge and sidewalk). Segments ownFirst..ownLast of road `own` are skipped (a street tree's own verge).
+// The 10 m road raster alone misses the edges of wide roads and roads cutting across a cell.
+bool ClearOfRoads(const PhotoSource& src, float x, float y, float margin, int own = -1, int ownFirst = 0, int ownLast = -1) {
+    const int cx = std::clamp((int)((x + src.radius) / kChunkMeters), 0, src.chunkGrid - 1);
+    const int cy = std::clamp((int)((y + src.radius) / kChunkMeters), 0, src.chunkGrid - 1);
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int ix = cx + dx, iy = cy + dy;
+            if (ix < 0 || iy < 0 || ix >= src.chunkGrid || iy >= src.chunkGrid) continue;
+            for (const auto& seg : src.segmentsByChunk[(size_t)iy * src.chunkGrid + ix]) {
+                if (seg.first == own && seg.second >= ownFirst && seg.second <= ownLast) continue;
+                const PhotoSource::Road& road = src.roads[seg.first];
+                const float reach = RoadHalfWidth((RoadType)road.type) + (road.walk > 0 ? road.verge + road.walk : kShoulderMeters) + margin;
+                const auto& A = src.roadPoints[road.first + seg.second];
+                const auto& B = src.roadPoints[road.first + seg.second + 1];
+                if (x < std::min(A.x, B.x) - reach || x > std::max(A.x, B.x) + reach ||
+                    y < std::min(A.y, B.y) - reach || y > std::max(A.y, B.y) + reach) continue;
+                const P2 a{ A.x, A.y }, d = P2{ B.x, B.y } - a, p = P2{ x, y } - a;
+                const float l2 = Dot(d, d);
+                const float t = l2 > 1e-6f ? std::clamp(Dot(p, d) / l2, 0.0f, 1.0f) : 0.0f;
+                if (Len(p - d * t) < reach) return false;
+            }
+        }
+    return true;
+}
+
 void PlaceTrees(PhotoChunk& ch, const PhotoSource& src, int cx, int cy) {
     const HeightField& hf = src.meshes->height;
     const float x0 = -src.radius + cx * kChunkMeters, y0 = -src.radius + cy * kChunkMeters;
@@ -688,6 +731,9 @@ void PlaceTrees(PhotoChunk& ch, const PhotoSource& src, int cx, int cy) {
             default: density = 0; break;
             }
             if (density <= 0) continue;
+            bool nearRoad = false;   // Within two cells of a road cell: test trees against the real road edges
+            for (int dy = -2; dy <= 2 && !nearRoad; ++dy)
+                for (int dx = -2; dx <= 2; ++dx) if (landAt(gx + dx, gy + dy) & 0x10) { nearRoad = true; break; }
             float expected = density * perCellArea / 100.0f;
             if (t != FOREST) {   // Not right against buildings or on the road edge
                 bool nearBuilt = false;
@@ -715,6 +761,7 @@ void PlaceTrees(PhotoChunk& ch, const PhotoSource& src, int cx, int cy) {
                     species = r < 0.5f ? TREE_BROADLEAF : r < 0.72f ? TREE_OVAL : r < 0.85f ? TREE_CONIFER : TREE_SHRUB;
                     scale = 0.65f + 0.5f * H01(h, 8);
                 }
+                if (nearRoad && !ClearOfRoads(src, x, y, 0.8f * scale)) continue;
                 add(x, y, hf.At(x, y), scale, species, h);
             }
         }
@@ -740,6 +787,7 @@ void PlaceTrees(PhotoChunk& ch, const PhotoSource& src, int cx, int cy) {
                 const P2 p = a + dir * s + left * (off * side);
                 const int gx = (int)((p.x + src.radius) / src.cell), gy = (int)((p.y + src.radius) / src.cell);
                 if (landAt(gx, gy) & 0x60) continue;
+                if (!ClearOfRoads(src, p.x, p.y, 0.5f, seg.first, seg.second - 3, seg.second + 3)) continue;   // Another road, or this one curving back
                 const int species = H01(Hash(seg.first, 3), 1) < 0.7f ? TREE_BROADLEAF : TREE_OVAL;   // One kind per street
                 add(p.x, p.y, hf.At(p.x, p.y) + lift, 0.6f + 0.35f * H01(h, 8), species, h);
             }

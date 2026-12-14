@@ -34,6 +34,20 @@ public:
 
     static void Simplify(std::vector<SimPoint>& pts, double toleranceMeters);
 
+    // Every edge leaving node n: fn(to, lengthMeters, polyline from n to `to` including both ends).
+    template <class F> void ForEachEdge(int n, F&& fn) const {
+        std::vector<SimPoint> pts;
+        for (int e = m_AdjStart[n]; e < m_AdjStart[n + 1]; ++e) {
+            const Edge& ed = m_Edges[e];
+            pts.clear();
+            pts.push_back({ m_NodeX[n], m_NodeY[n] });
+            if (ed.Reversed) for (int k = ed.GeomCount - 1; k >= 0; --k) pts.push_back(m_Geometry[ed.GeomStart + k]);
+            else for (int k = 0; k < ed.GeomCount; ++k) pts.push_back(m_Geometry[ed.GeomStart + k]);
+            pts.push_back({ m_NodeX[ed.To], m_NodeY[ed.To] });
+            fn(ed.To, (double)ed.Length, (const std::vector<SimPoint>&)pts);
+        }
+    }
+
 private:
     struct Edge {
         int To;

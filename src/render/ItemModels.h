@@ -19,13 +19,30 @@ enum ItemMaterial : std::uint8_t {
     MAT_MATTE = 0, MAT_PLASTIC, MAT_METAL, MAT_WATER, MAT_LABEL, MAT_CARDBOARD, MAT_WOOD, MAT_BRASS, MAT_SHADOW,
     MAT_FLETCH, MAT_PAINTED, MAT_WATER_PACK, MAT_BLADE, MAT_CORD, MAT_CAP,
     MAT_CARTON,                  // A printed card box (one label per face; MAT_LABEL wraps twice round a can)
+    MAT_LAMP,                    // A lamp's lens: glows in the tint colour when the tint is bright (a lit lamp)
+    MAT_GLOW,                    // Pool of lamp light on the ground (drawn with the shadows, blended; tint = colour)
+    MAT_CHAINLINK,               // Diamond wire mesh (holes cut out)
+    MAT_SANDBAG,                 // Woven burlap
+    MAT_CONCRETE,
+    MAT_CORRUGATED,              // Ribbed metal sheet
 };
 
 enum ItemModelId : std::uint8_t {
     IM_SHADOW = 0, IM_BOTTLE, IM_WATER_CASE, IM_CAN, IM_FOOD_CASE, IM_AMMO_BOX, IM_AMMO_CAN, IM_CARTRIDGE,
     IM_HANDGUN, IM_SHOTGUN, IM_RIFLE, IM_BOW_HOMEMADE, IM_BOW_HUNTING, IM_CROSSBOW, IM_ARROW,
-    IM_KNIFE, IM_HAMMER, IM_BAT, IM_SPEAR, IM_CROWBAR, IM_MACHETE, IM_AXE, IM_COUNT
+    IM_KNIFE, IM_HAMMER, IM_BAT, IM_SPEAR, IM_CROWBAR, IM_MACHETE, IM_AXE,
+    // Structures (MapRenderer::BuildStructures): street furniture, power, and player-built barriers. Barrier panels
+    // and cables run 1 m along y from y = -0.5 to 0.5 (stretched to length by the instance's y scale).
+    IM_STREET_LIGHT,             // 8 m pole at the origin, arm and lamp out along +x
+    IM_LIGHT_POOL,               // Unit disc of lamp light on the ground (MAT_GLOW)
+    IM_SUBSTATION,               // Fenced yard with transformers, about 14 x 10 m round the origin
+    IM_GENERATOR_PORTABLE, IM_GENERATOR_TRAILER, IM_GENERATOR_PLANT,
+    IM_CABLE,                    // Heavy cable, 1 m along y
+    IM_UTILITY_POLE,             // Wooden pole 10 m with a crossarm (OSM power lines)
+    IM_BARRIER_SANDBAGS, IM_BARRIER_CHAINLINK, IM_BARRIER_WOOD, IM_BARRIER_PALISADE, IM_BARRIER_SHEET, IM_BARRIER_CONCRETE,
+    IM_COUNT
 };
+constexpr int IM_BARRIER_FIRST = IM_BARRIER_SANDBAGS;   // + BarrierType
 
 struct ItemModel {
     std::uint32_t first = 0, count = 0;   // Range of (non-indexed) triangle vertices

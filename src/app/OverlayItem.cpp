@@ -6,6 +6,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 namespace {
 constexpr qint64 kFxDurationMs = 1000;           // Combat effects fade over this much real time
@@ -63,7 +64,9 @@ void OverlayItem::Tick() {
     while (!m_Fx.empty() && (now - m_Fx.front().start > kFxDurationMs || m_Fx.size() > 3000)) m_Fx.pop_front();
     // Repaint only when there is (or just was) something to show.
     const bool zoomedIn = m_Map->viewWidthMeters() <= COMBAT_FOCUS_MAX_VIEW_METERS;
-    const bool selected = m_Map->controller()->selectedHumanId() >= 0 || m_Map->controller()->selectedZombieId() >= 0;
+    SimController* c = m_Map->controller();
+    const bool selected = c->selectedHumanId() >= 0 || c->selectedZombieId() >= 0 || c->selectedGroupId() >= 0 || c->multiCount() > 0
+                          || !c->tool().isEmpty() || !m_Map->selectionBox().isEmpty() || !c->groups().isEmpty();
     if (zoomedIn || selected || m_DrewSomething || fresh) update();
 }
 
@@ -160,6 +163,16 @@ bool OverlayItem::StreetVisible(float x, float y) const {
 }
 
 void OverlayItem::paint(QPainter* p) {
+    PaintScene(p);
+    // Groups, picks and map tools on top of the labels.
+    if (!m_Map || !m_Map->controller() || !m_Map->controller()->loaded()) return;
+    if (const RenderSnapshot* snap = m_Timeline.Current()) {
+        p->setRenderHint(QPainter::Antialiasing);
+        DrawGroupsAndTools(p, m_Map->guiView(), *snap);
+    }
+}
+
+void OverlayItem::PaintScene(QPainter* p) {
     m_DrewSomething = false;
     if (!m_Map || !m_Map->controller() || !m_Map->controller()->loaded()) return;
     const ViewSetup view = m_Map->guiView();
@@ -336,5 +349,127 @@ void OverlayItem::paint(QPainter* p) {
         p->drawRoundedRect(r, 3, 3);
         p->setPen(it.color);
         p->drawText(r.adjusted(3, 2, -3, -2), Qt::AlignLeft, it.text);
+    }
+}
+
+// Groups (badges at each group's middle; the selected group's members ringed, its leader starred), the people picked
+// with the selection box, the box itself while it is drawn, and the map tools' outline in progress.
+void OverlayItem::DrawGroupsAndTools(QPainter* p, const ViewSetup& view, const RenderSnapshot& snap) {
+    SimController* ctl = m_Map->controller();
+    auto toScreen = [&](float x, float y, QPointF& out, float lift = 1.5f) {
+        return view.Project(QVector3D(x, y, m_Map->TerrainZ(x, y) + lift), out);
+    };
+    const double viewW = m_Map->viewWidthMeters();
+    QFont f = p->font(); f.setPixelSize(11); f.setBold(true); p->setFont(f);
+    const QFontMetricsF fm(f);
+
+    // People picked with the box: cyan rings.
+    const auto& multi = ctl->multiSelection();
+    const int gid = ctl->selectedGroupId();
+    const auto& members = ctl->groupMembers();
+    if (!multi.empty() || gid >= 0) {
+        std::unordered_set<int> picked(multi.begin(), multi.end()), inGroup(members.begin(), members.end());
+        int leader = -1;
+        for (const RenderGroup& g : snap.Groups) if (g.ID == gid) leader = g.Leader;
+        for (const auto& h : snap.Humans) {
+            const bool a = picked.count(h.ID) > 0, b = inGroup.count(h.ID) > 0;
+            if (!a && !b) continue;
+            float x, y; m_Timeline.Display(h, x, y);
+            QPointF s;
+            if (!toScreen(x, y, s) || !boundingRect().adjusted(-20, -20, 20, 20).contains(s)) continue;
+            const QColor c = a ? QColor(0, 200, 230) : QColor(255, 150, 0);
+            p->setPen(QPen(QColor(0, 0, 0, 120), 4)); p->setBrush(Qt::NoBrush);
+            p->drawEllipse(s, 8, 8);
+            p->setPen(QPen(c, 2));
+            p->drawEllipse(s, 8, 8);
+            if (h.ID == leader) {   // A star above the leader
+                QPolygonF star;
+                for (int k = 0; k < 10; ++k) {
+                    const double ang = -3.14159265358979 / 2 + k * 3.14159265358979 / 5, r = k % 2 ? 3.5 : 8.0;
+                    star << s + QPointF(std::cos(ang) * r, std::sin(ang) * r - 18);
+                }
+                p->setPen(QPen(Qt::black, 1)); p->setBrush(QColor(255, 210, 0));
+                p->drawPolygon(star);
+            }
+            m_DrewSomething = true;
+        }
+    }
+
+    // Group badges: name and size at each group's middle (the selected one highlighted, with a ring round its spread).
+    if (viewW <= 8000.0) {
+        std::vector<QRectF> placed;
+        std::vector<const RenderGroup*> order;
+        for (const RenderGroup& g : snap.Groups) order.push_back(&g);
+        std::sort(order.begin(), order.end(), [&](const RenderGroup* a, const RenderGroup* b) {
+            if ((a->ID == gid) != (b->ID == gid)) return a->ID == gid;
+            return a->Members > b->Members; });
+        int shown = 0;
+        for (const RenderGroup* g : order) {
+            const bool sel = g->ID == gid;
+            if (!sel && (shown >= 60 || (viewW > 3000.0 && g->Members < 6))) continue;
+            QPointF s;
+            if (!toScreen(g->X, g->Y, s, 2.0f) || !boundingRect().contains(s)) continue;
+            if (sel && g->Radius > 1.0f) {   // Ring round the group's spread
+                QPointF e;
+                if (toScreen(g->X + g->Radius, g->Y, e, 2.0f)) {
+                    const double r = std::hypot(e.x() - s.x(), e.y() - s.y());
+                    p->setPen(QPen(QColor(255, 150, 0, 200), 2, Qt::DashLine)); p->setBrush(QColor(255, 150, 0, 25));
+                    p->drawEllipse(s, r, r);
+                }
+            }
+            const QString text = QString("%1  (%2)").arg(QString::fromStdString(g->Name)).arg(g->Members);
+            QRectF r = fm.boundingRect(text);
+            r.moveCenter(s + QPointF(0, -26));
+            r.adjust(-6, -3, 6, 3);
+            if (!sel && std::any_of(placed.begin(), placed.end(), [&](const QRectF& o) { return o.intersects(r); })) continue;
+            placed.push_back(r);
+            ++shown;
+            p->setPen(QPen(sel ? QColor(200, 100, 0) : QColor(60, 60, 60), sel ? 2 : 1));
+            p->setBrush(sel ? QColor(255, 236, 200, 235) : (g->PlayerMade ? QColor(220, 240, 255, 220) : QColor(255, 255, 255, 200)));
+            p->drawRoundedRect(r, 4, 4);
+            p->drawLine(QPointF(s.x(), r.bottom()), s);
+            p->setPen(sel ? QColor(140, 60, 0) : QColor(30, 30, 30));
+            p->drawText(r, Qt::AlignCenter, text);
+            m_DrewSomething = true;
+        }
+    }
+
+    // Map tools: the outline so far, a rubber line to the pointer.
+    const QString tool = ctl->tool();
+    if (!tool.isEmpty()) {
+        static const QColor kBarrier[6] = { QColor(190, 160, 100), QColor(160, 170, 180), QColor(150, 100, 50), QColor(110, 80, 40), QColor(120, 140, 150), QColor(200, 200, 195) };
+        const QColor c = tool == "barrier" ? kBarrier[std::clamp(ctl->toolType(), 0, 5)] : QColor(20, 20, 20);
+        std::vector<QPointF> pts;
+        for (const SimPoint& q : ctl->toolPoints()) { QPointF s; if (toScreen(float(q.x), float(q.y), s, 0.5f)) pts.push_back(s); }
+        if (tool == "cable" && snap.Generators) {
+            const int g = ctl->toolGenerator();
+            if (g >= 0 && g < (int)snap.Generators->size()) { QPointF s; if (toScreen((*snap.Generators)[g].X, (*snap.Generators)[g].Y, s, 0.5f)) pts.push_back(s); }
+        }
+        double hx, hy;
+        QPointF hover;
+        const bool hasHover = ctl->toolHover(hx, hy) && toScreen(float(hx), float(hy), hover, 0.5f);
+        p->setBrush(Qt::NoBrush);
+        for (size_t i = 0; i + 1 < pts.size(); ++i) {
+            p->setPen(QPen(QColor(0, 0, 0, 140), 7)); p->drawLine(pts[i], pts[i + 1]);
+            p->setPen(QPen(c, 4)); p->drawLine(pts[i], pts[i + 1]);
+        }
+        if (hasHover && !pts.empty() && tool != "home" && tool != "generator") {
+            p->setPen(QPen(c, 2, Qt::DashLine)); p->drawLine(pts.back(), hover);
+        }
+        p->setPen(QPen(Qt::black, 1)); p->setBrush(c);
+        for (size_t i = 0; i < pts.size(); ++i) p->drawEllipse(pts[i], i == 0 && tool == "barrier" && pts.size() >= 3 ? 7 : 4, i == 0 && tool == "barrier" && pts.size() >= 3 ? 7 : 4);
+        if (hasHover) {   // Cursor marker
+            p->setPen(QPen(Qt::white, 2)); p->setBrush(Qt::NoBrush);
+            p->drawEllipse(hover, 6, 6);
+        }
+        m_DrewSomething = true;
+    }
+
+    // The selection box being drawn.
+    const QRectF box = m_Map->selectionBox().normalized();
+    if (!box.isEmpty()) {
+        p->setPen(QPen(QColor(0, 170, 220), 1.5, Qt::DashLine)); p->setBrush(QColor(0, 170, 220, 40));
+        p->drawRect(box);
+        m_DrewSomething = true;
     }
 }

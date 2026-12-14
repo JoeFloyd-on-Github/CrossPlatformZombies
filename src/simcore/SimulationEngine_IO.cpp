@@ -7,7 +7,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
     PriorityLock lock(*this);
     if (ar.IsStoring()) {
         // Header
-        std::string magic = "ZOMBIESIM_V13";   // V13 = + zombie pressure, groups' contacts and standing; V12 = + corpses, zombies indoors; V11 = + late stage, fieldcraft, decay rate; V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
+        std::string magic = "ZOMBIESIM_V14";   // V14 = + group names / chosen leaders, barriers, generators; V13 = + zombie pressure, groups' contacts and standing; V12 = + corpses, zombies indoors; V11 = + late stage, fieldcraft, decay rate; V10 = + group caches; V3 = V2 + start date, energy; V4 = V3 + society; V5 = + zombie targets; V6 = + building height/POI; V7 = + homes; V8 = + building access; V9 = + zombie heading, moans, siege drive
         HelperSerializeString(ar, magic);
 
         HelperSerializeParams(ar, m_Params);
@@ -117,13 +117,18 @@ void SimulationEngine::Serialize(SimArchive& ar)
             for (auto& c : g.Contacts)
                 ar << (std::int32_t)c.Group << c.FirstDay << c.LastDay << c.LastX << c.LastY << (std::int32_t)c.MostSeen << c.Saw << c.Standing;
         }
+        // V14: group names, chosen leaders and who made each group; player-built barriers; generators and cables.
+        for (auto& g : m_Groups) { HelperSerializeString(ar, g.Name); ar << g.LeaderFixed << g.PlayerMade << (std::int32_t)g.LeaderID; }
+        SerializeBarriers(ar, false);
+        SerializePower(ar, false);
 
     }
     else {
         // Loading
         std::string magic;
         HelperSerializeString(ar, magic);
-        const bool isV13 = (magic == "ZOMBIESIM_V13");
+        const bool isV14 = (magic == "ZOMBIESIM_V14");
+        const bool isV13 = (magic == "ZOMBIESIM_V13") || isV14;
         const bool isV12 = (magic == "ZOMBIESIM_V12") || isV13;
         const bool isV11 = (magic == "ZOMBIESIM_V11") || isV12;
         const bool isV10 = (magic == "ZOMBIESIM_V10") || isV11;
@@ -348,6 +353,20 @@ void SimulationEngine::Serialize(SimArchive& ar)
                 }
             }
         }
+        m_Barriers.clear(); m_NextBarrierID = 0; m_Generators.clear();
+        if (isV14) {
+            for (auto& g : m_Groups) {
+                std::int32_t leader = -1;
+                HelperSerializeString(ar, g.Name);
+                ar >> g.LeaderFixed >> g.PlayerMade >> leader;
+                g.LeaderID = (leader >= 0 && leader < (int)Humans.size()) ? leader : -1;
+                if (g.LeaderID < 0) g.LeaderFixed = false;
+            }
+            SerializeBarriers(ar, true);
+            SerializePower(ar, true);
+        }
+        RebuildBarrierIndex();
+        m_BarriersChanged = true;
         m_HasElevation = std::any_of(WorldGrid.begin(), WorldGrid.end(), [](const GridNode& n) { return n.Elevation != 0.0; });
         LoadRegionExtras(GetFeatureSource());   // Census blocks / POIs (not saved; the pack has them)
         ComputeBuildingDoors();
@@ -356,6 +375,7 @@ void SimulationEngine::Serialize(SimArchive& ar)
         UpdateHomePointStats();
         BuildIntersectionCache();   // Encounter locations ("X & Y") were empty after loading a save
         BuildRoadGraph();
+        LoadPower();               // Generators were read with the save; the layout is rebuilt
         RebuildFamilies();
         AssignNames();             // Anyone without a name (older saves)
         RebuildGroupMembers();

@@ -273,7 +273,7 @@ void main() {
                     rough = mix(rough, 0.05, g); metal = mix(metal, 0.0, g); bump = mix(bump, 0.0, g);
                     ao = mix(ao, 1.0, g);
                     emit += g * refl * mix(0.08, 1.0, fres) * (broken ? 0.1 : 1.0);
-                    if (sunLight.a > 0.0 && key < 0.45 && !broken) emit += g * sunLight.a * mix(vec3(1.0, 0.70, 0.36), vec3(1.0, 0.86, 0.60), key * 2.0) * 1.4;
+                    if (sunLight.a > 0.0 && key < 0.45 && !broken && ((v_status >> 8) & 1) != 0) emit += g * sunLight.a * mix(vec3(1.0, 0.70, 0.36), vec3(1.0, 0.86, 0.60), key * 2.0) * 1.4;
                     // Sill below
                     float sillB = Band(ax, -1.0, halfW + 0.06, pw.x) * Band(y, sill - 0.07, sill, pw.y);
                     albedo = mix(albedo, vec3(0.80, 0.79, 0.76), sillB);

@@ -13,6 +13,10 @@
 double SimulationEngine::SightDistance(double ax, double ay, double bx, double by, int ignoreA, int ignoreB) const {
     // The mask treats the viewer's own building as see-through (as ignoreA does); a target inside a building
     // needs that building ignored too, which only the exact trace can do.
+    if (!m_Barriers.empty()) {   // Tall solid barriers block the view
+        int b, e;
+        if (BarrierCrossed(ax, ay, bx, by, b, e, true)) return -1.0;
+    }
     if (m_Params.UseSightMask && m_SightChunks && ignoreB < 0) return SightDistanceMask(ax, ay, bx, by);
     return SightDistanceExact(ax, ay, bx, by, ignoreA, ignoreB);
 }

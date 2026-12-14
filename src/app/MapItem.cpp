@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QtMath>
+#include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQuickWindow>
@@ -81,6 +82,7 @@ void HumanColor(unsigned char state, quint8* c) {
 MapItem::MapItem() {
     setSampleCount(4);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
+    setAcceptHoverEvents(true);   // Map tools draw a rubber line to the pointer
     setFocus(true);
     // Redraw continuously while a world is shown (agents move between steps), and keep the engine's
     // combat-focus rectangle in step with the camera.
@@ -224,7 +226,11 @@ bool MapItem::FollowedPosition(float& x, float& y) {
             if (list[i].ID == id) { m_FollowHint = i; x = list[i].X; y = list[i].Y; return true; }
         return false;
     };
-    const int hid = m_Controller->selectedHumanId(), zid = m_Controller->selectedZombieId();
+    const int hid = m_Controller->selectedHumanId(), zid = m_Controller->selectedZombieId(), gid = m_Controller->selectedGroupId();
+    if (gid >= 0) {   // A group: the middle of its members
+        for (const RenderGroup& g : snap->Groups) if (g.ID == gid) { x = g.X; y = g.Y; return true; }
+        return false;
+    }
     if (hid >= 0) return find(snap->Humans, hid);
     if (zid >= 0) return find(snap->Zombies, zid);
     return false;
@@ -294,7 +300,45 @@ void MapItem::mousePressEvent(QMouseEvent* e) {
     m_PressPos = m_LastMouse = e->position();
     m_DragButtons = e->buttons();
     m_Dragged = false;
+    m_Boxing = (e->button() == Qt::LeftButton) && (e->modifiers() & Qt::ShiftModifier) && !m_Camera.street && m_Controller && m_Controller->loaded();
     e->accept();
+}
+
+// The people inside the box: its outline sampled along every edge and projected to the ground (corners in the sky
+// are dropped, so a box reaching over the horizon still works).
+void MapItem::FinishBox(bool add) {
+    const QRectF r = m_Box.normalized();
+    m_Box = QRectF();
+    emit selectionBoxChanged();
+    if (!m_Controller || r.width() < 3 || r.height() < 3) return;
+    QVariantList xy;
+    const int n = 12;
+    const QPointF corners[4] = { r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() };
+    for (int e = 0; e < 4; ++e)
+        for (int k = 0; k < n; ++k) {
+            const QPointF p = corners[e] + (corners[(e + 1) % 4] - corners[e]) * (double(k) / n);
+            float x, y;
+            if (GroundAt(p, x, y)) xy << x << y;
+        }
+    if (xy.size() < 6) return;
+    m_Controller->selectInPolygon(xy, add);
+}
+
+void MapItem::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (m_Controller && !m_Controller->tool().isEmpty() && e->button() == Qt::LeftButton) {
+        m_Controller->toolFinish(false);   // The first click of the pair already added the last point
+        e->accept();
+        return;
+    }
+    QQuickRhiItem::mouseDoubleClickEvent(e);
+}
+
+void MapItem::hoverMoveEvent(QHoverEvent* e) {
+    if (m_Controller && !m_Controller->tool().isEmpty()) {
+        float x, y;
+        if (GroundAt(e->position(), x, y)) m_Controller->setToolHover(x, y);
+    }
+    QQuickRhiItem::hoverMoveEvent(e);
 }
 
 void MapItem::mouseMoveEvent(QMouseEvent* e) {
@@ -302,6 +346,12 @@ void MapItem::mouseMoveEvent(QMouseEvent* e) {
     m_LastMouse = e->position();
     if ((e->position() - m_PressPos).manhattanLength() > 4) m_Dragged = true;
     if (!m_Dragged) { e->accept(); return; }
+    if (m_Boxing) {
+        m_Box = QRectF(m_PressPos, e->position());
+        emit selectionBoxChanged();
+        e->accept();
+        return;
+    }
     const bool rotate = (m_DragButtons & (Qt::RightButton | Qt::MiddleButton)) || (e->modifiers() & Qt::ControlModifier);
     if (m_Camera.street) {
         // Street view: any drag looks around (the view follows the hand, like turning your head).
@@ -326,10 +376,17 @@ void MapItem::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void MapItem::mouseReleaseEvent(QMouseEvent* e) {
+    if (m_Boxing) {
+        m_Boxing = false;
+        if (m_Dragged) { FinishBox(e->modifiers() & Qt::ControlModifier); m_DragButtons = e->buttons(); e->accept(); return; }
+    }
     if (!m_Dragged && m_Controller && m_Controller->loaded()) {
         float x, y;
         if (GroundAt(e->position(), x, y)) {
-            if (e->button() == Qt::LeftButton) {
+            if (!m_Controller->tool().isEmpty()) {   // Map tools: left click places, right click finishes
+                if (e->button() == Qt::LeftButton) m_Controller->toolClick(x, y);
+                else if (e->button() == Qt::RightButton) m_Controller->toolFinish(false);
+            } else if (e->button() == Qt::LeftButton) {
                 const float mpp = 2.0f * m_Camera.distance * std::tan(m_Camera.fovDeg * 0.5f * kDegToRad) / std::max(1.0, height());
                 emit clicked(x, y, std::max(3.0f, mpp * 10.0f));
             } else if (e->button() == Qt::RightButton) {
@@ -348,7 +405,17 @@ void MapItem::wheelEvent(QWheelEvent* e) {
 
 void MapItem::keyPressEvent(QKeyEvent* e) {
     if (!m_Controller) return;
+    if (!m_Controller->tool().isEmpty()) {   // Map tools
+        switch (e->key()) {
+        case Qt::Key_Escape: m_Controller->cancelTool(); e->accept(); return;
+        case Qt::Key_Return: case Qt::Key_Enter: m_Controller->toolFinish(false); e->accept(); return;
+        case Qt::Key_C: m_Controller->toolFinish(true); e->accept(); return;
+        case Qt::Key_Backspace: m_Controller->toolUndo(); e->accept(); return;
+        default: break;
+        }
+    }
     switch (e->key()) {
+    case Qt::Key_Escape: m_Controller->clearSelection(); break;
     case Qt::Key_Space: m_Controller->toggleRun(); break;
     case Qt::Key_Period: m_Controller->stepOnce(); break;
     case Qt::Key_R: m_Controller->run(); break;
@@ -706,12 +773,14 @@ void MapRenderer::UpdateSkyLight() {
         return QVector3D(std::sin(az) * std::cos(alt), std::cos(az) * std::cos(alt), std::sin(alt));
     };
     auto smooth = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3 - 2 * t); };
-    const float alt = cur->SunAltitudeDeg, moon = std::clamp(cur->MoonLight, 0.0f, 1.0f);
+    // Always Daylight (View menu): drawn as at a fixed early afternoon sun; the simulation keeps its real night.
+    const float alt = m_AlwaysDay ? 50.0f : cur->SunAltitudeDeg, sunAz = m_AlwaysDay ? 200.0f : cur->SunAzimuthDeg;
+    const float moon = std::clamp(cur->MoonLight, 0.0f, 1.0f);
     const float day = smooth(-6.0f, 6.0f, alt);                                  // 0 night .. 1 day
     const float dusk = std::exp(-(alt - 2.0f) * (alt - 2.0f) / 50.0f);        // Sun near the horizon
     const bool moonUp = cur->MoonAltitudeDeg > 0.0f;
     // Light from the sun (kept a few degrees up so faces aren't lit from below), else the moon, else overhead.
-    const QVector3D sunDir = dirOf(std::max(alt, 6.0f), cur->SunAzimuthDeg);
+    const QVector3D sunDir = dirOf(std::max(alt, 6.0f), sunAz);
     const QVector3D moonDir = moonUp ? dirOf(std::max(cur->MoonAltitudeDeg, 15.0f), cur->MoonAzimuthDeg) : QVector3D(0.2f, 0.3f, 0.93f);
     L.dir = (day > 0.5f ? sunDir : moonDir).normalized();
     // Shadows: never longer than at 25 degrees of height.
@@ -729,7 +798,7 @@ void MapRenderer::UpdateSkyLight() {
     const float daySky[3] = { 0.72f, 0.80f, 0.88f }, duskSky[3] = { 0.86f, 0.56f, 0.42f };
     float skyDay[3]; mix3(daySky, duskSky, dusk * 0.75f, skyDay);
     mix3(nightSky, skyDay, day, L.sky);
-    L.sun[3] = cur->PowerUp ? smooth(4.0f, -4.0f, alt) : 0.0f;   // Lit windows from sunset while there is power
+    L.sun[3] = smooth(4.0f, -4.0f, alt);   // Lit windows from sunset (which buildings: BuildingLights, in the status texture's alpha)
     m_Light = L;
 }
 
@@ -742,8 +811,11 @@ void MapRenderer::synchronize(QQuickRhiItem* rhiItem) {
     m_AvatarLimit = m_Controller ? m_Controller->avatarLimit() : 0;
     m_AvatarsOn = m_Controller && m_Controller->showAvatars();
     m_PhotoOn = m_Controller && m_Controller->photoreal();
+    const bool alwaysDay = m_Controller && m_Controller->alwaysDaylight();
+    if (alwaysDay != m_AlwaysDay) { m_AlwaysDay = alwaysDay; UpdateSkyLight(); m_InstancesDirty = true; }
     m_PhotoSource = m_PhotoOn && m_Controller ? m_Controller->photoSource() : nullptr;
     if (SimulationEngine* eng = m_Controller ? m_Controller->engine() : nullptr) {
+        m_PowerLayout = eng->GetPowerLayout();
         if (m_Timeline.Update(eng->GetSnapshot())) { m_InstancesDirty = true; UpdateSkyLight(); }
     } else if (m_Timeline.Current()) {
         m_Timeline.Reset(); UpdateSkyLight();
@@ -798,7 +870,8 @@ void MapRenderer::UploadWorld(QRhiResourceUpdateBatch* rub) {
 // ground level as 16 bits of decimetres above -100 m (a ruin is drawn as a low heap above it).
 void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
     const RenderSnapshot* snap = m_Timeline.Current();
-    if (!snap || !snap->BuildingStatus || snap->BuildingStatus == m_UploadedStatus) return;
+    if (!snap || !snap->BuildingStatus || (snap->BuildingStatus == m_UploadedStatus && snap->BuildingLights == m_UploadedLights)) return;
+    const std::vector<unsigned char>* lights = snap->BuildingLights && snap->BuildingLights->size() == snap->BuildingStatus->size() ? snap->BuildingLights.get() : nullptr;
     const auto& st = *snap->BuildingStatus;
     const int rows = std::max(1, int((st.size() + kStatusTexWidth - 1) / kStatusTexWidth));
     const QSize size(kStatusTexWidth, rows);
@@ -811,6 +884,7 @@ void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
     const std::vector<float>* base = m_World && m_World->buildingBase.size() == st.size() ? &m_World->buildingBase : nullptr;
     for (size_t i = 0; i < st.size(); ++i) {
         px[i * 4] = st[i];
+        px[i * 4 + 3] = lights ? (*lights)[i] : quint8(BUILDING_LIGHTS_ON);
         if (base) {
             const int dm = std::clamp((int)std::lround(((*base)[i] + 100.0f) * 10.0f), 0, 65535);
             px[i * 4 + 1] = quint8(dm >> 8); px[i * 4 + 2] = quint8(dm & 255);
@@ -819,6 +893,7 @@ void MapRenderer::UploadBuildingStatus(QRhiResourceUpdateBatch* rub) {
     QRhiTextureSubresourceUploadDescription sub(px.data(), quint32(px.size()));
     rub->uploadTexture(m_StatusTex.get(), QRhiTextureUploadDescription({ 0, 0, sub }));
     m_UploadedStatus = snap->BuildingStatus;
+    m_UploadedLights = snap->BuildingLights;
 }
 
 // Animation flags and actions (agent.vert / agent.frag).
@@ -851,7 +926,7 @@ void MapRenderer::BuildInstances() {
         a.prevCur[0] = px; a.prevCur[1] = py; a.prevCur[2] = x; a.prevCur[3] = y;
         a.via[0] = v.N > 0 ? v.X[0] : px; a.via[1] = v.N > 0 ? v.Y[0] : py;
         a.via[2] = v.N > 1 ? v.X[1] : (v.N > 0 ? v.X[0] : x); a.via[3] = v.N > 1 ? v.Y[1] : (v.N > 0 ? v.Y[0] : y);
-        a.heightSize[0] = hf.At(px, py); a.heightSize[1] = hf.At(x, y);
+        a.heightSize[0] = m_World->SurfaceAt(px, py, m_PhotoActive); a.heightSize[1] = m_World->SurfaceAt(x, y, m_PhotoActive);   // On the road or sidewalk, not under it
         a.heightSize[2] = size; a.heightSize[3] = minPx;
         std::memcpy(a.color, c, 4);
         std::memcpy(a.anim, anim, 4);
@@ -954,7 +1029,7 @@ void MapRenderer::BuildPiles() {
 void MapRenderer::BuildItemInstances(const ViewSetup& v) {
     m_ItemInstances.clear();
     std::fill(std::begin(m_ItemCount), std::end(m_ItemCount), 0u);
-    if (m_Piles.empty() && m_AvatarShadows.empty()) return;
+    if (m_Piles.empty() && m_AvatarShadows.empty() && m_StructCells.empty()) return;
     const QMatrix4x4& m = v.viewProj;
     const QVector4D r0 = m.row(0), r1 = m.row(1), r2 = m.row(2), r3 = m.row(3);
     const QVector4D planes[5] = { r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2 };
@@ -972,6 +1047,19 @@ void MapRenderer::BuildItemInstances(const ViewSetup& v) {
         for (quint32 i = 0; i < p.count; ++i) ++m_ItemCount[m_PileObjects[p.first + i].model];
     }
     m_ItemCount[render::IM_SHADOW] += quint32(m_AvatarShadows.size());   // Under the 3D people
+    // Structure cells in view and near enough for an 8 m pole to show.
+    std::vector<const StructCell*> cells;
+    for (const StructCell& c : m_StructCells) {
+        const QVector3D ctr(c.x, c.y, c.z + 4.0f);
+        const float dist = std::max(0.0f, (ctr - v.eye).length() - c.r);
+        if (dist > std::max(700.0f, v.focalPx * 8.0f / 1.5f)) continue;
+        bool inside = true;
+        for (const QVector4D& pl : planes)
+            if (QVector3D::dotProduct(pl.toVector3D(), ctr) + pl.w() < -(c.r + 10.0f) * pl.toVector3D().length()) { inside = false; break; }
+        if (!inside) continue;
+        cells.push_back(&c);
+        for (const StructItem& s : c.items) ++m_ItemCount[s.model];
+    }
     quint32 total = 0;
     for (int k = 0; k < render::IM_COUNT; ++k) { m_ItemFirst[k] = total; total += m_ItemCount[k]; }
     m_ItemInstances.resize(total);
@@ -988,6 +1076,118 @@ void MapRenderer::BuildItemInstances(const ViewSetup& v) {
             it.posYaw[0] = p->x + o.x; it.posYaw[1] = p->y + o.y; it.posYaw[2] = p->z + o.z; it.posYaw[3] = o.yaw;
             it.tiltScale[0] = o.tilt; it.tiltScale[1] = 1.0f; it.tiltScale[2] = p->z; it.tiltScale[3] = 0.0f;   // w 0: uniform scale
             std::memcpy(it.tint, o.tint, 4);
+        }
+    }
+    for (const StructCell* c : cells)
+        for (const StructItem& s : c->items) m_ItemInstances[next[s.model]++] = s.inst;
+}
+
+// Street lights, power, generators and barriers as item instances, in 200 m cells (rebuilt when any changes: the
+// power flow, the barriers, the generators, night falling, the photo view's ground).
+void MapRenderer::BuildStructures() {
+    const RenderSnapshot* cur = m_Timeline.Current();
+    if (!cur || !m_World) { m_StructCells.clear(); return; }
+    const bool lampsOn = !m_AlwaysDay && cur->SunAltitudeDeg < 1.0f;
+    const void* key[5] = { m_PowerLayout.get(), cur->FeederPowered.get(), cur->Barriers.get(), cur->Generators.get(), m_World.get() };
+    if (std::equal(std::begin(key), std::end(key), std::begin(m_StructKey)) && lampsOn == m_StructLampsOn && m_PhotoActive == m_StructPhoto) return;
+    std::copy(std::begin(key), std::end(key), std::begin(m_StructKey));
+    m_StructLampsOn = lampsOn; m_StructPhoto = m_PhotoActive;
+    m_StructCells.clear();
+    const float R = m_World->radius, cs = 200.0f;
+    const int n = std::max(1, int(std::ceil(2 * R / cs)));
+    std::vector<int> cellIndex(size_t(n) * n, -1);
+    auto cellAt = [&](float x, float y) -> StructCell& {
+        const int cx = std::clamp(int((x + R) / cs), 0, n - 1), cy = std::clamp(int((y + R) / cs), 0, n - 1);
+        int& i = cellIndex[size_t(cy) * n + cx];
+        if (i < 0) {
+            i = int(m_StructCells.size());
+            StructCell c; c.x = -R + (cx + 0.5f) * cs; c.y = -R + (cy + 0.5f) * cs; c.r = cs * 0.75f;
+            c.z = m_World->SurfaceAt(c.x, c.y, m_PhotoActive);
+            m_StructCells.push_back(std::move(c));
+        }
+        return m_StructCells[i];
+    };
+    auto add = [&](int model, float x, float y, float z, float yaw, float scale = 1.0f, float yScale = 0.0f, float tilt = 0.0f,
+                   const quint8* tint = nullptr) {
+        StructCell& c = cellAt(x, y);
+        StructItem s;
+        s.model = quint8(model);
+        s.inst.posYaw[0] = x; s.inst.posYaw[1] = y; s.inst.posYaw[2] = z; s.inst.posYaw[3] = yaw;
+        s.inst.tiltScale[0] = tilt; s.inst.tiltScale[1] = scale; s.inst.tiltScale[2] = z; s.inst.tiltScale[3] = yScale;
+        static const quint8 white[4] = { 255, 255, 255, 255 };
+        std::memcpy(s.inst.tint, tint ? tint : white, 4);
+        const float reach = std::max(scale, yScale) * 0.5f + 3.0f;
+        c.r = std::max(c.r, std::hypot(x - c.x, y - c.y) + reach);
+        c.items.push_back(s);
+    };
+    auto surf = [&](float x, float y) { return m_World->SurfaceAt(x, y, m_PhotoActive); };
+    // A run along the ground from a to b in pieces of at most `piece` metres (follows the terrain).
+    auto run = [&](int model, float ax, float ay, float bx, float by, float piece, float lift, const quint8* tint, bool flat) {
+        const float dx = bx - ax, dy = by - ay, len = std::hypot(dx, dy);
+        if (len < 0.05f) return;
+        const int parts = std::max(1, int(std::ceil(len / piece)));
+        const float yaw = std::atan2(-dx, dy);
+        for (int k = 0; k < parts; ++k) {
+            const float x0 = ax + dx * k / parts, y0 = ay + dy * k / parts, x1 = ax + dx * (k + 1) / parts, y1 = ay + dy * (k + 1) / parts;
+            const float z0 = surf(x0, y0), z1 = surf(x1, y1), seg = len / parts;
+            const float tilt = flat ? 0.0f : std::atan2(z1 - z0, seg);
+            add(model, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, std::min(z0, z1) + (flat ? 0.0f : std::fabs(z1 - z0) * 0.5f) + lift, yaw, 1.0f, seg / std::cos(tilt), tilt, tint);
+        }
+    };
+    static const quint8 lampOn[4] = { 255, 214, 150, 255 }, lampOff[4] = { 70, 70, 74, 255 }, pool[4] = { 255, 196, 120, 255 };
+    if (m_PowerLayout) {
+        const PowerLayout& P = *m_PowerLayout;
+        const auto* live = cur->FeederPowered.get();
+        for (const StreetLight& l : P.Lights) {
+            const bool on = lampsOn && live && l.Feeder >= 0 && l.Feeder < int(live->size()) && (*live)[l.Feeder];
+            const float z = surf(l.X, l.Y);
+            add(render::IM_STREET_LIGHT, l.X, l.Y, z, l.Yaw, 1.0f, 0.0f, 0.0f, on ? lampOn : lampOff);
+            if (on) {
+                const float hx = l.X + std::cos(l.Yaw) * 2.1f, hy = l.Y + std::sin(l.Yaw) * 2.1f;
+                add(render::IM_LIGHT_POOL, hx, hy, surf(hx, hy) + 0.03f, 0.0f, 11.0f, 0.0f, 0.0f, pool);
+            }
+        }
+        for (const PowerSubstation& s : P.Substations) add(render::IM_SUBSTATION, s.X, s.Y, surf(s.X, s.Y), 0.0f);
+        for (const auto& line : P.Lines) {   // Poles every ~45 m, wires between their tops
+            std::vector<QVector3D> poles;
+            for (size_t i = 0; i + 1 < line.size(); ++i) {
+                const float ax = float(line[i].x), ay = float(line[i].y), bx = float(line[i + 1].x), by = float(line[i + 1].y);
+                const int parts = std::max(1, int(std::ceil(std::hypot(bx - ax, by - ay) / 45.0f)));
+                for (int k = 0; k < parts; ++k) { const float x = ax + (bx - ax) * k / parts, y = ay + (by - ay) * k / parts; poles.push_back({ x, y, surf(x, y) }); }
+            }
+            poles.push_back({ float(line.back().x), float(line.back().y), surf(float(line.back().x), float(line.back().y)) });
+            for (size_t i = 0; i < poles.size(); ++i) {
+                const QVector3D& p = poles[i];
+                const QVector3D d = i + 1 < poles.size() ? poles[i + 1] - p : (i > 0 ? p - poles[i - 1] : QVector3D(1, 0, 0));
+                add(render::IM_UTILITY_POLE, p.x(), p.y(), p.z(), std::atan2(d.y(), d.x()));
+                if (i + 1 < poles.size()) {
+                    const QVector3D q = poles[i + 1];
+                    const float h = std::hypot(q.x() - p.x(), q.y() - p.y()), tilt = std::atan2(q.z() - p.z(), h);
+                    add(render::IM_CABLE, (p.x() + q.x()) * 0.5f, (p.y() + q.y()) * 0.5f, (p.z() + q.z()) * 0.5f + 9.75f, std::atan2(-(q.x() - p.x()), q.y() - p.y()),
+                        0.5f, std::hypot(h, q.z() - p.z()), tilt);
+                }
+            }
+        }
+    }
+    if (cur->Generators) {
+        for (const SimGenerator& g : *cur->Generators) {
+            add(render::IM_GENERATOR_PORTABLE + std::min<int>(g.Size, 2), g.X, g.Y, surf(g.X, g.Y), 0.3f);
+            for (const auto& l : g.Links) run(render::IM_CABLE, g.X, g.Y, l.X, l.Y, 8.0f, 0.0f, nullptr, false);
+        }
+    }
+    if (cur->Barriers) {
+        for (const SimBarrier& b : *cur->Barriers) {
+            const int model = render::IM_BARRIER_FIRST + std::min<int>(b.Type, BARRIER_TYPE_COUNT - 1);
+            for (size_t e = 0; e < b.EdgeHealth.size(); ++e) {
+                const SimPoint& p = b.Points[e]; const SimPoint& q = b.Points[(e + 1) % b.Points.size()];
+                const float ax = float(p.x), ay = float(p.y), bx = float(q.x), by = float(q.y);
+                const float len = std::hypot(bx - ax, by - ay);
+                if (len < 0.05f) continue;
+                const float mx = (ax + bx) * 0.5f, my = (ay + by) * 0.5f, yaw = std::atan2(-(bx - ax), by - ay);
+                const float z = std::min(surf(ax, ay), std::min(surf(bx, by), surf(mx, my)));
+                if (b.EdgeHealth[e] > 0) add(model, mx, my, z, yaw, 1.0f, len, 0.0f);
+                else add(model, mx, my, z, yaw, 0.25f, len);   // Breached: a low wreck of the panel
+            }
         }
     }
 }
@@ -1165,7 +1365,9 @@ void MapRenderer::BuildAvatars(const ViewSetup& v) {
         const quint32 row = quint32(m_AvatarInstances.size());
         lib.Pose(look.avatar, pose, &m_PaletteData[size_t(row) * m_PaletteWidth * 4]);
         const render::AvatarInfo& av = lib.Pack().avatars[look.avatar];
-        const float ground = m_World->SurfaceAt(cd.x, cd.y, m_PhotoActive);
+        float ground = m_World->SurfaceAt(cd.x, cd.y, m_PhotoActive);
+        for (int k = 0; k < 4; ++k)   // Highest ground under the feet: on a slope (or a kerb) neither foot sinks
+            ground = std::max(ground, m_World->SurfaceAt(cd.x + (k == 0 ? 0.3f : k == 1 ? -0.3f : 0.0f), cd.y + (k == 2 ? 0.3f : k == 3 ? -0.3f : 0.0f), m_PhotoActive));
         AvatarInstance a;
         a.posYaw[0] = cd.x; a.posYaw[1] = cd.y; a.posYaw[2] = ground; a.posYaw[3] = yaw;
         a.scale[0] = look.height / std::max(0.5f, av.height); a.scale[1] = look.width; a.scale[2] = float(row); a.scale[3] = av.rootHeight;
@@ -1220,6 +1422,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
     const bool newSnapshot = m_InstancesDirty;
     if (m_InstancesDirty) {
         BuildPiles();
+        BuildStructures();
         BuildInstances();
         m_InstancesDirty = false;
     }
@@ -1265,7 +1468,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
         pf.globals = m_Ubuf.get(); pf.buildingStatus = m_StatusTex.get();
         pf.lightDir = m_Light.dir;
         for (int i = 0; i < 3; ++i) { pf.sun[i] = m_Light.sun[i]; pf.amb[i] = m_Light.amb[i]; pf.sky[i] = m_Light.sky[i]; }
-        pf.animTime = g.world[3]; pf.fogDistance = g.world[1];
+        pf.animTime = g.world[3]; pf.fogDistance = g.world[1]; pf.alwaysDay = m_AlwaysDay;
         photo = m_Photo.Prepare(m_Rhi, rub, renderTarget()->renderPassDescriptor(), renderTarget()->sampleCount(), pf);
         if (photo) rub = m_Photo.RenderShadows(cb, rub);
     }
@@ -1322,7 +1525,7 @@ void MapRenderer::render(QRhiCommandBuffer* cb) {
             cb->setGraphicsPipeline(pass == 0 ? m_ItemShadowPipe.get() : m_ItemPipe.get());
             cb->setShaderResources();
             for (int k = 0; k < render::IM_COUNT; ++k) {
-                if (!m_ItemCount[k] || (pass == 0) != (k == render::IM_SHADOW)) continue;
+                if (!m_ItemCount[k] || (pass == 0) != (k == render::IM_SHADOW || k == render::IM_LIGHT_POOL)) continue;
                 const QRhiCommandBuffer::VertexInput vins[] = { { m_ItemModelBuf.get(), 0 }, { m_ItemInstBuf.get(), quint32(m_ItemFirst[k] * sizeof(ItemInstance)) } };
                 cb->setVertexInput(0, 2, vins);
                 cb->draw(im.models[k].count, m_ItemCount[k], im.models[k].first, 0);

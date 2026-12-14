@@ -8,6 +8,7 @@
 #include <QMetaObject>
 #include <QTimer>
 #include <chrono>
+#include <map>
 #include <algorithm>
 #include <cmath>
 
@@ -304,13 +305,15 @@ void SimController::selectHuman(int id) {
 }
 
 void SimController::Select(const SelectedEntity* best, double radius) {
+    if (best && best->Type == SEL_GROUP) { ShowGroup(best->ID); return; }
+    m_Multi.clear(); m_GroupMembers.clear();
     m_SelType = best ? best->Type : -1;
     m_SelId = best ? best->ID : -1;
     m_SelRadius = radius;
     m_Selection.clear();
     if (best) {
         const QVariantList attrs = AttributesOf(*best);
-        static const char* kinds[] = { "Human", "Zombie", "Building", "Road", "Resource" };
+        static const char* kinds[] = { "Human", "Zombie", "Building", "Road", "Resource", "Group", "Barrier", "Generator", "Substation" };
         m_Selection << QVariantMap{ { "kind", kinds[best->Type] }, { "id", best->ID }, { "name", QString::fromStdString(best->Name) },
                                     { "x", best->X }, { "y", best->Y }, { "attributes", attrs }, { "people", PeopleOf(*best) } };
     }
@@ -393,6 +396,7 @@ void SimController::ApplyTuning() {
 
 void SimController::clearSelection() {
     m_Selection.clear();
+    m_Multi.clear(); m_GroupMembers.clear();
     m_SelType = m_SelId = m_SelHuman = m_SelZombie = -1;
     m_EditFields.clear();
     emit selectionChanged();
@@ -401,11 +405,13 @@ void SimController::clearSelection() {
 // Re-reads the selection once a second so its attributes stay current (a building: occupants, siege, stores).
 void SimController::RefreshSelection() {
     if (!m_Loaded) return;
-    if (m_SelType == SEL_BUILDING && !m_Selection.isEmpty()) {   // Occupants, siege, stores change as it runs
+    if (m_SelType == SEL_GROUP) { ShowGroup(m_SelId); return; }
+    if (!m_Multi.empty()) { ShowMulti(); return; }
+    if ((m_SelType == SEL_BUILDING || m_SelType == SEL_BARRIER || m_SelType == SEL_GENERATOR || m_SelType == SEL_SUBSTATION) && !m_Selection.isEmpty()) {   // Occupants, siege, stores change as it runs
         QVariantMap m = m_Selection[0].toMap();
         const double x = m["x"].toDouble(), y = m["y"].toDouble(), r = std::max(5.0, m_SelRadius);
         for (const auto& e : m_Engine->GetSelectionInRect(x - r, y - r, x + r, y + r)) {
-            if (e.Type != SEL_BUILDING || e.ID != m_SelId) continue;
+            if (e.Type != m_SelType || e.ID != m_SelId) continue;
             const QVariantList attrs = AttributesOf(e);
             const QVariantList people = PeopleOf(e);
             if (attrs != m["attributes"].toList() || people != m["people"].toList()) { m["attributes"] = attrs; m["people"] = people; m_Selection = { m }; emit selectionChanged(); }
@@ -449,6 +455,7 @@ void SimController::UpdateStatus() {
     if (!m_Loaded) return;
     auto snap = m_Engine->GetSnapshot();
     if (!snap) return;
+    RefreshGroups();
     const SimStats& s = snap->Stats;
     const WeatherState& w = snap->Weather;
     const SimParams& p = m_Engine->GetParams();
@@ -615,3 +622,258 @@ void SimController::SimLoop() {
         }
     }
 }
+
+// ---------------------------------------------------------------- Groups, box selection, map tools
+
+void SimController::RefreshGroups() {
+    auto snap = m_Engine->GetSnapshot();
+    if (!snap) return;
+    std::vector<const RenderGroup*> order;
+    for (const RenderGroup& g : snap->Groups) order.push_back(&g);
+    std::sort(order.begin(), order.end(), [](const RenderGroup* a, const RenderGroup* b) { return a->Members != b->Members ? a->Members > b->Members : a->ID < b->ID; });
+    const auto& humans = m_Engine->GetHumans();
+    QVariantList list;
+    for (const RenderGroup* g : order) {
+        const QString leader = g->Leader >= 0 && g->Leader < (int)humans.size() ? QString::fromStdString(m_Engine->DisplayName(humans[g->Leader])) : QString("-");
+        list << QVariantMap{ { "id", g->ID }, { "name", QString::fromStdString(g->Name) }, { "members", g->Members }, { "leader", leader },
+                             { "x", g->X }, { "y", g->Y }, { "radius", g->Radius }, { "player", g->PlayerMade } };
+    }
+    if (list != m_Groups) { m_Groups = list; emit groupsChanged(); }
+}
+
+void SimController::ShowGroup(int id) {
+    if (!m_Loaded) return;
+    const SelectedEntity e = m_Engine->DescribeGroup(id);
+    QVariantMap m;
+    if (e.ID < 0) {   // Disbanded or died out
+        if (m_SelType == SEL_GROUP && !m_Selection.isEmpty()) {
+            m = m_Selection[0].toMap();
+            if (!m["name"].toString().endsWith(" (gone)")) { m["name"] = m["name"].toString() + " (gone)"; m_Selection = { m }; }
+        }
+        m_SelType = -1; m_SelId = -1; m_GroupMembers.clear();
+        emit selectionChanged();
+        return;
+    }
+    m_Multi.clear();
+    m_SelType = SEL_GROUP; m_SelId = id; m_SelHuman = m_SelZombie = -1;
+    m_EditFields.clear();
+    m_GroupMembers.clear();
+    for (const auto& [hid, text] : e.People) m_GroupMembers.push_back(hid);
+    m = QVariantMap{ { "kind", "Group" }, { "id", id }, { "name", QString::fromStdString(e.Name) }, { "x", e.X }, { "y", e.Y },
+                     { "attributes", AttributesOf(e) }, { "people", PeopleOf(e) } };
+    if (m_Selection.isEmpty() || m_Selection[0].toMap() != m) { m_Selection = { m }; emit selectionChanged(); }
+}
+
+void SimController::selectGroup(int id) { ShowGroup(id); }
+
+void SimController::ShowMulti() {
+    auto snap = m_Engine->GetSnapshot();
+    const auto& humans = m_Engine->GetHumans();
+    m_Multi.erase(std::remove_if(m_Multi.begin(), m_Multi.end(), [&](int i) { return i < 0 || i >= (int)humans.size() || !humans[i].IsActive; }), m_Multi.end());
+    QVariantList people;
+    double cx = 0, cy = 0;
+    std::map<int, int> groupCount;
+    int armed = 0, kids = 0;
+    for (int i : m_Multi) {
+        const Human& h = humans[i];
+        cx += h.X; cy += h.Y;
+        armed += h.NumGuns > 0 ? 1 : 0;
+        kids += h.Age < 13 ? 1 : 0;
+        for (int s = 0; s < h.NumGroups; ++s) groupCount[h.Groups[s].GroupID]++;
+        if (people.size() < 400)
+            people << QVariantMap{ { "id", i }, { "text", QString::fromStdString(m_Engine->DisplayName(h)) + QString(", %1%2%3").arg(h.Sex == GENDER_FEMALE ? 'F' : 'M').arg(h.Age)
+                                                         .arg(h.IsLeader ? " (leader)" : "") } };
+    }
+    if (!m_Multi.empty()) { cx /= m_Multi.size(); cy /= m_Multi.size(); }
+    QVariantList attrs;
+    attrs << QVariantMap{ { "name", "People" }, { "value", QString::number(m_Multi.size()) } };
+    attrs << QVariantMap{ { "name", "Armed" }, { "value", QString::number(armed) } };
+    attrs << QVariantMap{ { "name", "Children" }, { "value", QString::number(kids) } };
+    QString inGroups;
+    int shown = 0;
+    std::vector<std::pair<int, int>> gs(groupCount.begin(), groupCount.end());
+    std::sort(gs.begin(), gs.end(), [](auto& a, auto& b) { return a.second > b.second; });
+    for (auto& [gid, n] : gs) {
+        if (shown++ >= 4) { inGroups += ", ..."; break; }
+        QString name = QString("Group %1").arg(gid);
+        for (const QVariant& g : m_Groups) if (g.toMap()["id"].toInt() == gid) name = g.toMap()["name"].toString();
+        inGroups += (inGroups.isEmpty() ? "" : ", ") + QString("%1 (%2)").arg(name).arg(n);
+    }
+    attrs << QVariantMap{ { "name", "In groups" }, { "value", inGroups.isEmpty() ? QString("None") : inGroups } };
+    QVariantMap m{ { "kind", "People" }, { "id", -1 }, { "name", QString("%1 people selected").arg(m_Multi.size()) }, { "x", cx }, { "y", cy },
+                   { "attributes", attrs }, { "people", people } };
+    if (m_Selection.isEmpty() || m_Selection[0].toMap() != m) { m_Selection = { m }; emit selectionChanged(); }
+}
+
+void SimController::selectInPolygon(const QVariantList& xy, bool add) {
+    if (!m_Loaded || xy.size() < 6) return;
+    std::vector<SimPoint> poly;
+    for (int i = 0; i + 1 < xy.size(); i += 2) poly.push_back({ xy[i].toDouble(), xy[i + 1].toDouble() });
+    std::vector<int> found = m_Engine->HumansInPolygon(poly);
+    if (add) {
+        for (int i : found) if (std::find(m_Multi.begin(), m_Multi.end(), i) == m_Multi.end()) m_Multi.push_back(i);
+    } else {
+        m_Multi = found;
+    }
+    m_SelType = m_SelId = m_SelHuman = m_SelZombie = -1;
+    m_GroupMembers.clear();
+    m_EditFields.clear();
+    if (m_Multi.size() == 1) { const int id = m_Multi[0]; m_Multi.clear(); selectHuman(id); return; }
+    if (m_Multi.empty()) { m_Selection.clear(); emit selectionChanged(); emit message("Nobody in the box"); return; }
+    m_Selection.clear();
+    ShowMulti();
+    emit selectionChanged();
+}
+
+void SimController::unselectPerson(int humanId) {
+    m_Multi.erase(std::remove(m_Multi.begin(), m_Multi.end(), humanId), m_Multi.end());
+    if (m_Multi.empty()) { clearSelection(); return; }
+    ShowMulti();
+}
+
+void SimController::createGroupFromSelection(const QString& name) {
+    if (!m_Loaded) return;
+    std::vector<int> who = m_Multi;
+    if (who.empty() && m_SelType == SEL_GROUP) who = m_GroupMembers;
+    if (who.size() < 2) { emit message("Select at least two people (Shift + drag on the map)"); return; }
+    const int id = m_Engine->CreateGroup(who, name.trimmed().toStdString());
+    if (id < 0) { emit message("Could not form the group"); return; }
+    RefreshGroups();
+    emit message(QString("Formed %1 with %2 people").arg(QString::fromStdString(m_Engine->GroupName(m_Engine->GetGroups()[id]))).arg(who.size()));
+    ShowGroup(id);
+}
+
+void SimController::addSelectionToGroup(int groupId) {
+    if (!m_Loaded || m_Multi.empty()) return;
+    const int n = m_Engine->AddToGroup(groupId, m_Multi);
+    RefreshGroups();
+    emit message(QString("%1 joined").arg(n));
+    ShowMulti();
+}
+
+void SimController::removeSelectionFromGroups() {
+    if (!m_Loaded || m_Multi.empty()) return;
+    const int n = m_Engine->RemoveFromGroup(-1, m_Multi);
+    RefreshGroups();
+    emit message(QString("Left %1 group memberships").arg(n));
+    ShowMulti();
+}
+
+void SimController::setGroupLeader(int groupId, int humanId) {
+    if (!m_Loaded) return;
+    if (!m_Engine->SetGroupLeader(groupId, humanId)) { emit message("They aren't a member"); return; }
+    RefreshGroups();
+    ShowGroup(groupId);
+}
+
+void SimController::disbandGroup(int groupId) {
+    if (!m_Loaded) return;
+    m_Engine->DisbandGroup(groupId);
+    RefreshGroups();
+    clearSelection();
+}
+
+void SimController::renameGroup(int groupId, const QString& name) {
+    if (!m_Loaded) return;
+    m_Engine->RenameGroup(groupId, name.trimmed().toStdString());
+    RefreshGroups();
+    ShowGroup(groupId);
+}
+
+QStringList SimController::barrierTypes() const {
+    QStringList out;
+    for (int t = 0; t < BARRIER_TYPE_COUNT; ++t) out << SimulationEngine::BarrierTypeName(t);
+    return out;
+}
+
+QStringList SimController::generatorSizes() const {
+    QStringList out;
+    for (int s = 0; s < GENERATOR_SIZE_COUNT; ++s) out << QString("%1 (%2 kW)").arg(SimulationEngine::GeneratorSizeName(s)).arg(GENERATOR_CAPACITY_KW[s]);
+    return out;
+}
+
+void SimController::beginTool(const QString& tool, int type) {
+    if (!m_Loaded) return;
+    m_Tool = tool;
+    if (type >= 0) m_ToolType = type;
+    m_ToolPoints.clear();
+    m_ToolHover = false;
+    if (tool == "cable") {
+        m_ToolGenerator = selectedGeneratorId();
+        if (m_ToolGenerator < 0) { m_Tool.clear(); emit message("Select a generator first"); }
+    } else {
+        m_ToolGenerator = -1;
+    }
+    if (tool == "home" && m_Multi.empty() && m_SelHuman < 0 && selectedGroupId() < 0) { m_Tool.clear(); emit message("Select people or a group first"); }
+    emit toolChanged();
+}
+
+void SimController::cancelTool() {
+    m_Tool.clear(); m_ToolPoints.clear(); m_ToolGenerator = -1; m_ToolHover = false;
+    emit toolChanged();
+}
+
+void SimController::toolUndo() {
+    if (!m_ToolPoints.empty()) { m_ToolPoints.pop_back(); emit toolChanged(); }
+}
+
+void SimController::toolClick(double x, double y) {
+    if (!m_Loaded || m_Tool.isEmpty()) return;
+    if (m_Tool == "barrier") {
+        // A click on the first point closes the outline.
+        if (m_ToolPoints.size() >= 3 && std::hypot(m_ToolPoints[0].x - x, m_ToolPoints[0].y - y) < 4.0) { toolFinish(true); return; }
+        m_ToolPoints.push_back({ x, y });
+        emit toolChanged();
+    } else if (m_Tool == "generator") {
+        const int id = m_Engine->AddGenerator(x, y, m_ToolType);
+        emit message(QString("%1 placed: now click a street, building or substation to run a cable to").arg(SimulationEngine::GeneratorSizeName(m_ToolType)));
+        auto found = m_Engine->GetSelectionInRect(x - 3, y - 3, x + 3, y + 3);
+        for (const auto& e : found) if (e.Type == SEL_GENERATOR && e.ID == id) { Select(&e, 5.0); break; }
+        m_Tool = "cable"; m_ToolGenerator = id; m_ToolPoints.clear();
+        emit toolChanged();
+    } else if (m_Tool == "cable") {
+        std::string why;
+        if (m_Engine->ConnectGenerator(m_ToolGenerator, x, y, &why)) {
+            emit message(m_Engine->GridUp() ? "Connected. It takes over when the grid fails." : "Connected");
+            cancelTool();
+            RefreshSelection();
+        } else {
+            emit message(QString::fromStdString(why));
+        }
+    } else if (m_Tool == "home") {
+        const int b = m_Engine->BuildingAtPoint(x, y);
+        if (b < 0) { emit message("Click a building"); return; }
+        const int gid = selectedGroupId();
+        if (gid >= 0) {
+            if (m_Engine->SetGroupShelter(gid, b)) emit message("The group's new home: they head there to shelter");
+            else emit message("They can't live there (destroyed?)");
+            ShowGroup(gid);
+        } else {
+            std::vector<int> who = m_Multi;
+            if (who.empty() && m_SelHuman >= 0) who.push_back(m_SelHuman);
+            const int n = m_Engine->SetHomes(who, b);
+            emit message(QString("New home for %1 %2").arg(n).arg(n == 1 ? "person" : "people"));
+            RefreshSelection();
+        }
+        cancelTool();
+    }
+}
+
+void SimController::toolFinish(bool closed) {
+    if (m_Tool == "barrier") {
+        if (m_ToolPoints.size() < 2) { emit message("Click at least two points along the barrier"); return; }
+        const int id = m_Engine->AddBarrier(m_ToolPoints, m_ToolType, closed);
+        if (id >= 0) emit message(QString("%1 built").arg(SimulationEngine::BarrierTypeName(m_ToolType)));
+        m_ToolPoints.clear();
+        emit toolChanged();   // Stay in the tool: draw another
+        return;
+    }
+    cancelTool();
+}
+
+void SimController::repairBarrier(int id) { if (m_Loaded && m_Engine->RepairBarrier(id)) RefreshSelection(); }
+void SimController::removeBarrier(int id) { if (m_Loaded && m_Engine->RemoveBarrier(id)) clearSelection(); }
+void SimController::refuelGenerator(int id) { if (m_Loaded && m_Engine->RefuelGenerator(id)) RefreshSelection(); }
+void SimController::setGeneratorRunning(int id, bool on) { if (m_Loaded && m_Engine->SetGeneratorRunning(id, on)) RefreshSelection(); }
+void SimController::disconnectGenerator(int id) { if (m_Loaded && m_Engine->DisconnectGenerator(id)) RefreshSelection(); }
+void SimController::removeGenerator(int id) { if (m_Loaded && m_Engine->RemoveGenerator(id)) clearSelection(); }

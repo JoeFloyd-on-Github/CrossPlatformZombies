@@ -32,6 +32,8 @@ private:
 
     void Tick();
     void DrawRoadNames(QPainter* p, const ViewSetup& view);
+    void PaintScene(QPainter* p);
+    void DrawGroupsAndTools(QPainter* p, const ViewSetup& view, const RenderSnapshot& snap);
     bool StreetVisible(float x, float y) const;
 
     MapItem* m_Map = nullptr;

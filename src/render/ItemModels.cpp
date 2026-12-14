@@ -344,6 +344,143 @@ void BuildShadow(Builder& b) {   // Unit disc on the ground; uv.x = distance fro
     }
 }
 
+// ---------------------------------------------------------------- Structures
+
+void BuildStreetLight(Builder& b) {
+    const Col grey{ 96, 98, 102 };
+    b.Rod({ 0, 0, 0 }, { 0, 0, 0.6f }, 0.16f, 0.14f, 10, grey, MAT_PAINTED);          // Base
+    b.Rod({ 0, 0, 0.6f }, { 0, 0, 7.9f }, 0.10f, 0.065f, 10, grey, MAT_METAL);         // Pole
+    b.Tube({ { 0, 0, 7.6f }, { 0.4f, 0, 7.95f }, { 1.2f, 0, 8.1f }, { 1.9f, 0, 8.1f } }, { 0.05f, 0.045f, 0.04f, 0.04f }, 8, grey, MAT_METAL, false, true);
+    b.AxisBox({ 1.75f, -0.18f, 7.98f }, { 2.45f, 0.18f, 8.16f }, { 70, 72, 76 }, MAT_PAINTED);   // Lamp housing
+    b.Quad({ 1.8f, -0.14f, 7.97f }, { 2.4f, -0.14f, 7.97f }, { 2.4f, 0.14f, 7.97f }, { 1.8f, 0.14f, 7.97f }, { 0, 0, -1 }, { 235, 235, 225 }, MAT_LAMP);
+}
+
+void BuildLightPool(Builder& b) {
+    const int seg = 32;
+    for (int k = 0; k < seg; ++k) {
+        const float a0 = 2.0f * kPi * k / seg, a1 = 2.0f * kPi * (k + 1) / seg;
+        b.Vert({ 0, 0, 0 }, Z, { 255, 255, 255 }, MAT_GLOW, 0, 0);
+        b.Vert({ std::cos(a0), std::sin(a0), 0 }, Z, { 255, 255, 255 }, MAT_GLOW, 1, 0);
+        b.Vert({ std::cos(a1), std::sin(a1), 0 }, Z, { 255, 255, 255 }, MAT_GLOW, 1, 0);
+    }
+}
+
+void FenceRun(Builder& b, V3 a, V3 c, float h) {   // Chain-link between two points, with posts and a top rail
+    const V3 d = c - a;
+    const float len = std::sqrt(Dot(d, d));
+    const V3 u = d * (1.0f / std::max(len, 1e-6f));
+    const V3 n = Norm(Cross(u, Z));
+    b.Quad(a + Z * 0.05f, c + Z * 0.05f, c + Z * h, a + Z * h, n, { 150, 154, 158 }, MAT_CHAINLINK);
+    const int posts = std::max(1, (int)std::ceil(len / 3.0f));
+    for (int k = 0; k <= posts; ++k) { const V3 p = a + d * ((float)k / posts); b.Rod(p, p + Z * (h + 0.05f), 0.035f, 0.035f, 6, { 140, 144, 148 }, MAT_METAL); }
+    b.Rod(a + Z * h, c + Z * h, 0.025f, 0.025f, 6, { 140, 144, 148 }, MAT_METAL, false);
+}
+
+void BuildSubstation(Builder& b) {
+    b.AxisBox({ -7.0f, -5.0f, -0.3f }, { 7.0f, 5.0f, 0.06f }, { 128, 124, 116 }, MAT_CONCRETE);   // Gravel yard
+    const V3 c[4] = { { -7, -5, 0 }, { 7, -5, 0 }, { 7, 5, 0 }, { -7, 5, 0 } };
+    for (int i = 0; i < 4; ++i) FenceRun(b, c[i], c[(i + 1) % 4], 2.4f);
+    for (float x : { -3.0f, 2.5f }) {   // Transformers: tank, cooling fins, bushings
+        b.AxisBox({ x - 1.4f, -1.6f, 0.06f }, { x + 1.4f, 1.6f, 2.6f }, { 96, 110, 100 }, MAT_PAINTED);
+        for (int k = 0; k < 6; ++k) b.AxisBox({ x - 1.25f + k * 0.5f, 1.6f, 0.4f }, { x - 1.15f + k * 0.5f, 2.2f, 2.3f }, { 90, 104, 94 }, MAT_PAINTED);
+        for (int k = -1; k <= 1; ++k) b.Rod({ x + k * 0.8f, 0, 2.6f }, { x + k * 0.8f, 0, 3.6f }, 0.12f, 0.08f, 8, { 120, 80, 60 }, MAT_PLASTIC);
+    }
+    b.Rod({ -6, 3.8f, 0 }, { -6, 3.8f, 9 }, 0.12f, 0.1f, 8, { 150, 152, 156 }, MAT_METAL);   // Gantry
+    b.Rod({ 6, 3.8f, 0 }, { 6, 3.8f, 9 }, 0.12f, 0.1f, 8, { 150, 152, 156 }, MAT_METAL);
+    b.AxisBox({ -6.1f, 3.7f, 8.6f }, { 6.1f, 3.9f, 8.9f }, { 150, 152, 156 }, MAT_METAL);
+}
+
+void BuildGenPortable(Builder& b) {   // Open-frame petrol generator, ~0.7 x 0.55 x 0.55
+    const Col frame{ 40, 40, 42 };
+    for (float x : { -0.33f, 0.33f }) for (float y : { -0.25f, 0.25f }) b.Rod({ x, y, 0 }, { x, y, 0.55f }, 0.015f, 0.015f, 6, frame, MAT_METAL);
+    b.Rod({ -0.33f, -0.25f, 0.55f }, { 0.33f, -0.25f, 0.55f }, 0.015f, 0.015f, 6, frame, MAT_METAL);
+    b.Rod({ -0.33f, 0.25f, 0.55f }, { 0.33f, 0.25f, 0.55f }, 0.015f, 0.015f, 6, frame, MAT_METAL);
+    b.AxisBox({ -0.28f, -0.2f, 0.33f }, { 0.28f, 0.2f, 0.52f }, { 200, 40, 30 }, MAT_PAINTED);   // Tank
+    b.AxisBox({ -0.25f, -0.18f, 0.05f }, { 0.15f, 0.18f, 0.32f }, { 60, 60, 64 }, MAT_METAL);    // Engine
+    b.AxisBox({ 0.15f, -0.16f, 0.08f }, { 0.3f, 0.16f, 0.3f }, { 180, 180, 184 }, MAT_PLASTIC);  // Alternator
+}
+
+void BuildGenTrailer(Builder& b) {   // Enclosed set on a two-axle trailer, 4.2 x 2 x 2.3
+    for (float x : { -0.6f, 0.6f }) for (float y : { -0.95f, 0.95f })
+        b.Tube({ { x, y - 0.12f, 0.35f }, { x, y + 0.12f, 0.35f } }, { 0.35f, 0.35f }, 12, { 30, 30, 32 }, MAT_MATTE, true, true);
+    b.AxisBox({ -2.1f, -0.85f, 0.45f }, { 2.1f, 0.85f, 0.6f }, { 50, 52, 56 }, MAT_METAL);         // Chassis
+    b.AxisBox({ -2.0f, -0.95f, 0.6f }, { 1.9f, 0.95f, 2.35f }, { 222, 210, 140 }, MAT_PAINTED);    // Enclosure
+    b.AxisBox({ -1.0f, -0.97f, 1.0f }, { 0.4f, 0.97f, 2.1f }, { 200, 190, 128 }, MAT_PAINTED);     // Doors
+    b.Rod({ 1.4f, 0.5f, 2.35f }, { 1.4f, 0.5f, 2.9f }, 0.07f, 0.07f, 8, { 60, 60, 60 }, MAT_METAL); // Exhaust
+    b.Rod({ 2.1f, 0, 0.5f }, { 3.2f, 0, 0.45f }, 0.05f, 0.05f, 6, { 50, 52, 56 }, MAT_METAL);       // Tow bar
+}
+
+void BuildGenPlant(Builder& b) {   // Containerised power plant, 12 x 2.5 x 2.9, with stacks and a fuel tank
+    b.AxisBox({ -6.1f, -1.3f, 0 }, { 6.1f, 1.3f, 0.2f }, { 120, 118, 112 }, MAT_CONCRETE);
+    b.AxisBox({ -6.0f, -1.25f, 0.2f }, { 6.0f, 1.25f, 3.1f }, { 70, 110, 150 }, MAT_CORRUGATED);
+    for (float x : { -3.0f, 0.0f, 3.0f }) b.Rod({ x, 0.4f, 3.1f }, { x, 0.4f, 5.2f }, 0.18f, 0.16f, 10, { 70, 70, 72 }, MAT_METAL);
+    b.Tube({ { -5.0f, 3.0f, 1.2f }, { 5.0f, 3.0f, 1.2f } }, { 1.0f, 1.0f }, 16, { 210, 210, 205 }, MAT_PAINTED, true, true);   // Fuel tank
+}
+
+void BuildCable(Builder& b) {
+    b.Tube({ { 0, -0.5f, 0.03f }, { 0, 0.5f, 0.03f } }, { 0.03f, 0.03f }, 6, { 22, 22, 24 }, MAT_PLASTIC, false, false);
+}
+
+void BuildUtilityPole(Builder& b) {
+    b.Rod({ 0, 0, 0 }, { 0, 0, 10.5f }, 0.15f, 0.11f, 8, { 104, 80, 56 }, MAT_WOOD);
+    b.AxisBox({ -0.06f, -1.2f, 9.6f }, { 0.06f, 1.2f, 9.75f }, { 96, 74, 52 }, MAT_WOOD);
+    for (float y : { -1.0f, 0.0f, 1.0f }) b.Rod({ 0, y, 9.75f }, { 0, y, 10.0f }, 0.04f, 0.03f, 6, { 140, 170, 160 }, MAT_PLASTIC);
+}
+
+// Barrier panels, 1 m along y.
+void BuildBarrierSandbags(Builder& b) {
+    const Col bag{ 172, 150, 110 };
+    for (int row = 0; row < 4; ++row) {
+        const float z = row * 0.2f, w = 0.62f - row * 0.06f, off = (row % 2) * 0.25f;
+        for (int k = -1; k < 2; ++k) {
+            const float y0 = -0.5f + off + k * 0.5f, y1 = y0 + 0.48f;
+            if (y1 < -0.5f || y0 > 0.5f) continue;
+            b.AxisBox({ -w * 0.5f, std::max(-0.5f, y0), z }, { w * 0.5f, std::min(0.5f, y1), z + 0.19f }, bag, MAT_SANDBAG);
+        }
+    }
+}
+
+void BuildBarrierChainlink(Builder& b) {
+    FenceRun(b, { 0, -0.5f, 0 }, { 0, 0.5f, 0 }, 2.0f);
+    b.Tube({ { 0, -0.5f, 2.15f }, { 0, -0.25f, 2.25f }, { 0, 0.0f, 2.12f }, { 0, 0.25f, 2.25f }, { 0, 0.5f, 2.15f } }, { 0.012f, 0.012f, 0.012f, 0.012f, 0.012f }, 4, { 150, 150, 155 }, MAT_METAL, false, false);
+}
+
+void BuildBarrierWood(Builder& b) {
+    const Col post{ 120, 92, 62 };
+    b.AxisBox({ -0.05f, -0.05f, 0 }, { 0.05f, 0.05f, 1.9f }, post, MAT_WOOD);
+    for (float z : { 0.3f, 1.5f }) b.AxisBox({ 0.05f, -0.5f, z }, { 0.09f, 0.5f, z + 0.09f }, post, MAT_WOOD);   // Rails
+    for (int k = 0; k < 7; ++k) {   // Boards
+        const float y = -0.5f + k * (1.0f / 7.0f);
+        b.AxisBox({ 0.09f, y + 0.004f, 0.05f }, { 0.11f, y + 1.0f / 7.0f - 0.004f, 1.85f - 0.04f * (k % 2) }, { 168, 128, 84 }, MAT_WOOD);
+    }
+}
+
+void BuildBarrierPalisade(Builder& b) {
+    for (int k = 0; k < 5; ++k) {
+        const float y = -0.4f + k * 0.2f, h = 2.5f + 0.15f * ((k * 7) % 3);
+        b.Tube({ { 0, y, 0 }, { 0, y, h }, { 0, y, h + 0.35f } }, { 0.1f, 0.095f, 0.005f }, 8, { 118, 88, 58 }, MAT_WOOD, false, true);
+    }
+    b.Rod({ -0.12f, -0.5f, 0.8f }, { -0.12f, 0.5f, 0.8f }, 0.04f, 0.04f, 6, { 96, 78, 56 }, MAT_CORD, false);
+    b.Rod({ -0.12f, -0.5f, 1.9f }, { -0.12f, 0.5f, 1.9f }, 0.04f, 0.04f, 6, { 96, 78, 56 }, MAT_CORD, false);
+}
+
+void BuildBarrierSheet(Builder& b) {
+    b.AxisBox({ -0.02f, -0.5f, 0 }, { 0.02f, 0.5f, 2.3f }, { 150, 152, 150 }, MAT_CORRUGATED);
+    b.AxisBox({ -0.1f, -0.04f, 0 }, { -0.02f, 0.04f, 2.45f }, { 80, 82, 86 }, MAT_METAL);   // Post
+    std::vector<V3> coil; std::vector<float> rad;   // Razor wire coil along the top
+    for (int k = 0; k <= 48; ++k) {
+        const float t = k / 48.0f, a = t * 2.0f * kPi * 6.0f;
+        coil.push_back({ std::cos(a) * 0.22f, -0.5f + t, 2.55f + std::sin(a) * 0.22f });
+        rad.push_back(0.008f);
+    }
+    b.Tube(coil, rad, 4, { 175, 178, 182 }, MAT_METAL, false, false);
+}
+
+void BuildBarrierConcrete(Builder& b) {   // Jersey barrier: wide foot, sloped face, narrow top, 0.81 m high
+    b.Prism({ 0, 0, 0 }, X, Z, Y, { { -0.30f, 0.0f }, { 0.30f, 0.0f }, { 0.30f, 0.08f }, { 0.18f, 0.33f }, { 0.08f, 0.81f }, { -0.08f, 0.81f }, { -0.18f, 0.33f }, { -0.30f, 0.08f } },
+            0.495f, { 186, 184, 178 }, MAT_CONCRETE);
+}
+
 ItemModels Build() {
     ItemModels m;
     Builder b{ m.vertices };
@@ -351,6 +488,8 @@ ItemModels Build() {
         BuildShadow, BuildBottle, BuildWaterCase, BuildCan, BuildFoodCase, BuildAmmoBox, BuildAmmoCan, BuildCartridge,
         BuildHandgun, BuildShotgun, BuildRifle, BuildBowHomemade, BuildBowHunting, BuildCrossbow, BuildArrow,
         BuildKnife, BuildHammer, BuildBat, BuildSpear, BuildCrowbar, BuildMachete, BuildAxe,
+        BuildStreetLight, BuildLightPool, BuildSubstation, BuildGenPortable, BuildGenTrailer, BuildGenPlant, BuildCable, BuildUtilityPole,
+        BuildBarrierSandbags, BuildBarrierChainlink, BuildBarrierWood, BuildBarrierPalisade, BuildBarrierSheet, BuildBarrierConcrete,
     };
     for (int i = 0; i < IM_COUNT; ++i) {
         m.models[i].first = (std::uint32_t)m.vertices.size();

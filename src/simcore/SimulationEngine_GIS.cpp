@@ -466,6 +466,68 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         }
     }
 
+    // 3b. Barriers, generators and substations
+    {
+        char buf[128];
+        const double cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, r = (std::max)(maxX - minX, maxY - minY) * 0.5;
+        const int bi = BarrierNear(cx, cy, r);
+        if (bi >= 0) {
+            const SimBarrier& b = m_Barriers[bi];
+            SelectedEntity sel;
+            sel.Type = SEL_BARRIER; sel.ID = b.ID; sel.X = cx; sel.Y = cy;
+            sel.Name = BarrierTypeName(b.Type);
+            double len = 0, hp = 0; int breached = 0;
+            for (size_t e = 0; e < b.EdgeHealth.size(); ++e) {
+                const SimPoint& p = b.Points[e]; const SimPoint& q = b.Points[(e + 1) % b.Points.size()];
+                len += FastHypot(q.x - p.x, q.y - p.y);
+                hp += b.EdgeHealth[e];
+                breached += b.EdgeHealth[e] <= 0 ? 1 : 0;
+            }
+            std::snprintf(buf, sizeof buf, "%.0f m%s, %d panels", len, b.Closed ? " (closed)" : "", (int)b.EdgeHealth.size());
+            sel.Attributes["Length"] = buf;
+            std::snprintf(buf, sizeof buf, "%.0f%%", 100.0 * hp / (std::max)(1.0, (double)b.MaxHealth * b.EdgeHealth.size()));
+            sel.Attributes["Condition"] = buf;
+            sel.Attributes["Breaches"] = std::to_string(breached);
+            sel.Attributes["Blocks sight"] = BARRIER_OPAQUE[b.Type] ? "Yes" : "No";
+            result.push_back(sel);
+        }
+        const int gi = GeneratorNear(cx, cy, (std::max)(r, 6.0));
+        if (gi >= 0) {
+            const SimGenerator& g = m_Generators[gi];
+            SelectedEntity sel;
+            sel.Type = SEL_GENERATOR; sel.ID = gi; sel.X = g.X; sel.Y = g.Y;
+            sel.Name = GeneratorSizeName(g.Size);
+            sel.Attributes["State"] = g.FuelHours <= 0 ? "Out of fuel" : g.Running ? (m_PowerUp ? "Running (grid still up)" : "Running") : "Stopped";
+            std::snprintf(buf, sizeof buf, "%.0f of %.0f kW", g.LoadKW, g.CapacityKW);
+            sel.Attributes["Load"] = buf;
+            std::snprintf(buf, sizeof buf, "%.1f h at full load", g.FuelHours);
+            sel.Attributes["Fuel"] = buf;
+            sel.Attributes["Cables"] = std::to_string(g.Links.size());
+            int lights = 0, buildings = 0;
+            if (m_PowerLayout) for (int f : g.Powered) { lights += m_PowerLayout->Feeders[f].Lights; buildings += m_PowerLayout->Feeders[f].Buildings; }
+            int own = 0;
+            for (const auto& l : g.Links) own += (l.Building >= 0 && l.Building < (int)m_DirectPowered.size() && m_DirectPowered[l.Building]) ? 1 : 0;
+            std::snprintf(buf, sizeof buf, "%d street sections, %d buildings, %d street lights", (int)g.Powered.size(), buildings + own, lights);
+            sel.Attributes["Powering"] = buf;
+            result.push_back(sel);
+        }
+        const int si = SubstationNear(cx, cy, (std::max)(r, 15.0));
+        if (si >= 0) {
+            const PowerSubstation& st = m_PowerLayout->Substations[si];
+            SelectedEntity sel;
+            sel.Type = SEL_SUBSTATION; sel.ID = si; sel.X = st.X; sel.Y = st.Y;
+            sel.Name = st.Name;
+            int feeders = 0, live = 0;
+            for (int f = 0; f < (int)m_PowerLayout->Feeders.size(); ++f)
+                if (m_PowerLayout->Feeders[f].Substation == si) { ++feeders; live += FeederPowered(f) ? 1 : 0; }
+            sel.Attributes["Source"] = st.FromOsm ? "OpenStreetMap" : "Estimated (no power data in this pack)";
+            std::snprintf(buf, sizeof buf, "%d of %d live", live, feeders);
+            sel.Attributes["Street sections"] = buf;
+            sel.Attributes["Joined by lines to"] = std::to_string(st.Linked.size()) + " substations";
+            result.push_back(sel);
+        }
+    }
+
     // 4. Buildings (the people inside are listed below, in one pass over the humans)
     const size_t firstBuilding = result.size();
     std::vector<int> residents;
@@ -549,5 +611,19 @@ std::vector<SelectedEntity> SimulationEngine::GetSelectionInRect(double minX, do
         }
     }
 
+    // Power to buildings and streets.
+    for (auto& sel : result) {
+        if (sel.Type == SEL_BUILDING && sel.ID >= 0 && sel.ID < (int)m_BuildingFeeder.size()) {
+            const int f = m_BuildingFeeder[sel.ID];
+            const unsigned char lit = sel.ID < (int)m_BuildingLights.size() ? m_BuildingLights[sel.ID] : 0;
+            const bool direct = sel.ID < (int)m_DirectPowered.size() && m_DirectPowered[sel.ID];
+            sel.Attributes["Power"] = (direct || FeederPowered(f)) ? ((lit & BUILDING_LIGHTS_ON) ? "On, lights on" : "On") + std::string(direct ? " (own generator)" : "")
+                                    : f < 0 ? "Not on the grid" : "Off";
+        } else if (sel.Type == SEL_ROAD && m_PowerLayout) {
+            const int f = m_PowerLayout->FeederAt(sel.X, sel.Y);
+            if (f >= 0) sel.Attributes["Street lights"] = std::string(FeederPowered(f) ? "Powered" : "Dark") + " (section " + std::to_string(f) + ", " +
+                                                     m_PowerLayout->Substations[m_PowerLayout->Feeders[f].Substation].Name + ")";
+        }
+    }
     return result;
 }

@@ -862,3 +862,59 @@ land-cover and water outlines. The look is generated. The classic view is unchan
   shared with the texture-less sky pipeline left every texture unbound (black materials; Vulkan was fine).
 - **Speed** (GTX 1660 SUPER, D3D11, 8 km Fairfax pack, 100k people): 27 fps at 600 m, 41 fps at 160 m, 62 fps
   in street view.
+
+## 16. Player tools: groups, selection box, barriers and power (2026-12-14)
+
+### 16.1 Groups and the selection box
+- **Engine** (`SimulationEngine_Command.cpp`): `HumansInPolygon`, `CreateGroup`, `AddToGroup`, `RemoveFromGroup`,
+  `SetGroupLeader`, `RenameGroup`, `DisbandGroup`, `SetHomes`, `SetGroupShelter`, `DescribeGroup`. Joining a player's
+  group gives allegiance 0.6, scaling the person's other memberships down (and dropping the weakest if they are in
+  four already). Each command then rebuilds member lists, leaders, night shelters and the social stats and publishes
+  a snapshot, so the map changes while paused.
+- **Snapshot:** `RenderSnapshot::Groups` (id, name, leader, member count, middle and spread) and
+  `RenderHuman::Group` (their strongest group).
+- **App:** Shift + left drag draws the box (`MapItem::FinishBox` samples its outline onto the ground, so a tilted
+  view still works; Ctrl adds to the picks). `SimController` keeps the picks (`multiSelection`), the selected group's
+  members, and the Groups list (largest first). The overlay rings picks (cyan) and the selected group's members
+  (orange, star on the leader), circles its spread and puts name badges on groups; it draws them over the labels.
+  Follow (F) follows a group's middle.
+
+### 16.2 Map tools
+`SimController::beginTool("barrier" | "generator" | "cable" | "home", type)`. Left clicks go to `toolClick`; the
+barrier tool finishes on a double click, Enter, a right click (an open line) or C / a click on the first point
+(closed). Backspace undoes a point, Esc leaves the tool. The barrier type (or generator size) can be changed in the
+tool bar while drawing. A generator, once placed, goes straight into the cable tool.
+
+### 16.3 Barriers (`SimulationEngine_Barriers.cpp`)
+- Each edge is split into panels of at most 3 m, each with its own health (`BARRIER_PANEL_HP`).
+- `m_BarrierCells`: panels by 10 m cell, padded by one cell. `BarrierCrossed` samples the move in half-cell steps
+  after a whole-set bounding-box reject, so the common case (no barriers near) costs one comparison.
+- Zombie slices call `BlockZombieAtBarriers` after moving: a move that crosses an intact panel slides along it and
+  stays 0.3 m off. A zombie that is after someone (not wandering) does `BARRIER_DAMAGE_PER_ZOMBIE_PER_HOUR` to the
+  panel; the write is under `m_BarrierMutex`. A panel at 0 HP is open. People pass (gates).
+- `SightDistance` returns -1 across an intact opaque panel (wood, palisade, sheet metal).
+- Drawn by `MapRenderer::BuildStructures` from the snapshot copy (`Barriers`, replaced only when something changed):
+  one model per type, 1 m along y, stretched to the panel; a breached panel is a low wreck.
+
+### 16.4 Power (`SimulationEngine_Power.cpp`)
+- **Layout** (`LoadPower`, at world init and load): substations from the pack's `power` layer, or one estimated per
+  2.5 km cell with 40+ buildings. Each sits on its nearest road node. A multi-source Dijkstra over the road graph
+  gives every node its substation, branch (first node out) and distance; a section is (substation, branch,
+  400 m band, 150 m cell), and its parent is the section the shortest road from the substation enters it by. 8 km
+  Fairfax: 49 estimated substations, 14,481 sections (about 5 buildings each), 118,745 street lights.
+- **Flow** (`FlowPower`): while the grid is up (`POWER_FAIL_DAYS`) every section is live. Then each running generator
+  with fuel feeds what its cables reach: a building directly, a section and everything downstream of it, or a
+  substation (its root sections, and substations joined to it by OSM lines). A section that doesn't fit the
+  generator's remaining capacity stays dark with its subtree. Generator cables are stored with their end point and
+  find their section again on load.
+- **Lights** (`UpdatePower`, every 60 s): at night a powered, occupied home is lit with probability 0.75 unless an
+  occupant is being careful or a zombie is within 200 m. Lit doorways (grid down) and running generators are lures:
+  a wandering zombie in range follows them (`Z_FOLLOWING`). Street lights light their street only while their
+  section is powered (`LightRange`).
+- **Rendering:** `BuildStructures` makes street lights (lamp lit at night on a live section, with a glow disc drawn
+  in the shadow pass, `MAT_GLOW`), substations, OSM poles and wires, generators and cables. Instances are kept in 200 m
+  cells and rebuilt only when the layout, the powered sections, the barriers, the generators or night change.
+  `BuildingLights` goes into the building status texture's alpha; `mesh.frag` and `photo_mesh.frag` light a
+  building's windows only with that bit set.
+- **Save:** V14 adds group names, fixed leaders and player flags, barriers, and generators with their cables.
+

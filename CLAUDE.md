@@ -93,7 +93,9 @@ loads, waits `--screenshot-delay` ms (default 3000), saves the window and quits 
 `--street EYE[,PITCH]`, `--follow human|zombie`, `--target x,y`, `--focus-zombie`, `--select`, `--panel N`, `--save-to FILE`, `--no-slowmo`, `--speed 0`,
 `--spawn human|zombie,X,Y[,N]` (a group at a spot; shows even while paused), `--avatars FILE`, `--avatar-count N` (0 = sprites only; given above 0 it
 turns 3D people on, otherwise off by default: View > Photo-realistic People), `--hour H` (start a new world at that clock time), `--select-building`,
-`--tuning zombies|people` (opens that Tuning dialog);
+`--tuning zombies|people` (opens that Tuning dialog), `--daylight` (View > Always Daylight), `--demo-build` (builds one barrier of each
+type, the three generators with the trailer cabled to the street, and boxes the people round the view into a selected group;
+prints the power flow to stderr);
 env `CPZ_DECAY=spread|D` (zombie decay shown, for screenshots), `CPZ_AVATAR_DEBUG=1` (CPU ms per frame of the 3D people). Slow-motion holds the clock while
 combat is in a view under 3 km wide, so use `--no-slowmo` or a wide `--camera` for long runs.
 The Linux machine is a VM without a GPU: rendering there runs on software (llvmpipe); measure frame rates on real hardware.
@@ -122,6 +124,15 @@ tactics work). Check designs against it and note departures in BEHAVIOR.md; para
   in `PursueGoal`). `--drop TYPE[:KIND],X,Y[,AMOUNT]` in zsim and the app (`ParseDrop`); `--no-ground-items`.
 - `SimulationEngine_Walls.cpp` — solid building outlines, repulsion and wall following round buildings in the way
   (`MoveWalled`: every move goes through it; pass the mover's `WallFollow` and target), occupant counts. `SimulationEngine_Names.cpp` + `SimNames.cpp` — names (tables, nicknames, uniqueness).
+- `SimulationEngine_Command.cpp` — player commands on groups and people (form, add, remove, leader, rename, disband,
+  home, group shelter), all under PriorityLock and followed by a snapshot. Player groups are `PlayerMade`; a chosen
+  leader is `LeaderFixed` until they die or leave.
+- `SimulationEngine_Barriers.cpp` — player-drawn barriers (BEHAVIOR.md A.17): 3 m panels in a 10 m cell index;
+  `BlockZombieAtBarriers` (zombie slices; slides along, damages under `m_BarrierMutex`), opaque types block sight.
+  They stop zombies only.
+- `SimulationEngine_Power.cpp` — the street grid (A.17): substations (OSM `power` layer, else estimated), feeder
+  sections from a road-graph Dijkstra, street lights; generators and cables (`FlowPower`), lit homes and light lures
+  (`UpdatePower`, every 60 s). Fetch real substations with `zsim fetch --out PACK --only power`.
 - Commute and school return live in `SimulationEngine_Population.cpp` (OutingKind) and `PursueGoal` (GOAL_WAIT).
 - `zsim` CSV has columns for every stat these add; `docs/ARCHITECTURE.md` §11 has the before/after numbers.
 - `--legacy` = MFC model on the same map (no region data, flat, no line of sight); `--no-los` turns off cover only;
@@ -161,7 +172,7 @@ sources, centre/radius/grid and `WORLD_CACHE_VERSION` (`SimConstants.h`): **bump
 SimWorldLoader's output changes**, or stale worlds will load.
 
 ## Versions
-- Save format: `ZOMBIESIM_V13` (SimulationEngine_IO.cpp); archive fixed-width types (`std::int64_t`, not `long`: 4 bytes on
+- Save format: `ZOMBIESIM_V14` (SimulationEngine_IO.cpp); archive fixed-width types (`std::int64_t`, not `long`: 4 bytes on
   Windows), so saves and caches move between platforms; bump the magic and append a section for new saved state, keeping
   older versions loadable.
 - World cache: `WORLD_CACHE_VERSION` (now 7) whenever SimWorldLoader output changes.

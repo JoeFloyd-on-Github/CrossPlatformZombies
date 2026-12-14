@@ -13,7 +13,7 @@ struct SimParams;
 
 // Roads, LandCover and Buildings drive the world itself. CensusBlocks (tags: geoid, pop100, hu100, jobs)
 // and Pois (points; tags: amenity, shop, healthcare, name) are optional extras from region packs.
-enum class SimLayer { Roads, LandCover, Buildings, CensusBlocks, Pois };
+enum class SimLayer { Roads, LandCover, Buildings, CensusBlocks, Pois, Power };   // Power: OSM power=line/substation/plant (tags: power, name, voltage)
 
 // Monthly climate normals (Jan..Dec) for one weather station: mean daily max/min (F), precipitation (in).
 struct SimClimateNormals {

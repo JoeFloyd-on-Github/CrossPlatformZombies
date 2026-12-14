@@ -4,6 +4,7 @@ layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec3 v_world;
 layout(location = 3) in vec2 v_wall;
 layout(location = 4) flat in int v_windows;
+layout(location = 5) flat in int v_lit;
 layout(location = 0) out vec4 fragColor;
 // ---- shared block: keep identical in every shader (see MapRenderer::Globals)
 // Shared uniform block (must match MapRenderer::Globals).
@@ -44,7 +45,7 @@ void main() {
             vec3 glassC = mix(vec3(0.16, 0.22, 0.3), skyColor.rgb * 0.8, 0.35 * smoothstep(wy0, wy1, fy));
             c = mix(c, vec3(0.93, 0.92, 0.88), inside);
             c = mix(c, glassC, glass);
-            if (sunLight.a > 0.0) {   // About half the windows lit, each its own warm shade
+            if (sunLight.a > 0.0 && v_lit != 0) {   // About half the windows lit, each its own warm shade
                 vec2 key = idx + floor(v_world.xy * 0.05) * 17.0;
                 float h = fract(sin(dot(key, vec2(12.9898, 78.233))) * 43758.5453);
                 if (h < 0.5) emit = glass * sunLight.a * mix(vec3(1.0, 0.72, 0.38), vec3(1.0, 0.88, 0.62), h * 2.0) * 0.9;

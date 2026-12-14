@@ -27,7 +27,8 @@ layout(std140, binding = 0) uniform Globals {
 
 const int MAT_MATTE = 0, MAT_PLASTIC = 1, MAT_METAL = 2, MAT_WATER = 3, MAT_LABEL = 4, MAT_CARDBOARD = 5, MAT_WOOD = 6,
           MAT_BRASS = 7, MAT_SHADOW = 8, MAT_FLETCH = 9, MAT_PAINTED = 10, MAT_WATER_PACK = 11, MAT_BLADE = 12,
-          MAT_CORD = 13, MAT_CAP = 14, MAT_CARTON = 15;
+          MAT_CORD = 13, MAT_CAP = 14, MAT_CARTON = 15, MAT_LAMP = 16, MAT_GLOW = 17, MAT_CHAINLINK = 18, MAT_SANDBAG = 19,
+          MAT_CONCRETE = 20, MAT_CORRUGATED = 21;
 
 float Hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float Noise(vec2 p) {
@@ -67,6 +68,22 @@ void main() {
         float r = v_uv.x;
         fragColor = vec4(0.0, 0.0, 0.0, 0.5 * (1.0 - smoothstep(0.5, 1.0, r)));
         return;
+    }
+    if (v_mat == MAT_GLOW) {     // Lamp light on the ground: bright under the lamp, fading out
+        float r = v_uv.x;
+        float a = pow(1.0 - clamp(r, 0.0, 1.0), 1.6) * 0.55;
+        fragColor = vec4(v_tint, a);
+        return;
+    }
+    if (v_mat == MAT_LAMP && max(v_tint.r, max(v_tint.g, v_tint.b)) > 0.6) {   // A lit lamp
+        fragColor = vec4(v_tint * 1.6, 1.0);
+        return;
+    }
+    if (v_mat == MAT_CHAINLINK) {   // Diamond mesh: wires, holes cut out
+        float s = (v_world.x + v_world.y) * 0.7071;
+        vec2 q = vec2(s + v_world.z, s - v_world.z) * 16.0;
+        vec2 f = abs(fract(q) - 0.5);
+        if (min(f.x, f.y) > 0.11) discard;
     }
     vec3 n = normalize(v_normal);
     vec3 V = normalize(camPos.xyz - v_world);
@@ -148,6 +165,22 @@ void main() {
         float edge = 1.0 - smoothstep(0.04, 0.22, uv.y);           // Honed edge, brighter
         albedo = mix(albedo, vec3(0.86, 0.87, 0.9), edge * 0.7);
         rough = mix(rough, 0.1, edge);
+    }
+    else if (v_mat == MAT_LAMP) { albedo = vec3(0.55); rough = 0.2; }
+    else if (v_mat == MAT_CHAINLINK) { metal = 0.7; rough = 0.45; }
+    else if (v_mat == MAT_SANDBAG) {
+        albedo *= 0.82 + 0.18 * step(0.5, fract(v_world.z * 90.0 + step(0.5, fract((v_world.x + v_world.y) * 90.0)) * 0.5)) + 0.12 * Noise(v_world.xy * 7.0 + v_world.z);
+        rough = 0.95;
+    }
+    else if (v_mat == MAT_CONCRETE) { albedo *= 0.85 + 0.2 * Noise((v_world.xy + v_world.z) * 6.0) - 0.08 * Noise(v_world.xy * 40.0); rough = 0.9; }
+    else if (v_mat == MAT_CORRUGATED) {
+        float s = (v_world.x + v_world.y) * 0.7071;
+        if (abs(v_objN.z) < 0.5) {
+            vec3 t = normalize(cross(vec3(0.0, 0.0, 1.0), n));
+            n = normalize(n + t * 0.5 * sin(s * 82.0));
+        }
+        albedo *= 0.8 + 0.3 * Noise(vec2(s * 3.0, v_world.z * 2.0));   // Weathering
+        metal = 0.55; rough = 0.5;
     }
     else if (v_mat == MAT_CORD) { albedo *= 0.7 + 0.3 * (sin((uv.y * 140.0 + uv.x * 6.2832 * 2.0)) * 0.5 + 0.5); rough = 0.95; }
     else { rough = 0.85; }

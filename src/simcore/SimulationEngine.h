@@ -159,6 +159,52 @@ public:
     // left out (the default). For zsim's and the app's --drop.
     static bool ParseDrop(const std::string& text, int& type, int& kind, double& x, double& y, double& amount);
 
+    // --- PLAYER COMMANDS (SimulationEngine_Command.cpp): groups, homes. All take the engine lock (PriorityLock). ---
+    // Active people whose position lies inside the polygon (world metres), at most maxCount.
+    std::vector<int> HumansInPolygon(const std::vector<SimPoint>& poly, size_t maxCount = 5000);
+    // A new group of these people (at least two), named `name` (empty: made up). Returns its ID, or -1.
+    int CreateGroup(const std::vector<int>& humans, const std::string& name);
+    int AddToGroup(int groupID, const std::vector<int>& humans);         // Returns how many joined
+    int RemoveFromGroup(int groupID, const std::vector<int>& humans);    // groupID < 0: from every group
+    bool DisbandGroup(int groupID);
+    bool RenameGroup(int groupID, const std::string& name);
+    bool SetGroupLeader(int groupID, int human);   // human < 0: let the group choose again
+    // A new home in building `building` for these people (one household); they go there to shelter. Returns how many moved.
+    int SetHomes(const std::vector<int>& humans, int building);
+    // Every member's night shelter and home base becomes this building (the group moves in together).
+    bool SetGroupShelter(int groupID, int building);
+    std::string GroupName(const SimGroup& g) const;   // Its name, or "Group 12 (Sager Avenue)"
+    SelectedEntity DescribeGroup(int groupID);         // For the selection panel (Type SEL_GROUP); ID -1 if gone
+    int BuildingAtPoint(double x, double y) const;     // Building whose outline holds (x, y), destroyed or not, or -1
+
+    // --- BARRIERS (SimulationEngine_Barriers.cpp) ---
+    // A barrier along `points` (closed: back to the first). Returns its ID, or -1 (fewer than 2 points).
+    int AddBarrier(const std::vector<SimPoint>& points, int type, bool closed);
+    bool RemoveBarrier(int id);
+    bool RepairBarrier(int id);
+    int BarrierNear(double x, double y, double radius) const;   // Index into the barrier list, or -1
+    const std::vector<SimBarrier>& GetBarriers() const { return m_Barriers; }
+    static const char* BarrierTypeName(int type);
+
+    // --- POWER (SimulationEngine_Power.cpp) ---
+    // Fixed after loading (rebuilt by LoadPower); safe to read from the UI and the render thread.
+    std::shared_ptr<const PowerLayout> GetPowerLayout() const { return m_PowerLayout; }
+    // Places a generator; returns its ID (index), or -1.
+    int AddGenerator(double x, double y, int size);
+    bool RemoveGenerator(int id);
+    // Runs a cable from the generator to the street feeder or substation at (x, y) (within CABLE_CONNECT_METERS);
+    // fails (false, why) when there is nothing to connect to there.
+    bool ConnectGenerator(int id, double x, double y, std::string* why = nullptr);
+    bool DisconnectGenerator(int id);   // Removes all its cables
+    bool RefuelGenerator(int id);
+    bool SetGeneratorRunning(int id, bool on);
+    int GeneratorNear(double x, double y, double radius) const;
+    int SubstationNear(double x, double y, double radius) const;
+    const std::vector<SimGenerator>& GetGenerators() const { return m_Generators; }
+    bool FeederPowered(int feeder) const { return feeder >= 0 && feeder < (int)m_FeederPowered.size() && m_FeederPowered[feeder]; }
+    bool GridUp() const { return m_PowerUp; }
+    static const char* GeneratorSizeName(int size);
+
 private:
     void UpdateHumanSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset);
     void UpdateZombieSlice(int startIdx, int endIdx, double dtSeconds, int seedOffset);
@@ -526,6 +572,38 @@ private:
     int WallAtSkip(double x, double y, int own, const int* skip, int nSkip) const;
     int OutlinesAt(double x, double y, int* out, int maxOut) const;   // Intact buildings whose outline holds (x, y)
     bool SolidWalls() const { return m_Params.UseSolidWalls && m_Params.UseBuildingAccess && !m_WallCells.empty(); }
+
+    // Barriers (SimulationEngine_Barriers.cpp)
+    std::vector<SimBarrier> m_Barriers;
+    int m_NextBarrierID = 0;
+    std::unordered_map<long long, std::vector<std::pair<int, int>>> m_BarrierCells;   // 10 m cell -> (barrier, panel)
+    mutable std::mutex m_BarrierMutex;   // Panel damage from the parallel zombie slices
+    std::atomic<bool> m_BarriersChanged{ true };   // Republish them (and their status) with the next snapshot
+    std::shared_ptr<const std::vector<SimBarrier>> m_BarrierSnap;
+    double m_BarrierBox[4] = { 0, 0, 0, 0 };   // Bounding box of every barrier (quick reject)
+    void RebuildBarrierIndex();
+    // The first intact panel the move (ax, ay) -> (bx, by) crosses: (barrier, panel), or false.
+    bool BarrierCrossed(double ax, double ay, double bx, double by, int& barrier, int& panel, bool opaqueOnly = false) const;
+    // Stops a zombie's move at intact panels (sliding along them); damage: it pushes at the panel (has a target).
+    void BlockZombieAtBarriers(Zombie& z, double startX, double startY, double dt, bool damage);
+    void SerializeBarriers(SimArchive& ar, bool loading);
+
+    // Power (SimulationEngine_Power.cpp)
+    std::shared_ptr<const PowerLayout> m_PowerLayout;
+    std::vector<unsigned char> m_FeederPowered;
+    std::vector<int> m_BuildingFeeder;            // Per building: the feeder it is on (-1: none)
+    std::vector<unsigned char> m_BuildingLights;  // Per building: BuildingLightFlags
+    std::vector<unsigned char> m_DirectPowered;   // Per building: cabled straight to a running generator
+    double BuildingLoadKW(int bi) const;
+    std::vector<SimGenerator> m_Generators;
+    double m_PowerTimer = 0.0;
+    bool m_PowerChanged = true;                   // Republish lights / feeders with the next snapshot
+    std::shared_ptr<const std::vector<unsigned char>> m_FeederSnap, m_LightSnap;
+    std::shared_ptr<const std::vector<SimGenerator>> m_GeneratorSnap;
+    void LoadPower();                             // Builds m_PowerLayout (after the roads graph and buildings)
+    void UpdatePower(double dtSeconds);           // Generators' fuel, power flow, lit homes, lights drawing zombies
+    void FlowPower();
+    void SerializePower(SimArchive& ar, bool loading);
 
     // Weapons, noise and combat skill (SimulationEngine_Weapons.cpp)
     std::atomic<long> m_GunshotsThisStep{ 0 }, m_BowShotsThisStep{ 0 }, m_ZombiesDrawnThisStep{ 0 };

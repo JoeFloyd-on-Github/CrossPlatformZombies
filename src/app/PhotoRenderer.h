@@ -40,6 +40,7 @@ public:
         float sun[3]{ 1, 1, 1 }, amb[3]{ 1, 1, 1 }, sky[3]{ 0.7f, 0.8f, 0.9f };
         float animTime = 0;
         float fogDistance = 4000;
+        bool alwaysDay = false;                 // Draw as daytime whatever the simulated hour
     };
 
     void ReleaseResources();                 // The QRhi changed or is going away

@@ -219,6 +219,10 @@ void SimulationEngine::PublishSnapshot() {
                                 (unsigned char)(std::min)(h.Age, 255), (unsigned char)h.Sex, (unsigned char)h.Goal,
                                 (unsigned char)(h.IsLeader ? 1 : 0) , h.HomeID});
                 RenderHuman& r = out.back();
+                {   // Strongest group, for the map's group markers
+                    double best = -1.0;
+                    for (int g = 0; g < h.NumGroups; ++g) if (h.Groups[g].Allegiance > best) { best = h.Groups[g].Allegiance; r.Group = h.Groups[g].GroupID; }
+                }
                 const bool inside = IsInside(h);
                 if (inside) r.Flags |= RF_INSIDE;
                 if (h.Evasion == EVADE_HIDING) r.Flags |= RF_HIDING;
@@ -315,6 +319,36 @@ void SimulationEngine::PublishSnapshot() {
             if (!m_pBuildingStatus || *m_pBuildingStatus != status)
                 m_pBuildingStatus = std::make_shared<const std::vector<unsigned char>>(std::move(status));
             snap->BuildingStatus = m_pBuildingStatus;
+        }
+
+        // Power, barriers and generators: shared until they change.
+        snap->NightNow = m_SunAltitudeDeg < 0.0;
+        if (m_PowerChanged || !m_FeederSnap) {
+            m_FeederSnap = std::make_shared<const std::vector<unsigned char>>(m_FeederPowered);
+            m_LightSnap = std::make_shared<const std::vector<unsigned char>>(m_BuildingLights);
+            m_GeneratorSnap = std::make_shared<const std::vector<SimGenerator>>(m_Generators);
+            m_PowerChanged = false;
+        }
+        snap->FeederPowered = m_FeederSnap; snap->BuildingLights = m_LightSnap; snap->Generators = m_GeneratorSnap;
+        if (m_BarriersChanged.exchange(false) || !m_BarrierSnap) {
+            std::lock_guard<std::mutex> lock(m_BarrierMutex);
+            m_BarrierSnap = std::make_shared<const std::vector<SimBarrier>>(m_Barriers);
+        }
+        snap->Barriers = m_BarrierSnap;
+        // Groups: where each is (members' middle) and how spread out.
+        snap->Groups.clear();
+        for (const SimGroup& g : m_Groups) {
+            if (!g.Active) continue;
+            RenderGroup rg;
+            rg.ID = g.ID; rg.Name = GroupName(g); rg.Leader = g.LeaderID; rg.PlayerMade = g.PlayerMade;
+            double sx = 0, sy = 0; int n = 0;
+            for (int i : g.Members) if (i >= 0 && i < (int)Humans.size() && Humans[i].IsActive) { sx += Humans[i].X; sy += Humans[i].Y; ++n; }
+            if (n == 0) continue;
+            rg.Members = n; rg.X = (float)(sx / n); rg.Y = (float)(sy / n);
+            double r = 0;
+            for (int i : g.Members) if (Humans[i].IsActive) r = (std::max)(r, FastHypot(Humans[i].X - rg.X, Humans[i].Y - rg.Y));
+            rg.Radius = (float)r;
+            snap->Groups.push_back(std::move(rg));
         }
 
         // Pane data (attack log tail + encounters) changes far less often than positions and can be large,

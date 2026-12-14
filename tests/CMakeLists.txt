@@ -31,6 +31,12 @@ if(CPZ_TEST_PACK)
   add_test(NAME items COMMAND items_test ${CPZ_TEST_PACK})
 endif()
 
+add_executable(structures_test structures_test.cpp)
+target_link_libraries(structures_test PRIVATE simcore gisdata)
+if(CPZ_TEST_PACK)
+  add_test(NAME structures COMMAND structures_test ${CPZ_TEST_PACK})
+endif()
+
 # Spatial grids against brute force (no data needed).
 add_executable(grid_test grid_test.cpp)
 target_link_libraries(grid_test PRIVATE simcore)

@@ -641,6 +641,22 @@ shown in the stats; **nothing acts on them yet**. Later steps (consolidation, te
   their group's pressure and how many groups it knows.
 - **Saved** (V13): each group's pressure and contacts with their standing. Older saves start with none.
 
+### A.17 Player structures and the street grid (`SimulationEngine_Barriers.cpp`, `SimulationEngine_Power.cpp`; ARCHITECTURE.md §16)
+- **Barriers** drawn by the player: sandbags, chain-link, wood fence, log palisade, sheet metal with razor wire,
+  concrete (Jersey) barriers. Zombies can't cross an intact panel; they slide along it. A zombie that is after
+  someone claws at the panel in its way (20 HP an hour each), so a horde breaks through in time: chain-link 150 HP a
+  panel, concrete 2,000. People pass freely (they use the gates). Wood, palisade and sheet metal block sight, so a
+  zombie that can't see anyone behind them wanders off instead of clawing.
+- **Power.** The grid runs for the first days (`POWER_FAIL_DAYS`). Afterwards only what generators feed has power:
+  a portable set (8 kW, 10 h of fuel) runs a few homes; a trailer set (250 kW, 48 h) a few streets; a containerised
+  plant (3 MW, 240 h) a neighbourhood. Fuel burns faster under load.
+- **Street lights** come on at night on powered streets and extend how far people and zombies see there.
+- **Lit homes:** at night most occupied homes with power have lights on, but not if anyone inside is being careful
+  or a zombie is within 200 m. After the grid fails a lit doorway, and any running generator (noise), draws
+  wandering zombies from a few hundred metres.
+- **Player groups:** people picked on the map can be formed into a group, given a leader and a home. The player's
+  group gets 0.6 allegiance (the others give way); a chosen leader stays leader until they die or leave.
+
 ## Part B. Requested changes (2026-12-08)
 
 Each item has the request, what the code does now, a proposed design and open questions. Every change goes behind

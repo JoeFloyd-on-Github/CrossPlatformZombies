@@ -325,6 +325,9 @@ void SimulationEngine::InitializeWorld(const SimParams& params, ProgressCallback
     ComputeBuildingDoors();   // Entrances facing the street; homes and routes use them
     BuildCostGrid();          // Walking cost per 10 m cell for route planning
     BuildWallIndex();         // Building outlines that bodies can't walk through
+    m_Barriers.clear(); m_NextBarrierID = 0; RebuildBarrierIndex(); m_BarriersChanged = true;
+    m_Generators.clear();
+    LoadPower();              // Substations, street feeders and lights
 
     ReportProgress(80, "Spawning Humans...");
     if (m_Params.LateStageDays > 0.0) {
@@ -486,6 +489,7 @@ void SimulationEngine::Step(double dtSeconds) {
     if (SimProfile::On()) SimProfile::Get().Ms[SimProfile::T_POST] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPost).count();
     auto tSocial = std::chrono::steady_clock::now();
     RunSocialUpdate(dtSeconds);   // Groups, allegiance, night shelters, sharing, betrayal
+    UpdatePower(dtSeconds);       // Generators, power flow, lit homes (SimulationEngine_Power.cpp)
     auto tFocus = std::chrono::steady_clock::now();
     if (SimProfile::On()) SimProfile::Get().Ms[SimProfile::T_SOCIAL] += std::chrono::duration<double, std::milli>(tFocus - tSocial).count();
 

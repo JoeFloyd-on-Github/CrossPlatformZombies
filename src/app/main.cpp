@@ -73,9 +73,11 @@ int main(int argc, char* argv[]) {
     QCommandLineOption spawnOpt("spawn", "Testing: once loaded, place N people or zombies round a point (repeatable): human|zombie,X,Y[,N].", "spec");
     QCommandLineOption dropOpt("drop", "Testing: drop something once loaded (repeatable), as zsim --drop: TYPE[:KIND],X,Y[,AMOUNT].", "spec");
     QCommandLineOption focusFortOpt("focus-fortified", "Testing: before the screenshot, centre the view on the most fortified building (the Nth most with a number).", "n", "0");
+    QCommandLineOption dayOpt("daylight", "Render night as day (View > Always Daylight); the simulation keeps its real night.");
     QCommandLineOption photoOpt("photo", "Start in the photo-realistic view (View > Photo-realistic World).");
     QCommandLineOption writeTexOpt("write-textures", "Write the generated photo-realistic materials as PNGs into DIR, then quit. Edited copies in <exe>/textures, data/textures or $CPZ_TEXTURES replace the generated ones.", "dir");
-    cli.addOptions({ photoOpt, writeTexOpt, focusFortOpt });
+    QCommandLineOption demoBuildOpt("demo-build", "Testing: before the screenshot, build at the view centre: a ring of barriers, a generator cabled to the nearest street, a box selection formed into a group (selected).");
+    cli.addOptions({ photoOpt, writeTexOpt, focusFortOpt, dayOpt, demoBuildOpt });
     cli.addOptions({ tuningOpt, selectBuildingOpt, hourOpt, avatarsOpt, avatarCountOpt, spawnOpt, dropOpt, followOpt, streetOpt, targetOpt, legacyOpt, lateOpt, noSlowMoOpt, openOpt, panelOpt, saveToOpt, focusZombieOpt, selectOpt, msaaOpt, packOpt, humansOpt, zombiesOpt, runOpt, speedOpt, cameraOpt, shotOpt, shotDelayOpt });
     cli.process(app);
 
@@ -90,6 +92,7 @@ int main(int argc, char* argv[]) {
     SimController controller;
     QQmlApplicationEngine engine;
     controller.setPhotorealRequested(cli.isSet(photoOpt));
+    controller.setDaylightRequested(cli.isSet(dayOpt));
     controller.setAvatarsRequested(cli.isSet(avatarCountOpt) && cli.value(avatarCountOpt).toInt() > 0);   // Before Main.qml reads it
     engine.setInitialProperties({ { "sim", QVariant::fromValue(&controller) } });
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
@@ -195,6 +198,63 @@ int main(int argc, char* argv[]) {
                         if (focus && snap && !snap->Zombies.empty()) controller.selectAt(snap->Zombies[0].X, snap->Zombies[0].Y, 5);
                         else controller.selectAt(c.targetX, c.targetY, 30);
                     }
+                });
+            }
+            if (map && cli.isSet(demoBuildOpt)) {
+                QTimer::singleShot(std::max(0, delay - 4000), &app, [map, &controller] {
+                    const float cx = map->camera().targetX, cy = map->camera().targetY;
+                    // One run of each barrier type, side by side, and a closed sandbag ring.
+                    for (int t = 0; t < BARRIER_TYPE_COUNT; ++t) {
+                        controller.beginTool("barrier", t);
+                        controller.toolClick(cx - 40 + t * 12, cy - 30);
+                        controller.toolClick(cx - 40 + t * 12 + 9, cy - 30);
+                        controller.toolClick(cx - 40 + t * 12 + 9, cy - 22);
+                        controller.toolFinish(false);
+                    }
+                    controller.beginTool("barrier", BARRIER_CHAINLINK);
+                    for (int k = 0; k < 6; ++k) controller.toolClick(cx + 30 + 12 * std::cos(k * 1.047), cy + 20 + 12 * std::sin(k * 1.047));
+                    controller.toolFinish(true);
+                    controller.cancelTool();
+                    // Generators: each size, the trailer cabled to the street.
+                    for (int s = 0; s < GENERATOR_SIZE_COUNT; ++s) {
+                        controller.beginTool("generator", s);
+                        controller.toolClick(cx - 30 + s * 15, cy + 10);
+                        if (s == GENERATOR_TRAILER) {
+                            float bestD = 1e9f; double bx = cx, by = cy;
+                            if (auto layout = controller.engine()->GetPowerLayout())
+                                for (const StreetLight& l : layout->Lights) {
+                                    const float d = std::hypot(l.X - (cx - 30 + s * 15), l.Y - (cy + 10));
+                                    if (d < bestD) { bestD = d; bx = l.X; by = l.Y; }
+                                }
+                            controller.toolClick(bx, by);
+                            if (const auto& gens = controller.engine()->GetGenerators(); !gens.empty())
+                                std::fprintf(stderr, "Demo: trailer generator, street light %.0f m away, %d cable(s), %s\n", bestD, int(gens.back().Links.size()),
+                                             gens.back().Running ? "running" : "stopped");
+                            if (const auto& gens = controller.engine()->GetGenerators(); !gens.empty()) {
+                                auto layout = controller.engine()->GetPowerLayout();
+                                const auto& g = gens.back();
+                                std::fprintf(stderr, "Demo: grid %s, %d lights, %d feeders; generator load %.0f/%.0f kW, %d sections powered",
+                                             controller.engine()->GridUp() ? "up" : "down", layout ? int(layout->Lights.size()) : -1,
+                                             layout ? int(layout->Feeders.size()) : -1, g.LoadKW, g.CapacityKW, int(g.Powered.size()));
+                                if (layout && !g.Links.empty() && g.Links[0].Feeder >= 0)
+                                    std::fprintf(stderr, ", linked section load %.0f kW", layout->Feeders[g.Links[0].Feeder].LoadKW);
+                                std::fprintf(stderr, "\n");
+                            }
+                        }
+                        controller.cancelTool();
+                    }
+                    // A box of people round the centre, formed into a group.
+                    QVariantList box{ cx - 150, cy - 150, cx + 150, cy - 150, cx + 150, cy + 150, cx - 150, cy + 150 };
+                    controller.selectInPolygon(box);
+                    if (controller.multiCount() == 0 && !controller.groups().isEmpty()) {   // Nobody here: box the biggest group instead
+                        const QVariantMap g = controller.groups()[0].toMap();
+                        const double gx = g["x"].toDouble(), gy = g["y"].toDouble();
+                        controller.selectInPolygon(QVariantList{ gx - 60, gy - 60, gx + 60, gy - 60, gx + 60, gy + 60, gx - 60, gy + 60 });
+                        map->flyTo(gx, gy);
+                    }
+                    const int picked = controller.multiCount();
+                    controller.createGroupFromSelection("Test Squad");
+                    std::fprintf(stderr, "Demo: box picked %d, selected group %d, %d groups\n", picked, controller.selectedGroupId(), int(controller.groups().size()));
                 });
             }
             QTimer::singleShot(std::max(0, delay - 500), &app, [&, window] {

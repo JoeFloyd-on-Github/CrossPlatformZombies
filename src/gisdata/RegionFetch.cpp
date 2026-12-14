@@ -118,6 +118,17 @@ std::string OverpassQuery(const BBox& b) {
            "  way[\"leisure\"]" + bb + ";\n  relation[\"leisure\"]" + bb + ";\n"
            "  way[\"waterway\"]" + bb + ";\n"
            "  node[\"amenity\"]" + bb + ";\n  node[\"shop\"]" + bb + ";\n  node[\"healthcare\"]" + bb + ";\n"
+           "  way[\"power\"]" + bb + ";\n  node[\"power\"~\"substation|plant|generator|transformer\"]" + bb + ";\n"
+           ");\n(._;>;);\nout body;\n";
+}
+
+// Power infrastructure only (the "power" source): lines, substations, plants. Small: one request.
+std::string OverpassPowerQuery(const BBox& b) {
+    const std::string bb = Fmt("(%.7f,%.7f,%.7f,%.7f)", b.minLat, b.minLon, b.maxLat, b.maxLon);
+    return "[out:xml][timeout:300];\n(\n"
+           "  way[\"power\"~\"line|minor_line|cable|substation|plant\"]" + bb + ";\n"
+           "  relation[\"power\"~\"substation|plant\"]" + bb + ";\n"
+           "  node[\"power\"~\"substation|plant|generator|transformer\"]" + bb + ";\n"
            ");\n(._;>;);\nout body;\n";
 }
 
@@ -217,6 +228,49 @@ bool FetchOsm(const FetchOptions& opt, const BBox& box, Manifest& man, const Fet
     }
     long long n = 0;
     if (!ImportOsm(files, (fs::path(opt.packDir) / "vector.gpkg").string(), box, &n, log)) return false;
+    info.fetched = NowIso8601();
+    info.features = n;
+    man.Upsert(info);
+    return true;
+}
+
+// ---------------------------------------------------------------- Power (OSM power=* only)
+
+// The power grid alone, for packs built before the OSM import kept it (one small Overpass request, or the
+// --osm-file extracts). Replaces only the pack's power layer.
+bool FetchPower(const FetchOptions& opt, const BBox& box, Manifest& man, const FetchLog& log) {
+    SourceInfo info;
+    info.id = "power";
+    info.name = "OpenStreetMap power lines and substations";
+    info.license = "\u00A9 OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)";
+    std::vector<std::string> files = opt.osmFiles;
+    if (files.empty()) {
+        std::vector<std::string> servers;
+        if (!opt.overpassUrl.empty()) servers.push_back(opt.overpassUrl);
+        for (const char* s : { "https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter" })
+            if (std::find(servers.begin(), servers.end(), s) == servers.end()) servers.push_back(s);
+        const std::string path = (fs::path(opt.packDir) / "power.osm").string();
+        bool got = false;
+        for (const auto& server : servers) {
+            log("Power: querying " + server);
+            auto r = HttpFetch(server, "data=" + UrlEncode(OverpassPowerQuery(box)), 600);
+            if (!r.ok) { log("Power:   failed: " + r.error); continue; }
+            if (r.body.size() < 40 || std::string(r.body.begin(), r.body.begin() + std::min<size_t>(100, r.body.size())).find("<osm") == std::string::npos) {
+                log("Power:   no OSM data: " + OverpassError(r.body)); continue;
+            }
+            if (!WriteFile(path, r.body)) { log("Power: cannot write " + path); return false; }
+            got = true;
+            info.url = server;
+            break;
+        }
+        if (!got) return false;
+        files = { path };
+    } else {
+        for (const auto& f : files) info.url += (info.url.empty() ? "" : " ") + fs::path(f).filename().string();
+    }
+    long long n = 0;
+    if (!ImportOsm(files, (fs::path(opt.packDir) / "vector.gpkg").string(), box, &n, log, true)) return false;
+    info.file = "vector.gpkg#power";
     info.fetched = NowIso8601();
     info.features = n;
     man.Upsert(info);
@@ -526,7 +580,8 @@ bool FetchWeather(const FetchOptions& opt, const BBox& box, Manifest& man, const
 
 // ---------------------------------------------------------------- OSM import (GDAL OSM driver)
 
-bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkgPath, const BBox& clip, long long* featureCount, const FetchLog& log) {
+bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkgPath, const BBox& clip, long long* featureCount, const FetchLog& log,
+               bool onlyPower) {
     EnsureGdalRegistered();
 
     GDALDriver* drv = GetGDALDriverManager()->GetDriverByName("GPKG");
@@ -540,13 +595,16 @@ bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkg
         { "landcover", { "osm_id", "landuse", "natural", "leisure", "water", "wetland", "name" } },
         { "waterways", { "osm_id", "waterway", "name", "intermittent" } },
         { "pois",      { "osm_id", "amenity", "shop", "healthcare", "name", "opening_hours" } },
+        { "power",     { "osm_id", "power", "voltage", "name", "operator", "substation" } },
     };
     std::map<std::string, OGRLayer*> out;
     OGRSpatialReference srs; srs.importFromEPSG(4326); srs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
     for (const auto& [name, fields] : schema) {
+        if (onlyPower && name != "power") continue;   // A power-only import keeps every other layer
         for (int i = 0; i < dst->GetLayerCount(); ++i)
             if (name == dst->GetLayer(i)->GetName()) { dst->DeleteLayer(i); break; }
-        OGRwkbGeometryType gt = name == "roads" || name == "waterways" ? wkbLineString : name == "pois" ? wkbPoint : wkbMultiPolygon;
+        // power: lines, substation outlines and points together (generic geometry)
+        OGRwkbGeometryType gt = name == "power" ? wkbUnknown : name == "roads" || name == "waterways" ? wkbLineString : name == "pois" ? wkbPoint : wkbMultiPolygon;
         OGRLayer* l = dst->CreateLayer(name.c_str(), &srs, gt, nullptr);
         for (const auto& f : fields) { OGRFieldDefn fd(f.c_str(), OFTString); if (l->CreateField(&fd) != OGRERR_NONE) log("OSM: cannot add field " + f); }
         out[name] = l;
@@ -585,13 +643,23 @@ bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkg
         if (ln == "multipolygons" && tags.count("osm_way_id") && !tags.count("osm_id")) tags["osm_id"] = "w" + tags["osm_way_id"];
         auto has = [&](const char* k) { return tags.count(k) && !tags[k].empty(); };
 
-        std::string target;
-        if (ln == "lines" && has("highway")) target = "roads";
-        else if (ln == "lines" && has("waterway")) target = "waterways";
-        else if (ln == "multipolygons" && has("building")) target = "buildings";
-        else if (ln == "multipolygons" && (has("landuse") || has("natural") || has("leisure"))) target = "landcover";
-        else if (ln == "points" && (has("amenity") || has("shop") || has("healthcare"))) target = "pois";
-        if (target.empty() || !f->GetGeometryRef()) continue;
+        // A feature can go to two layers: a substation drawn as a building is both.
+        std::vector<std::string> targets;
+        if (has("power")) {
+            const std::string& p = tags["power"];
+            const bool line = p == "line" || p == "minor_line" || p == "cable";
+            const bool site = p == "substation" || p == "plant" || p == "generator" || p == "transformer";
+            if ((ln == "lines" && line) || ((ln == "points" || ln == "multipolygons") && site)) targets.push_back("power");
+        }
+        if (!onlyPower) {
+            if (ln == "lines" && has("highway")) targets.push_back("roads");
+            else if (ln == "lines" && has("waterway")) targets.push_back("waterways");
+            else if (ln == "multipolygons" && has("building")) targets.push_back("buildings");
+            else if (ln == "multipolygons" && (has("landuse") || has("natural") || has("leisure"))) targets.push_back("landcover");
+            else if (ln == "points" && (has("amenity") || has("shop") || has("healthcare"))) targets.push_back("pois");
+        }
+        if (targets.empty() || !f->GetGeometryRef()) continue;
+        for (const std::string& target : targets) {
         if (osmFiles.size() > 1 && has("osm_id") && !seen.insert(target + "/" + tags["osm_id"]).second) { ++duplicates; continue; }
 
         OGRLayer* l = out[target];
@@ -605,6 +673,7 @@ bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkg
         if (target == "buildings" || target == "landcover") g = OGRGeometryFactory::forceToMultiPolygon(g);
         nf.SetGeometryDirectly(g);
         if (l->CreateFeature(&nf) == OGRERR_NONE) ++counts[target];
+        }
     }
     }
     dst->CommitTransaction();
@@ -614,7 +683,7 @@ bool ImportOsm(const std::vector<std::string>& osmFiles, const std::string& gpkg
     for (const auto& [k, v] : counts) { total += v; summary += Fmt(" %s %lld", k.c_str(), v); }
     log("OSM:" + summary);
     if (featureCount) *featureCount = total;
-    return counts["roads"] > 0;
+    return onlyPower ? true : counts["roads"] > 0;
 }
 
 // ---------------------------------------------------------------- MFC CSV import
@@ -722,6 +791,7 @@ bool FetchRegion(const FetchOptions& opt, const FetchLog& log) {
     run("census", FetchCensus);
     run("jobs", FetchJobs);
     run("weather", FetchWeather);
+    run("power", FetchPower);
     if (!man.Save(opt.packDir, &err)) { log(err); return false; }
     return ok;
 }

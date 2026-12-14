@@ -68,6 +68,15 @@
       "file":"weather.json",
       "fetched":"2026-12-07T11:24:42Z",
       "features":12
+    },
+    {
+      "id":"power",
+      "name":"OpenStreetMap power lines and substations",
+      "url":"https:\/\/overpass-api.de\/api\/interpreter",
+      "license":"© OpenStreetMap contributors, ODbL 1.0 (https:\/\/www.openstreetmap.org\/copyright)",
+      "file":"vector.gpkg#power",
+      "fetched":"2026-12-14T11:49:45Z",
+      "features":305
     }
   ]
 }
